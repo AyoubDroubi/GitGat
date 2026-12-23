@@ -158,7 +158,7 @@ impl LockStore {
         let rows: Vec<LockRow> = sqlx::query_as(
             "select path, owner_oid, owner_name, note, created_at from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($3) \
-             order by path_key",
+             order by path_key collate \"C\"",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -183,7 +183,7 @@ impl LockStore {
              (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name) \
              select organization_id, repository_id, 'lock', path, path_key, $3, $4 from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($5) \
-             order by path_key",
+             order by path_key collate \"C\"",
         )
         .bind(&self.organization_id)
         .bind(repo)

@@ -30,6 +30,7 @@ serde_json = "1.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros"] }
 thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["rt", "sync", "time"] }
+tracing = "0.1.45"
 uuid = { version = "1.30.0", features = ["serde"] }
 webpki-roots = "1.0.12"
 

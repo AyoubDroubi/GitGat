@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet, PublicKeyUse};
+use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -101,20 +101,53 @@ impl HttpKeySource {
         Ok(Self { client, url })
     }
 
-    async fn body(&self) -> Option<Vec<u8>> {
-        let mut response = self.client.get(&self.url).send().await.ok()?;
+    async fn download(&self) -> Result<JwkSet, FetchFailure> {
+        let mut response = self.client.get(&self.url).send().await?;
         if response.status() != reqwest::StatusCode::OK {
-            return None;
+            return Err(FetchFailure::Status(response.status().as_u16()));
         }
         // Read piece by piece: the length the server declares proves nothing.
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await? {
             if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return None;
+                return Err(FetchFailure::TooLarge);
             }
             body.extend_from_slice(&chunk);
         }
-        Some(body)
+        let published: PublishedKeys =
+            serde_json::from_slice(&body).map_err(|_| FetchFailure::BadJson)?;
+        Ok(JwkSet {
+            keys: published
+                .keys
+                .into_iter()
+                .filter_map(|key| serde_json::from_value(key).ok())
+                .collect(),
+        })
+    }
+}
+
+/// Why a key download failed, in words safe to log.
+#[derive(Debug, thiserror::Error)]
+enum FetchFailure {
+    #[error("timed out")]
+    Timeout,
+    #[error("request failed")]
+    Request,
+    #[error("status {0}")]
+    Status(u16),
+    #[error("too large")]
+    TooLarge,
+    #[error("bad JSON")]
+    BadJson,
+}
+
+impl From<reqwest::Error> for FetchFailure {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Request
+        }
     }
 }
 
@@ -127,15 +160,9 @@ struct PublishedKeys {
 #[async_trait]
 impl KeySource for HttpKeySource {
     async fn fetch(&self) -> Result<JwkSet, AuthError> {
-        let body = self.body().await.ok_or(AuthError::KeysUnavailable)?;
-        let published: PublishedKeys =
-            serde_json::from_slice(&body).map_err(|_| AuthError::KeysUnavailable)?;
-        Ok(JwkSet {
-            keys: published
-                .keys
-                .into_iter()
-                .filter_map(|key| serde_json::from_value(key).ok())
-                .collect(),
+        self.download().await.map_err(|cause| {
+            tracing::warn!(%cause, "could not fetch the token signing keys");
+            AuthError::KeysUnavailable
         })
     }
 }
@@ -309,7 +336,15 @@ impl KeyCache {
     }
 
     async fn refresh(&self, for_unknown_kid: bool) -> Result<(), AuthError> {
-        let fetched = self.source.fetch().await.map(signing_keys);
+        // A task of its own, so that a panic is a failed fetch like any other.
+        let source = self.source.clone();
+        let fetched = match tokio::spawn(async move { source.fetch().await }).await {
+            Ok(fetched) => fetched.map(signing_keys),
+            Err(_) => {
+                tracing::error!("the token signing key fetch stopped unexpectedly");
+                Err(AuthError::KeysUnavailable)
+            }
+        };
         let now = Instant::now();
         let mut state = self.state();
         match fetched {
@@ -324,7 +359,10 @@ impl KeyCache {
                 }
                 Ok(())
             }
-            _ => {
+            fetched => {
+                if fetched.is_ok() {
+                    tracing::warn!("the token signing key set holds no usable key");
+                }
                 state.failed_at = Some(now);
                 Err(AuthError::KeysUnavailable)
             }
@@ -340,7 +378,8 @@ fn signing_keys(set: JwkSet) -> HashMap<String, DecodingKey> {
             matches!(
                 jwk.common.public_key_use,
                 None | Some(PublicKeyUse::Signature)
-            ) && matches!(jwk.algorithm, AlgorithmParameters::RSA(_))
+            ) && matches!(jwk.common.key_algorithm, None | Some(KeyAlgorithm::RS256))
+                && matches!(jwk.algorithm, AlgorithmParameters::RSA(_))
         })
         .filter_map(|jwk| {
             let kid = jwk.common.key_id.clone()?;
@@ -453,6 +492,30 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn names_why_a_download_failed() {
+        let too_big = " ".repeat(MAX_RESPONSE_BYTES + 1);
+        for (response, expected) in [
+            (response("404 Not Found", "", KEYS), "status 404"),
+            (response("200 OK", "", &too_big), "too large"),
+            (response("200 OK", "", "<html>"), "bad JSON"),
+            (String::from("nonsense\r\n\r\n"), "request failed"),
+        ] {
+            let (url, _) = serve(response).await;
+            let source = HttpKeySource::build(url, false).unwrap();
+            let failure = source.download().await.err().unwrap();
+            assert_eq!(failure.to_string(), expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn names_a_timeout() {
+        let (url, _) = serve(String::new()).await;
+        let source = HttpKeySource::build(url, false).unwrap();
+        let failure = source.download().await.err().unwrap();
+        assert_eq!(failure.to_string(), "timed out");
     }
 
     #[tokio::test]

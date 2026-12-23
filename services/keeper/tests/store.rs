@@ -625,3 +625,44 @@ async fn unlock_waiting_on_a_takeover_spares_the_new_owner() {
     assert_eq!(release.await.unwrap().unwrap(), []);
     assert_eq!(stored(&pool).await, [("a".to_string(), "Omar".to_string())]);
 }
+
+#[tokio::test]
+async fn lock_orders_rows_and_audit_by_bytes() {
+    let (store, pool) = enrolled().await;
+    // A language collation puts "é" before "z"; byte order does not.
+    let rows = hold(&store, &sara(), &["é", "z"]).await;
+    assert_eq!(names(&rows), ["z", "é"]);
+    let audited: Vec<String> = sqlx::query_scalar("select path from audit_events order by id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audited, ["z", "é"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unlock_and_force_unlock_in_opposite_orders_do_not_deadlock() {
+    let (store, pool) = enrolled().await;
+    for round in 0..50 {
+        let files: Vec<String> = (0..40).map(|i| format!("r{round}/f{i:02}")).collect();
+        hold(&store, &sara(), &files).await;
+        let start = Arc::new(Barrier::new(2));
+        let spawn = |actor: Actor, batch: Vec<RepoPath>, forced: bool| {
+            let (store, start) = (store.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                if forced {
+                    store.force_unlock(REPO, &actor, &batch, "cleanup").await
+                } else {
+                    store.unlock(REPO, &actor, &batch).await
+                }
+            })
+        };
+        let mut backward = paths(&files);
+        backward.reverse();
+        let own = spawn(sara(), paths(&files), false);
+        let forced = spawn(admin(), backward, true);
+        let released = own.await.unwrap().unwrap().len() + forced.await.unwrap().unwrap().len();
+        assert_eq!(released, 40, "round {round}");
+        assert!(stored(&pool).await.is_empty());
+    }
+}

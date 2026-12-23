@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use getrandom::SysRng;
-use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
+use jsonwebtoken::jwk::{Jwk, JwkSet, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
@@ -235,7 +235,15 @@ async fn rejects() {
         let secret = EncodingKey::from_secret(key().public_pem.as_bytes()).unwrap();
         jsonwebtoken::encode(&header, &claims(), &secret).unwrap()
     };
+    // The tenant's real key, under algorithms that are not accepted.
+    let with_alg = |alg| {
+        let mut header = Header::new(alg);
+        header.kid = Some("first".into());
+        jsonwebtoken::encode(&header, &claims(), &key().signing).unwrap()
+    };
     let cases = [
+        ("RS384", with_alg(Algorithm::RS384)),
+        ("PS256", with_alg(Algorithm::PS256)),
         ("wrong audience", signed(with("aud", json!("api://other")))),
         (
             "audience among others",
@@ -338,6 +346,66 @@ async fn only_rsa_signing_keys_are_used() {
         let outcome = outcome(&verifier, &key().sign(kid, &claims())).await;
         assert_eq!(outcome, Some(AuthError::Invalid), "{kid}");
     }
+}
+
+#[tokio::test]
+async fn a_key_declared_for_another_algorithm_is_skipped() {
+    let mut declared = key().jwk("rs384");
+    declared.common.key_algorithm = Some(KeyAlgorithm::RS384);
+    let mut undeclared = key().jwk("undeclared");
+    undeclared.common.key_algorithm = None;
+    let verifier = verifier(&FakeKeys::publishing(vec![declared, undeclared]));
+
+    let accepted = key().sign("undeclared", &claims());
+    assert!(verify(&verifier, &accepted).await.is_ok());
+    let refused = key().sign("rs384", &claims());
+    assert_eq!(outcome(&verifier, &refused).await, Some(AuthError::Invalid));
+}
+
+#[tokio::test]
+async fn reads_a_key_as_entra_publishes_it() {
+    let public = serde_json::to_value(key().jwk("first")).unwrap();
+    let set: JwkSet = serde_json::from_value(json!({"keys": [{
+        "kty": "RSA",
+        "use": "sig",
+        "kid": "first",
+        "x5t": "first",
+        "n": public["n"],
+        "e": public["e"],
+        "x5c": ["MIIDBTCCAe2gAwIBAgIQ"],
+        "cloud_instance_name": "microsoftonline.com",
+        "issuer": format!("https://login.microsoftonline.com/{TENANT}/v2.0"),
+    }]}))
+    .unwrap();
+    let verifier = verifier(&FakeKeys::new(Ok(set)));
+    assert!(verify(&verifier, &token()).await.is_ok());
+}
+
+/// A source with a bug in it.
+#[derive(Default)]
+struct PanickingKeys {
+    fetches: AtomicUsize,
+}
+
+#[async_trait]
+impl KeySource for PanickingKeys {
+    async fn fetch(&self) -> Result<JwkSet, AuthError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        panic!("fetch failed badly");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panicking_fetch_counts_as_a_failed_one() {
+    let keys = Arc::new(PanickingKeys::default());
+    let verifier = EntraVerifier::new(keys.clone(), TENANT.parse().unwrap(), AUDIENCE.into());
+    for _ in 0..3 {
+        assert_eq!(
+            outcome(&verifier, &token()).await,
+            Some(AuthError::KeysUnavailable)
+        );
+    }
+    assert_eq!(keys.fetches.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
