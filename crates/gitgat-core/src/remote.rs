@@ -82,7 +82,10 @@ fn is_azure_ssh_host(host: &str) -> bool {
 /// Split an SSH-style URL into `(lower-cased host without port, path)`:
 /// `ssh://[user@]host[:port]/path` or scp-style `[user@]host:path`.
 fn ssh_parts(url: &str) -> Option<(String, &str)> {
-    let (authority, path) = if url.len() >= 6 && url[..6].eq_ignore_ascii_case("ssh://") {
+    let (authority, path) = if url
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ssh://"))
+    {
         url[6..].split_once('/')?
     } else if url.contains("://") {
         return None;
@@ -372,5 +375,14 @@ mod tests {
             parse_remote("https://github.mycorp.com/owner/repo.git"),
             Remote::Other
         );
+    }
+
+    #[test]
+    fn non_ascii_local_paths_do_not_panic() {
+        for url in ["/tmp/é", "demo/ü", "ü", "D:/مشاريع/game", ""] {
+            let remote = parse_remote(url);
+            assert_eq!(remote, Remote::Other, "{url}");
+            assert!(remote.lfs_capable_transport(url), "{url}");
+        }
     }
 }
