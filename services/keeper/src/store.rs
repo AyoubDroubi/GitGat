@@ -196,7 +196,7 @@ impl LockStore {
         let rows: Vec<Held> = sqlx::query_as(
             "select id, path, owner_oid, owner_name, note, created_at from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($3) \
-             order by path_key collate \"C\"",
+             order by path_key",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -221,7 +221,7 @@ impl LockStore {
              (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name) \
              select organization_id, repository_id, 'lock', path, path_key, $3, $4 from locks \
              where organization_id = $1 and repository_id = $2 and id = any($5) \
-             order by path_key collate \"C\"",
+             order by path_key",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -261,7 +261,7 @@ impl LockStore {
              where organization_id = $1 and repository_id = $2 \
              and ($3::text is null or path_key = $3 or starts_with(path_key, $3 || '/')) \
              and ($4::uuid is null or owner_oid = $4) \
-             order by path_key collate \"C\"",
+             order by path_key",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -312,7 +312,7 @@ impl LockStore {
         let held: Vec<Held> = sqlx::query_as(
             "select id, path, owner_oid, owner_name, note, created_at from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($3) \
-             order by path_key collate \"C\" for update",
+             order by path_key for update",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -344,7 +344,7 @@ impl LockStore {
              case when $5::text is not null then owner_name end, $5 \
              from locks \
              where organization_id = $1 and repository_id = $2 and id = any($6) \
-             order by path_key collate \"C\"",
+             order by path_key",
         )
         .bind(&self.organization_id)
         .bind(repo)

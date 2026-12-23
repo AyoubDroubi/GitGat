@@ -633,27 +633,54 @@ async fn unlock_waiting_on_a_takeover_spares_the_new_owner() {
     assert_eq!(stored(&pool).await, [("a".to_string(), "Omar".to_string())]);
 }
 
+/// A migrated database that sorts text by language, whatever the machine does,
+/// with `REPO` enrolled.
+async fn enrolled_by_language() -> (LockStore, PgPool) {
+    let first = common::pool().await;
+    sqlx::raw_sql(
+        "create database by_language template template0 encoding 'UTF8' \
+         locale 'C' locale_provider icu icu_locale 'und'",
+    )
+    .execute(&first)
+    .await
+    .unwrap();
+    let options = (*first.connect_options()).clone().database("by_language");
+    let pool = PgPool::connect_with(options).await.unwrap();
+    barrage_keeper::MIGRATOR.run(&pool).await.unwrap();
+    let store = LockStore::new(pool.clone(), ORG.into());
+    store.enroll(REPO, "game").await.unwrap();
+    (store, pool)
+}
+
 #[tokio::test]
-async fn lock_orders_rows_and_audit_by_bytes() {
-    let (store, pool) = enrolled().await;
-    // A language collation puts "é" before "z"; byte order does not. The column
-    // is given one, or a database created with the C locale would pass anyway.
-    sqlx::query("alter table locks alter column path_key type text collate \"und-x-icu\"")
-        .execute(&pool)
-        .await
-        .unwrap();
+async fn rows_and_audit_are_in_byte_order_whatever_the_database_collation() {
+    let (store, pool) = enrolled_by_language().await;
     let rows = hold(&store, &sara(), &["é", "z"]).await;
     assert_eq!(names(&rows), ["z", "é"]);
+    let listed = store.list(REPO, None, None).await.unwrap();
+    assert_eq!(names(&listed), ["z", "é"]);
+    for (table, by_key) in [
+        ("locks", "select path from locks order by path_key"),
+        (
+            "audit_events",
+            "select path from audit_events order by path_key",
+        ),
+    ] {
+        let sorted: Vec<String> = sqlx::query_scalar(by_key).fetch_all(&pool).await.unwrap();
+        assert_eq!(sorted, ["z", "é"], "{table}");
+    }
     let audited: Vec<String> = sqlx::query_scalar("select path from audit_events order by id")
         .fetch_all(&pool)
         .await
         .unwrap();
     assert_eq!(audited, ["z", "é"]);
-    let unforced: Vec<String> = sqlx::query_scalar("select path_key from locks order by path_key")
+    let by_language: Vec<String> = sqlx::query_scalar("select path from locks order by path")
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(unforced, ["é", "z"], "the check above proves nothing");
+    assert_eq!(by_language, ["é", "z"], "the checks above prove nothing");
+    let released = store.unlock(REPO, &sara(), &paths(&["é", "z"])).await;
+    assert_eq!(names(&released.unwrap()), ["z", "é"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
