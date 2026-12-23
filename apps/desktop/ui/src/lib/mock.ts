@@ -7,8 +7,11 @@ import type {
   BranchView,
   ChangeEntry,
   FileDiff,
+  HistoryPage,
   HistoryRow,
   LockabilityState,
+  RefLabel,
+  RemoteBranchView,
   RecentEntry,
   RepoSummary,
   StatusView,
@@ -23,7 +26,11 @@ interface MockRepo {
   entries: ChangeEntry[];
   lockability: LockabilityState;
   branches: BranchView[];
+  remotes: RemoteBranchView[];
+  /** Topological, newest first; `graph` is recomputed per page. */
   history: HistoryRow[];
+  /** Branch and tag labels by commit id. */
+  refs: Map<string, StoredRef[]>;
 }
 
 interface MockState {
@@ -55,35 +62,133 @@ function hex(seed: number): string {
   return out.slice(0, 40);
 }
 
-function historyRows(now: number): HistoryRow[] {
-  const raw: [string, string, number, HistoryRow["refs"]][] = [
-    ["feat(level): hero spawn and camera rails", "Ayoub Aldroubi", 1, [
-      { name: "feature/hero-level", kind: "head" },
+/**
+ * TypeScript port of `barrage_core::graph::layout` (mock only): the lane of
+ * every row from the topological list, so the fixture graph matches what Rust
+ * would send.
+ */
+function layoutRows(rows: HistoryRow[]): void {
+  const lanes: (string | null)[] = [];
+  const free = (skip: number | null): number => {
+    const i = lanes.findIndex((l, n) => l === null && n !== skip);
+    if (i >= 0) return i;
+    lanes.push(null);
+    return lanes.length - 1;
+  };
+  for (const row of rows) {
+    let column = lanes.indexOf(row.id);
+    if (column < 0) column = free(null);
+    for (let i = 0; i < lanes.length; i++) if (i !== column && lanes[i] === row.id) lanes[i] = null;
+    lanes[column] = row.parents[0] ?? null;
+    for (const parent of row.parents.slice(1)) {
+      let col = lanes.indexOf(parent);
+      if (col < 0) col = free(column);
+      lanes[col] = parent;
+    }
+    const parentColumns = row.parents.map((p) => lanes.indexOf(p)).filter((i) => i >= 0);
+    while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop();
+    row.graph = { column, parentColumns, width: Math.max(lanes.length, column + 1) };
+  }
+}
+
+/** Mock refs are stored as local/remote/tag; the head branch is `head` per page. */
+type StoredRef = { name: string; kind: "local" | "remote" | "tag" };
+
+const AUTHORS = ["Ayoub Aldroubi", "Sara Haddad", "Omar Saleh", "Lina Odeh"];
+const TAIL_SUBJECTS = [
+  "feat(level): lighting pass on the canyon",
+  "fix(ai): archers ignore downed players",
+  "chore(build): bump cook cache size",
+  "feat(audio): wind ambience for the gate",
+  "fix(ui): health bar overlaps subtitles",
+  "docs: blueprint naming",
+  "feat(materials): wet rock variant",
+  "chore(config): scalability presets",
+];
+
+/**
+ * The design canvas's History artboard (three lanes: hero-level, the Archer
+ * AI merge, a release branch), then a generated tail with a short feature
+ * branch every ten commits, 1,284 commits in total, so paging and the
+ * multi-lane graph can be seen in the preview.
+ */
+function historyRows(now: number, total = 1284): { history: HistoryRow[]; refs: Map<string, StoredRef[]> } {
+  type Raw = [summary: string, author: string, hoursAgo: number, parents: number[], refs: StoredRef[]];
+  const head: Raw[] = [
+    ["feat(level): hero door and lighting pass", AUTHORS[0], 3, [2], [{ name: "feature/hero-level", kind: "local" }]],
+    ["Merge PR 142: Archer AI patrol routes", AUTHORS[0], 2.5, [4, 3], [{ name: "origin/main", kind: "remote" }]],
+    ["fix(level): door collision on stairs", AUTHORS[0], 5, [4], []],
+    ["feat(ai): archer keeps distance from player", AUTHORS[1], 26, [6], [
+      { name: "origin/feature/archer-ai", kind: "remote" },
     ]],
-    ["feat(level): blockout of the hero level", "Ayoub Aldroubi", 5, []],
-    ["fix(ai): archer loses target behind cover", "Sara Haddad", 26, [
+    ["chore(level): block out hero arena", AUTHORS[0], 28, [5], [
       { name: "main", kind: "local" },
-      { name: "origin/main", kind: "remote" },
       { name: "origin/feature/hero-level", kind: "remote" },
     ]],
-    ["chore(config): bump engine scalability defaults", "Omar Nasser", 49, []],
-    ["feat(materials): stone and moss master material", "Lina Odeh", 73, [{ name: "v0.3", kind: "tag" }]],
-    ["docs: level design notes", "Sara Haddad", 97, []],
+    ["release: vertical slice 0.3", AUTHORS[2], 72, [7], [
+      { name: "origin/release/0.3", kind: "remote" },
+      { name: "v0.3.0", kind: "tag" },
+    ]],
+    ["feat(ai): archer patrol spline", AUTHORS[1], 74, [7], []],
+    ["fix(build): cook settings for Windows", AUTHORS[2], 96, [8], [{ name: "fix/stairs-collision", kind: "local" }]],
+    ["docs: level naming rules", AUTHORS[0], 120, [9], [{ name: "spike/lumen-settings", kind: "local" }]],
+    ["chore: protect *.uasset and *.umap as lockable", AUTHORS[0], 122, [10], []],
   ];
-  return raw.map(([summary, authorName, hoursAgo, refs], i) => {
-    const id = hex(i + 1);
+  const raw: Raw[] = head.slice(0, total);
+  for (let i = raw.length; i < total; i++) {
+    const last = i === total - 1;
+    // Every tenth commit merges a two-commit feature branch.
+    const k = i % 10;
+    const parents = last ? [] : k === 0 && i + 3 < total ? [i + 3, i + 1] : [i + 1];
+    const summary = k === 0 ? `Merge PR ${140 - Math.floor(i / 10)}: ${TAIL_SUBJECTS[(i / 10) % 8 | 0]}` : TAIL_SUBJECTS[i % 8];
+    raw.push([summary, AUTHORS[i % 4], 122 + (i - 9) * 7, parents, []]);
+  }
+  const ids = raw.map((_, i) => hex(i + 1));
+  const refs = new Map<string, StoredRef[]>();
+  const rows = raw.map(([summary, authorName, hoursAgo, parents, r], i) => {
+    if (r.length) refs.set(ids[i], r);
     return {
-      id,
-      shortId: id.slice(0, 7),
-      parents: i + 1 < raw.length ? [hex(i + 2)] : [],
+      id: ids[i],
+      shortId: ids[i].slice(0, 7),
+      parents: parents.filter((p) => p < raw.length).map((p) => ids[p]),
       summary,
       authorName,
-      time: now - hoursAgo * HOUR,
-      refs,
-      graph: { column: 0, parentColumns: i + 1 < raw.length ? [0] : [], width: 1 },
-    };
+      time: Math.round(now - hoursAgo * HOUR),
+      refs: [],
+      graph: { column: 0, parentColumns: [], width: 1 },
+    } satisfies HistoryRow;
   });
+  layoutRows(rows);
+  return { history: rows, refs };
 }
+
+/** Remote-tracking branches from the stored labels, sorted by name. */
+function remotesOf(r: MockRepo): RemoteBranchView[] {
+  const out: RemoteBranchView[] = [];
+  for (const row of r.history) {
+    for (const ref of r.refs.get(row.id) ?? []) {
+      if (ref.kind !== "remote") continue;
+      out.push({ name: ref.name, target: row.id, summary: row.summary, authorName: row.authorName, time: row.time });
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Commit a ref name points at (branch, remote branch or tag). */
+function tipOf(r: MockRepo, name: string): string | undefined {
+  for (const [id, refs] of r.refs) if (refs.some((x) => x.name === name)) return id;
+  return undefined;
+}
+
+function addLabel(r: MockRepo, id: string, label: StoredRef): void {
+  r.refs.set(id, [...(r.refs.get(id) ?? []), label]);
+}
+
+function removeLabel(r: MockRepo, name: string, kind: StoredRef["kind"]): void {
+  for (const [id, refs] of r.refs) r.refs.set(id, refs.filter((x) => !(x.name === name && x.kind === kind)));
+}
+
+const KIND_ORDER = { head: 0, local: 1, remote: 2, tag: 3 } as const;
 
 function fixture(): MockState {
   const now = Math.floor(Date.now() / 1000);
@@ -108,11 +213,13 @@ function fixture(): MockState {
     ],
     lockability: { state: "ok" },
     branches: [
-      { name: "feature/archer-ai", upstream: "origin/feature/archer-ai", ahead: 0, behind: 3, isHead: false },
       { name: "feature/hero-level", upstream: "origin/feature/hero-level", ahead: 2, behind: 0, isHead: true },
-      { name: "main", upstream: "origin/main", ahead: 0, behind: 0, isHead: false },
+      { name: "fix/stairs-collision", upstream: null, ahead: 0, behind: 0, isHead: false },
+      { name: "main", upstream: "origin/main", ahead: 0, behind: 2, isHead: false },
+      { name: "spike/lumen-settings", upstream: null, ahead: 0, behind: 0, isHead: false },
     ],
-    history: historyRows(now),
+    remotes: [],
+    ...historyRows(now),
   };
   const tools: MockRepo = {
     summary: {
@@ -129,8 +236,11 @@ function fixture(): MockState {
       message: "origin/HEAD is not set, so the default branch is unknown",
     },
     branches: [{ name: "main", upstream: null, ahead: 0, behind: 0, isHead: true }],
-    history: historyRows(now).slice(3),
+    remotes: [],
+    ...historyRows(now, 4),
   };
+  tools.refs = new Map([[tools.history[0].id, [{ name: "main", kind: "local" }]]]);
+  for (const r of [game, tools]) r.remotes = remotesOf(r);
   return {
     repos: new Map([
       [MOCK_ROOT, game],
@@ -153,6 +263,9 @@ export function resetMock(): void {
   state = fixture();
   mockCalls.length = 0;
   holds.clear();
+  failures.clear();
+  networkRunning = false;
+  cancelRunning = null;
 }
 
 const DIFFS: Record<string, FileDiff["kind"]> = {
@@ -356,18 +469,21 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const head = headBranch(r);
     if (head) head.ahead++;
     const id = hex(Date.now() % 1_000_000);
-    const top = r.history[0];
+    const parent = head ? tipOf(r, head.name) : undefined;
     r.history.unshift({
       id,
       shortId: id.slice(0, 7),
-      parents: top ? [top.id] : [],
+      parents: parent ? [parent] : [],
       summary: message.split("\n")[0],
       authorName: "Ayoub Aldroubi",
       time: Math.floor(Date.now() / 1000),
-      refs: head ? [{ name: head.name, kind: "head" }] : [],
-      graph: { column: 0, parentColumns: top ? [0] : [], width: 1 },
+      refs: [],
+      graph: { column: 0, parentColumns: [], width: 1 },
     });
-    if (top) top.refs = top.refs.filter((x) => x.kind !== "head");
+    if (head) {
+      removeLabel(r, head.name, "local");
+      addLabel(r, id, { name: head.name, kind: "local" });
+    }
     return id;
   },
 
@@ -386,6 +502,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return clone(repoOrFail().branches);
   },
 
+  list_remote_branches() {
+    return clone(repoOrFail().remotes);
+  },
+
   create_branch(args) {
     const r = repoOrFail();
     const name = str(args, "name");
@@ -393,8 +513,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       fail("invalid_ref_name", `\`${name}\` is not a valid branch name`);
     }
     if (r.branches.some((b) => b.name === name)) fail("process", `a branch named '${name}' already exists`);
-    r.branches.push({ name, upstream: null, ahead: 0, behind: 0, isHead: false });
+    const start = typeof args.start === "string" ? args.start : "HEAD";
+    const from = start === "HEAD" ? headBranch(r)?.name : start;
+    const tip = from ? tipOf(r, from) : undefined;
+    if (!tip) fail("invalid_ref_name", `\`${start}\` is not a valid start point`);
+    const remote = r.remotes.find((x) => x.name === start);
+    r.branches.push({ name, upstream: remote ? remote.name : null, ahead: 0, behind: 0, isHead: false });
     r.branches.sort((a, b) => a.name.localeCompare(b.name));
+    addLabel(r, tip, { name, kind: "local" });
     return null;
   },
 
@@ -418,6 +544,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!b) fail("process", `branch '${name}' not found`);
     if (b.isHead) fail("process", `cannot delete branch '${name}' checked out`);
     r.branches = r.branches.filter((x) => x !== b);
+    removeLabel(r, name, "local");
     return null;
   },
 
@@ -439,13 +566,24 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const b = r.branches.find((x) => x.name === name);
     if (!b) fail("process", `src refspec ${name} does not match any`);
     if (b.behind > 0) fail("rejected_non_fast_forward", "the remote has commits you do not have; pull first");
+    if (!b.upstream && args.setUpstream !== true) {
+      fail("process", `the branch ${name} has no upstream branch`);
+    }
     b.ahead = 0;
-    if (!b.upstream && args.setUpstream === true) b.upstream = `origin/${name}`;
+    const upstream = b.upstream ?? `origin/${name}`;
+    b.upstream = upstream;
+    const tip = tipOf(r, name);
+    if (tip) {
+      removeLabel(r, upstream, "remote");
+      addLabel(r, tip, { name: upstream, kind: "remote" });
+      r.remotes = remotesOf(r);
+    }
     return null;
   },
 
   cancel_network() {
     repoOrFail();
+    cancelRunning?.();
     return null;
   },
 
@@ -453,8 +591,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const r = repoOrFail();
     const skip = Number(args.skip ?? 0);
     const limit = Math.min(Number(args.limit ?? 100), 1000);
-    const rows = r.history.slice(skip, skip + limit);
-    return { rows: clone(rows), hasMore: skip + limit < r.history.length };
+    layoutRows(r.history);
+    const head = headBranch(r)?.name;
+    const rows = clone(r.history.slice(skip, skip + limit));
+    for (const row of rows) {
+      const labels: RefLabel[] = (r.refs.get(row.id) ?? []).map((x) => ({
+        name: x.name,
+        kind: x.kind === "local" && x.name === head ? "head" : x.kind,
+      }));
+      row.refs = labels.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
+    }
+    return { rows, hasMore: skip + limit < r.history.length } satisfies HistoryPage;
   },
 };
 
@@ -464,6 +611,34 @@ const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
 export const mockCalls: { command: string; args: Record<string, unknown> }[] = [];
 
 const holds = new Map<string, Promise<void>>();
+
+/** fetch/pull/push take a while in the preview so progress and Cancel show. */
+const NETWORK = new Set(["fetch", "pull", "push"]);
+const NETWORK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 1500;
+let networkRunning = false;
+let cancelRunning: (() => void) | null = null;
+
+async function networkDelay(command: string): Promise<void> {
+  if (networkRunning) fail("busy", "network is already in progress");
+  networkRunning = true;
+  try {
+    const cancelled = await new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), NETWORK_DELAY_MS);
+      cancelRunning = () => {
+        clearTimeout(t);
+        resolve(true);
+      };
+    });
+    if (cancelled) {
+      if (command === "pull") fail("interrupted", "pull was cancelled; the working tree may need a refresh");
+      fail("cancelled", `${command} was cancelled`);
+    }
+  } finally {
+    networkRunning = false;
+    cancelRunning = null;
+  }
+}
+const failures = new Map<string, { kind: string; message: string }>();
 
 /** Makes `command` wait until the returned release is called (tests). */
 export function holdMock(command: string): () => void {
@@ -480,12 +655,28 @@ export function holdMock(command: string): () => void {
   return release;
 }
 
+/** Makes the next call of `command` reject with `error` (tests). */
+export function failMock(command: string, error: { kind: string; message: string }): void {
+  failures.set(command, error);
+}
+
+/** Empties the working-tree changes of the open fixture (tests). */
+export function mockClean(): void {
+  if (state.current) state.current.entries = [];
+}
+
 /** Answers `command` like the Rust backend would. */
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   mockCalls.push({ command, args });
   const hold = holds.get(command);
   if (hold) await hold;
+  const failure = failures.get(command);
+  if (failure) {
+    failures.delete(command);
+    throw { ...failure };
+  }
   if (DELAY_MS) await new Promise((r) => setTimeout(r, DELAY_MS));
+  if (NETWORK.has(command)) await networkDelay(command);
   const handler = handlers[command];
   if (!handler) throw `command ${command} not found`;
   return handler(args);

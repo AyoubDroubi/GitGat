@@ -36,6 +36,7 @@ pub fn run() {
             commands::commit,
             commands::file_diff,
             commands::list_branches,
+            commands::list_remote_branches,
             commands::create_branch,
             commands::switch_branch,
             commands::delete_branch,

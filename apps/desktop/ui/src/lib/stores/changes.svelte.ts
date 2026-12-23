@@ -22,6 +22,8 @@ function matches(e: ChangeEntry, filter: string): boolean {
 class ChangesStore {
   view = $state<StatusView | null>(null);
   loading = $state(false);
+  /** The first status failed: shown in place with Retry, not as a skeleton. */
+  error = $state<string | null>(null);
   filter = $state("");
   selected = $state<Selection | null>(null);
   diff = $state<FileDiff | null>(null);
@@ -85,6 +87,7 @@ class ChangesStore {
     this.diffFull = false;
     this.fullFor = null;
     this.loading = false;
+    this.error = null;
   }
 
   /**
@@ -108,10 +111,13 @@ class ChangesStore {
       const view = await api.getStatus();
       if (seq !== this.statusSeq) return;
       if (!this.accept(view)) return;
+      this.error = null;
       this.reconcileSelection();
       this.reloadDiffAfterRefresh();
     } catch (e) {
-      if (seq === this.statusSeq) toasts.error(e);
+      if (seq !== this.statusSeq) return;
+      if (this.view) toasts.error(e);
+      else this.error = (e as { message?: string }).message ?? String(e);
     } finally {
       if (seq === this.statusSeq) this.loading = false;
     }

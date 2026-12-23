@@ -89,6 +89,28 @@ pub fn history_from(
     walk(&repo, ids, skip, limit)
 }
 
+/// One commit by id (40 hex), read directly: no walk. An unknown or malformed
+/// id is a [`GitError::Gix`].
+pub fn commit_summary(root: &Path, id: &str) -> Result<CommitSummary, GitError> {
+    let repo = open(root)?;
+    let oid = gix::ObjectId::from_hex(id.as_bytes()).map_err(gix_err)?;
+    let commit = repo.find_commit(oid).map_err(gix_err)?;
+    let message = commit.message_raw_sloppy();
+    let first = message.split(|b| *b == b'\n').next().unwrap_or_default();
+    let author = commit.author().map_err(gix_err)?;
+    let committer = commit.committer().map_err(gix_err)?;
+    Ok(CommitSummary {
+        id: commit.id.to_string(),
+        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+        author_name: author.name.to_string(),
+        author_email: author.email.to_string(),
+        time: committer.time().map_err(gix_err)?.seconds,
+        summary: String::from_utf8_lossy(first)
+            .trim_end_matches('\r')
+            .to_owned(),
+    })
+}
+
 fn walk(
     repo: &gix::Repository,
     tips: Vec<gix::ObjectId>,

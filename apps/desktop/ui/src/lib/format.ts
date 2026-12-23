@@ -47,3 +47,18 @@ export function remoteHost(remote: string | null): string | null {
     return m ? `${m[1]} · ${m[2]}` : remote;
   }
 }
+
+/** History date column: "5m ago", "3h ago", "Yesterday", "Dec 20", "Dec 20, 2025". */
+export function historyDate(unixSeconds: number, nowSeconds = Date.now() / 1000): string {
+  const d = Math.max(0, nowSeconds - unixSeconds);
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  const then = new Date(unixSeconds * 1000);
+  const now = new Date(nowSeconds * 1000);
+  const dayStart = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((dayStart(now) - dayStart(then)) / 86_400_000);
+  if (days === 0) return `${Math.floor(d / 3600)}h ago`;
+  if (days === 1) return "Yesterday";
+  const sameYear = then.getFullYear() === now.getFullYear();
+  return then.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+}

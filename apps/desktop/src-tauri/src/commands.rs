@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     api::{
-        branches::{self, BranchView},
+        branches::{self, BranchView, RemoteBranchView},
         changes::{self, StatusView},
         history::{self, HistoryPage},
         repo::{self, RecentEntry, RepoSummary},
@@ -77,6 +77,13 @@ pub async fn file_diff(
 #[tauri::command]
 pub async fn list_branches(state: State<'_, AppState>) -> Result<Vec<BranchView>, ApiError> {
     branches::list(&state).await
+}
+
+#[tauri::command]
+pub async fn list_remote_branches(
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteBranchView>, ApiError> {
+    branches::list_remote(&state).await
 }
 
 #[tauri::command]

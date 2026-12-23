@@ -1,0 +1,118 @@
+<script module lang="ts">
+  export { laneX } from "../graph";
+</script>
+
+<script lang="ts">
+  import { laneX, ROW_HEIGHT } from "../graph";
+  import type { Edge } from "../graph";
+  import type { HistoryRow } from "../types";
+
+  let {
+    rows,
+    edges,
+    start,
+    end,
+    width,
+    rowHeight = ROW_HEIGHT,
+  }: {
+    rows: readonly HistoryRow[];
+    /** `edges[i]` joins row i to row i + 1 (see `GraphLayout`). */
+    edges: readonly Edge[][];
+    /** Rendered window of the list, [start, end). */
+    start: number;
+    end: number;
+    /** CSS width of the graph column. */
+    width: number;
+    rowHeight?: number;
+  } = $props();
+
+  /** Lane colours, cycled: signal, lock-mine, lock-theirs, added. */
+  const LANE_TOKENS = ["--signal", "--lock-mine", "--lock-theirs", "--added"] as const;
+  const DOT_RADIUS = 5;
+  const HEAD_RADIUS = 6;
+
+  let canvas: HTMLCanvasElement | undefined = $state();
+
+  const count = $derived(Math.max(0, end - start));
+
+  function palette(el: HTMLCanvasElement): { lanes: string[]; ground: string } {
+    const css = getComputedStyle(el);
+    const fallback = css.color || "gray";
+    const read = (token: string) => css.getPropertyValue(token).trim() || fallback;
+    return { lanes: LANE_TOKENS.map(read), ground: read("--ground") };
+  }
+
+  function draw(el: HTMLCanvasElement): void {
+    const dpr = window.devicePixelRatio || 1;
+    const cssHeight = count * rowHeight;
+    el.width = Math.round(width * dpr);
+    el.height = Math.round(cssHeight * dpr);
+    el.style.width = `${width}px`;
+    el.style.height = `${cssHeight}px`;
+    const ctx = el.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, cssHeight);
+    const { lanes, ground } = palette(el);
+    const colour = (lane: number) => lanes[lane % lanes.length];
+    const mid = (i: number) => (i - start) * rowHeight + rowHeight / 2;
+
+    // Lines first (from the row above the window, so incoming lines show).
+    ctx.lineWidth = 2;
+    for (let i = Math.max(0, start - 1); i < Math.min(end, rows.length); i++) {
+      const y0 = mid(i);
+      const y1 = y0 + rowHeight;
+      for (const e of edges[i] ?? []) {
+        const x0 = laneX(e.from);
+        const x1 = laneX(e.to);
+        ctx.strokeStyle = colour(e.lane);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        if (x0 === x1) ctx.lineTo(x1, y1);
+        else ctx.bezierCurveTo(x0, y0 + rowHeight / 2, x1, y0 + rowHeight / 2, x1, y1);
+        ctx.stroke();
+      }
+    }
+
+    // Then the dots on top; the checked-out tip is a ring.
+    for (let i = start; i < Math.min(end, rows.length); i++) {
+      const row = rows[i];
+      const x = laneX(row.graph.column);
+      const y = mid(i);
+      const c = colour(row.graph.column);
+      const isHead = row.refs.some((r) => r.kind === "head");
+      ctx.beginPath();
+      if (isHead) {
+        ctx.fillStyle = ground;
+        ctx.strokeStyle = c;
+        ctx.lineWidth = 2.5;
+        ctx.arc(x, y, HEAD_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.lineWidth = 2;
+      } else {
+        ctx.fillStyle = c;
+        ctx.arc(x, y, DOT_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  $effect(() => {
+    // Redraw whenever the window, the rows, their edges or the size change.
+    void [rows, edges, start, end, width, rowHeight];
+    if (canvas) draw(canvas);
+  });
+</script>
+
+<canvas bind:this={canvas} class="graph" aria-hidden="true"></canvas>
+
+<style>
+  .graph {
+    position: absolute;
+    top: 0;
+    left: 20px;
+    z-index: 1;
+    pointer-events: none;
+  }
+</style>

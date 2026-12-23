@@ -32,3 +32,15 @@ describe("format", () => {
     expect(relativeTime(now - 3 * 86400, now)).toBe("3d ago");
   });
 });
+
+describe("historyDate", () => {
+  const now = new Date(2026, 11, 23, 12, 0).getTime() / 1000;
+  it("is relative today, Yesterday, then a short date", async () => {
+    const { historyDate } = await import("./format");
+    expect(historyDate(now - 30 * 60, now)).toBe("30m ago");
+    expect(historyDate(now - 3 * 3600, now)).toBe("3h ago");
+    expect(historyDate(now - 20 * 3600, now)).toBe("Yesterday");
+    expect(historyDate(new Date(2026, 11, 20, 9).getTime() / 1000, now)).toBe("Dec 20");
+    expect(historyDate(new Date(2025, 11, 20, 9).getTime() / 1000, now)).toBe("Dec 20, 2025");
+  });
+});

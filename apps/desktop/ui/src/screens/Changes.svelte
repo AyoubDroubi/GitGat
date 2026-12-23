@@ -7,9 +7,9 @@
   import FileRow from "../lib/components/FileRow.svelte";
   import type { RowLock } from "../lib/components/FileRow.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { splitPath } from "../lib/format";
-  import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -49,7 +49,6 @@
   const stagedLockable = $derived(
     (changes.view?.entries ?? []).filter((e) => e.staged !== null && e.lockable).length,
   );
-  const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
 
   const bannerText = (message: string) =>
     `Protected-file rules unavailable: ${message}. Lockable files can't be detected; commits of binary assets are not protected.`;
@@ -162,27 +161,7 @@
   />
 {:else}
   <div class="screen">
-    <header class="topbar">
-      <button
-        type="button"
-        class="branch"
-        title="Branches"
-        onclick={() => route.go("branches")}
-      >
-        <span class="branch-icon"><Icon name="branches" size={14} /></span>
-        <span class="mono">{repo.summary.branch ?? "detached HEAD"}</span>
-        <Icon name="caret-down" size={12} />
-      </button>
-      {#if repo.head}
-        <span class="sync">
-          {#if upstreamRemote}
-            {repo.head.ahead} ahead · {repo.head.behind} behind {upstreamRemote}
-          {:else}
-            Not published
-          {/if}
-        </span>
-      {/if}
-      <div class="grow"></div>
+    <TopBar>
       <label class="filter">
         <Icon name="search" size={14} />
         <input
@@ -196,7 +175,7 @@
         />
         <kbd>Ctrl K</kbd>
       </label>
-    </header>
+    </TopBar>
 
     <div class="panes">
       <section class="list-pane" aria-label="Changed files">
@@ -207,7 +186,18 @@
           </div>
         {/if}
 
-        {#if !changes.view}
+        {#if !changes.view && changes.error}
+          <div class="failed" role="alert">
+            <EmptyState
+              icon="alert"
+              title="Can't read the repository status"
+              body={changes.error}
+              actionLabel="Retry"
+              busy={changes.loading}
+              onaction={() => void changes.refresh()}
+            />
+          </div>
+        {:else if !changes.view}
           <div class="loading" aria-busy="true" aria-live="polite">
             <div class="loading-label">Reading status…</div>
             {#each [0, 1, 2, 3, 4] as i (i)}
@@ -388,37 +378,9 @@
     height: 100%;
     min-width: 0;
   }
-  .topbar {
-    height: 56px;
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 0 20px;
-    border-bottom: 1px solid var(--line);
-    background: var(--ground);
-  }
-  .branch {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
-    padding: 7px 12px;
-    color: var(--text);
-    font-weight: 600;
-  }
-  .branch .mono {
-    font-size: 12px;
-  }
-  .branch-icon {
-    display: flex;
-    color: var(--signal);
-  }
-  .sync {
-    color: var(--text-3);
-    font-size: 12px;
+  .failed {
+    flex: 1;
+    min-height: 0;
   }
   .grow {
     flex: 1;

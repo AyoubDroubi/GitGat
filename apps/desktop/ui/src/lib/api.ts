@@ -10,6 +10,7 @@ import type {
   FileDiff,
   HistoryPage,
   RecentEntry,
+  RemoteBranchView,
   RepoSummary,
   StatusView,
 } from "./types";
@@ -53,6 +54,16 @@ export function isMock(): boolean {
 /** The fixture backend is only bundled for dev and tests, never in production. */
 const MOCK_ALLOWED = import.meta.env.DEV || import.meta.env.MODE === "test";
 
+/**
+ * True for a production build running outside Tauri (a plain browser): no
+ * backend exists, so the app shows a persistent panel instead of screens.
+ */
+export function runtimeMissing(
+  env: { DEV: boolean; MODE: string } = import.meta.env,
+): boolean {
+  return isMock() && !(env.DEV || env.MODE === "test");
+}
+
 async function loadMock(): Promise<typeof import("./mock")> {
   // Written as `if (constant)` so the production build drops the import.
   if (import.meta.env.DEV || import.meta.env.MODE === "test") return import("./mock");
@@ -87,6 +98,7 @@ export const fileDiff = (path: string, staged: boolean, full = false) =>
 // ---- branches and sync -----------------------------------------------------
 
 export const listBranches = () => call<BranchView[]>("list_branches");
+export const listRemoteBranches = () => call<RemoteBranchView[]>("list_remote_branches");
 export const createBranch = (name: string, start?: string) =>
   call<null>("create_branch", start === undefined ? { name } : { name, start });
 export const switchBranch = (name: string) => call<null>("switch_branch", { name });

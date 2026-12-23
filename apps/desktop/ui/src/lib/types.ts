@@ -110,6 +110,19 @@ export interface BranchView {
   isHead: boolean;
 }
 
+/** A remote-tracking branch (`list_remote_branches`). */
+export interface RemoteBranchView {
+  /** `origin/feature/x`. */
+  name: string;
+  /** Commit id of the tip. */
+  target: string;
+  /** First line of the tip message. */
+  summary: string;
+  authorName: string;
+  /** Committer time of the tip, unix seconds. */
+  time: number;
+}
+
 // ---- history.rs ----------------------------------------------------------
 
 export type RefKind = "head" | "local" | "remote" | "tag";

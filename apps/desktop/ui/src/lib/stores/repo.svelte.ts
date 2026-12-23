@@ -86,6 +86,9 @@ class RepoStore {
       const branches = await api.listBranches();
       if (this.summary?.root !== root) return;
       this.head = branches.find((b) => b.isHead) ?? null;
+      // A switch (here or outside the app) moves the branch shown everywhere.
+      const branch = this.head?.name ?? null;
+      if (this.summary.branch !== branch) this.summary = { ...this.summary, branch };
     } catch {
       // Ahead/behind is decoration; the status call reports real problems.
       this.head = null;

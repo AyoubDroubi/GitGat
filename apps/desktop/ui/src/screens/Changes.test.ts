@@ -137,3 +137,20 @@ describe("Changes list keys outside rows", () => {
     expect(await fireEvent.keyDown(stageAll, { key: "Enter" })).toBe(true);
   });
 });
+
+describe("Changes screen when the first status fails", () => {
+  it("shows the error in place with Retry instead of a skeleton forever", async () => {
+    resetMock();
+    changes.filter = "";
+    const { failMock } = await import("../lib/mock");
+    failMock("get_status", { kind: "gix", message: "index file is corrupt" });
+    await repo.open(MOCK_ROOT);
+    await waitFor(() => expect(changes.error).toBe("index file is corrupt"));
+    const { getByRole, getByText, container } = render(Changes);
+    expect(getByText("index file is corrupt")).toBeTruthy();
+    expect(container.querySelector("[aria-busy='true']")).toBeNull();
+    await fireEvent.click(getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
+    expect(changes.error).toBeNull();
+  });
+});

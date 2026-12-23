@@ -1,0 +1,288 @@
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import CommitDetails from "../lib/components/CommitDetails.svelte";
+  import EmptyState from "../lib/components/EmptyState.svelte";
+  import GraphCanvas from "../lib/components/GraphCanvas.svelte";
+  import RefChip from "../lib/components/RefChip.svelte";
+  import TopBar from "../lib/components/TopBar.svelte";
+  import VirtualList from "../lib/components/VirtualList.svelte";
+  import { historyDate } from "../lib/format";
+  import { laneX, ROW_HEIGHT } from "../lib/graph";
+  import { history } from "../lib/stores/history.svelte";
+  import { repo } from "../lib/stores/repo.svelte";
+  import type { HistoryRow } from "../lib/types";
+
+  /** Lanes beyond this many are clipped (the column would crowd the message). */
+  const MAX_LANES = 9;
+
+  let listEl: HTMLDivElement | undefined = $state();
+  let list: { scrollToIndex(i: number): void } | undefined = $state();
+  let details: { focus(): void } | undefined = $state();
+
+  const graphWidth = $derived(
+    Math.max(120, Math.min(laneX(MAX_LANES - 1) + 20, laneX(history.lanes - 1) + 20)),
+  );
+  const columns = $derived(`${graphWidth}px minmax(0, 1fr) 160px 110px 90px`);
+  const countLabel = $derived(
+    history.loaded
+      ? `All branches · ${history.rows.length.toLocaleString("en-US")}${history.hasMore ? "+" : ""} commits`
+      : "All branches",
+  );
+
+  onMount(() => {
+    // Every visit shows the current history (a commit or switch may have
+    // happened elsewhere); the selection is kept by commit id.
+    if (history.loaded) void history.refresh();
+    else void history.load();
+  });
+
+  async function focusRow(index: number) {
+    if (index < 0) return;
+    list?.scrollToIndex(index);
+    await tick();
+    listEl?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus();
+  }
+
+  function onListKeydown(e: KeyboardEvent) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
+    let next: number | null = null;
+    if (e.key === "ArrowDown") next = history.move(1);
+    else if (e.key === "ArrowUp") next = history.move(-1);
+    else if (e.key === "Home") next = history.move(-history.rows.length);
+    else if (e.key === "End") next = history.move(history.rows.length);
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const at = Number(e.target.dataset.index);
+      if (history.selectedIndex !== at) history.select(at);
+      void tick().then(() => details?.focus());
+      return;
+    } else return;
+    e.preventDefault();
+    void focusRow(next);
+  }
+
+  function selectParent(id: string): boolean {
+    const at = history.indexOf(id);
+    if (at < 0) return false;
+    history.select(at);
+    void focusRow(at);
+    return true;
+  }
+
+  const rowLabel = (r: HistoryRow) => `${r.summary}, ${r.authorName}, ${r.shortId}`;
+</script>
+
+{#if !repo.summary}
+  <EmptyState
+    icon="history"
+    title="No repository open"
+    body="Open a local Git repository to see its history."
+    actionLabel="Open repository"
+    busy={repo.opening}
+    onaction={() => void repo.pickAndOpen()}
+  />
+{:else}
+  <div class="screen">
+    <TopBar title="History">
+      <span class="count">{countLabel}</span>
+    </TopBar>
+
+    <div class="panes">
+      <section class="commits" aria-label="Commits">
+        <div class="columns" style:grid-template-columns={columns} aria-hidden="true">
+          <span>Graph</span><span>Message</span><span>Author</span><span>Date</span><span>Commit</span>
+        </div>
+
+        {#if history.error && !history.loaded}
+          <div class="fill" role="alert">
+            <EmptyState
+              icon="alert"
+              title="Can't read the history"
+              body={history.error}
+              actionLabel="Retry"
+              busy={history.loading}
+              onaction={() => void history.load()}
+            />
+          </div>
+        {:else if !history.loaded}
+          <div class="fill loading" aria-busy="true" aria-live="polite">Loading history…</div>
+        {:else if history.rows.length === 0}
+          <div class="fill">
+            <EmptyState icon="history" title="No commits yet" body="Commit your first change to start the history." />
+          </div>
+        {:else}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
+            <VirtualList
+              bind:this={list}
+              items={history.rows}
+              rowHeight={ROW_HEIGHT}
+              overscan={10}
+              label="Commit list"
+              onrange={(first, last) => history.onRange(first, last)}
+            >
+              {#snippet overlay(start: number, end: number)}
+                <GraphCanvas rows={history.rows} edges={history.edges} {start} {end} width={graphWidth} />
+              {/snippet}
+              {#snippet row(r: HistoryRow, i: number)}
+                <button
+                  type="button"
+                  class={["row", history.selectedIndex === i && "selected"]}
+                  style:grid-template-columns={columns}
+                  data-row-button
+                  data-index={i}
+                  aria-current={history.selectedIndex === i ? "true" : undefined}
+                  aria-label={rowLabel(r)}
+                  onclick={() => history.select(i)}
+                >
+                  <span></span>
+                  <span class="message">
+                    {#each r.refs as ref (ref.kind + ref.name)}<RefChip label={ref} />{/each}
+                    <bdi class="summary">{r.summary}</bdi>
+                  </span>
+                  <bdi class="author">{r.authorName}</bdi>
+                  <span class="date">{historyDate(r.time)}</span>
+                  <span class="hash mono">{r.shortId}</span>
+                </button>
+              {/snippet}
+            </VirtualList>
+          </div>
+          {#if history.loading}
+            <div class="more" aria-live="polite">Loading more commits…</div>
+          {/if}
+        {/if}
+      </section>
+
+      <aside class="details" aria-label="Commit details">
+        {#if history.selected}
+          <CommitDetails bind:this={details} row={history.selected} onparent={selectParent} />
+        {:else if history.loaded && history.rows.length > 0}
+          <EmptyState icon="history" title="No commit selected" body="Select a commit to see its details." />
+        {/if}
+      </aside>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+  }
+  .count {
+    color: var(--text-3);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .panes {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .commits {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: var(--ground);
+  }
+  .columns {
+    display: grid;
+    padding: 10px 20px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-4);
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .fill {
+    flex: 1;
+    min-height: 0;
+  }
+  .loading {
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+  }
+  .row {
+    display: grid;
+    align-items: center;
+    width: 100%;
+    height: 44px;
+    padding: 0 20px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    color: var(--text);
+    text-align: left;
+    position: relative;
+  }
+  .row:hover {
+    background: var(--surface);
+  }
+  .row.selected {
+    background: var(--row-selected);
+  }
+  .row.selected::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 2px;
+    background: var(--signal);
+  }
+  .row:focus-visible {
+    outline-offset: -2px;
+  }
+  .message {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+  }
+  .summary {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .selected .summary {
+    font-weight: 500;
+  }
+  .author {
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 8px;
+  }
+  .date,
+  .hash {
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .more {
+    flex: none;
+    padding: 6px 20px;
+    font-size: 12px;
+    color: var(--text-3);
+    border-top: 1px solid var(--line);
+  }
+  .details {
+    width: 400px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    overflow-y: auto;
+  }
+</style>

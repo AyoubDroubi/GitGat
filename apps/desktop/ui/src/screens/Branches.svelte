@@ -1,0 +1,530 @@
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import BranchRow from "../lib/components/BranchRow.svelte";
+  import EmptyState from "../lib/components/EmptyState.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import TopBar from "../lib/components/TopBar.svelte";
+  import VirtualList from "../lib/components/VirtualList.svelte";
+  import { relativeTime } from "../lib/format";
+  import { route } from "../lib/route.svelte";
+  import { branches } from "../lib/stores/branches.svelte";
+  import { repo } from "../lib/stores/repo.svelte";
+  import { sync } from "../lib/stores/sync.svelte";
+  import type { BranchView, RemoteBranchView } from "../lib/types";
+
+  type Item =
+    | { t: "header"; label: string }
+    | { t: "local"; branch: BranchView; first: boolean; last: boolean }
+    | { t: "remote"; branch: RemoteBranchView; first: boolean; last: boolean };
+
+  const ROW = 44;
+
+  let listEl: HTMLDivElement | undefined = $state();
+  let list: { scrollToIndex(i: number): void } | undefined = $state();
+  let deleteDialog: HTMLDialogElement | undefined = $state();
+  let deleteCancel: HTMLButtonElement | undefined = $state();
+  let newDialog: HTMLDialogElement | undefined = $state();
+  let newInput: HTMLInputElement | undefined = $state();
+  let deleteTarget = $state<string | null>(null);
+  let newName = $state("");
+  let newError = $state<string | null>(null);
+  let creating = $state(false);
+
+  const current = $derived(branches.local.find((b) => b.isHead) ?? null);
+  const remoteNames = $derived([...new Set(branches.untracked.map((r) => r.name.split("/")[0]))]);
+  const items = $derived.by<Item[]>(() => {
+    const out: Item[] = [{ t: "header", label: `Local · ${branches.local.length}` }];
+    branches.local.forEach((branch, i) =>
+      out.push({ t: "local", branch, first: i === 0, last: i === branches.local.length - 1 }),
+    );
+    const remote = branches.untracked;
+    if (remote.length > 0) {
+      out.push({ t: "header", label: remoteNames.length === 1 ? `Remote · ${remoteNames[0]}` : "Remote" });
+      remote.forEach((branch, i) => out.push({ t: "remote", branch, first: i === 0, last: i === remote.length - 1 }));
+    }
+    return out;
+  });
+  const actionsDisabled = $derived(branches.busy || sync.running !== null);
+  const fetched = $derived(
+    sync.lastFetched ? `Last fetched ${relativeTime(sync.lastFetched / 1000)}` : "Not fetched yet this session",
+  );
+
+  onMount(() => {
+    void branches.refresh();
+  });
+
+  function blockedText(count: number | null): string {
+    if (count === null) return "You have uncommitted changes on";
+    return `You have ${count} uncommitted ${count === 1 ? "change" : "changes"} on`;
+  }
+
+  function showModal(d: HTMLDialogElement | undefined) {
+    if (!d) return;
+    if (typeof d.showModal === "function") d.showModal();
+    else d.setAttribute("open", "");
+  }
+
+  function closeModal(d: HTMLDialogElement | undefined) {
+    if (!d) return;
+    if (typeof d.close === "function") d.close();
+    else d.removeAttribute("open");
+  }
+
+  async function focusItem(index: number) {
+    list?.scrollToIndex(index);
+    await tick();
+    listEl?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus();
+  }
+
+  function onListKeydown(e: KeyboardEvent) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const at = Number(e.target.dataset.index);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    for (let i = at + step; i >= 0 && i < items.length; i += step) {
+      if (items[i].t !== "header") {
+        void focusItem(i);
+        return;
+      }
+    }
+  }
+
+  function activate(item: Item) {
+    if (item.t === "local") {
+      if (!item.branch.isHead) void branches.switchTo(item.branch.name);
+    } else if (item.t === "remote") void branches.checkout(item.branch.name);
+  }
+
+  async function askDelete(name: string) {
+    deleteTarget = name;
+    await tick();
+    showModal(deleteDialog);
+    deleteCancel?.focus();
+  }
+
+  async function confirmDelete() {
+    const name = deleteTarget;
+    closeModal(deleteDialog);
+    if (name) await branches.remove(name);
+  }
+
+  async function openNew() {
+    newName = "";
+    newError = null;
+    await tick();
+    showModal(newDialog);
+    newInput?.focus();
+  }
+
+  async function submitNew(e: SubmitEvent) {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name) {
+      newError = "Enter a branch name.";
+      return;
+    }
+    creating = true;
+    const problem = await branches.create(name, current?.name);
+    creating = false;
+    if (problem) {
+      newError = problem;
+      newInput?.focus();
+      return;
+    }
+    closeModal(newDialog);
+  }
+</script>
+
+{#if !repo.summary}
+  <EmptyState
+    icon="branches"
+    title="No repository open"
+    body="Open a local Git repository to manage its branches."
+    actionLabel="Open repository"
+    busy={repo.opening}
+    onaction={() => void repo.pickAndOpen()}
+  />
+{:else}
+  <div class="screen">
+    <TopBar />
+    <div class="page-head">
+      <div class="titles">
+        <h1>Branches</h1>
+        <span class="subtitle">{fetched} · pull is fast-forward only</span>
+      </div>
+      <div class="grow"></div>
+      <button type="button" class="btn primary" disabled={branches.busy} onclick={() => void openNew()}>
+        New branch
+      </button>
+    </div>
+
+    <div class="body">
+      <section class="lists" aria-label="Branches list">
+        {#if branches.error && !branches.loaded}
+          <div class="fill" role="alert">
+            <EmptyState
+              icon="alert"
+              title="Can't list branches"
+              body={branches.error}
+              actionLabel="Retry"
+              onaction={() => void branches.refresh()}
+            />
+          </div>
+        {:else if !branches.loaded}
+          <div class="fill loading" aria-busy="true" aria-live="polite">Loading branches…</div>
+        {:else}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
+            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={10} label="Local and remote branches">
+              {#snippet row(item: Item, i: number)}
+                {#if item.t === "header"}
+                  <div class="section-label">{item.label}</div>
+                {:else if item.t === "local"}
+                  <BranchRow
+                    kind="local"
+                    index={i}
+                    branch={item.branch}
+                    first={item.first}
+                    last={item.last}
+                    disabled={actionsDisabled}
+                    onactivate={() => activate(item)}
+                    onswitch={() => void branches.switchTo(item.branch.name)}
+                    onpush={(setUpstream) => void sync.run("push", item.branch.name, setUpstream)}
+                    ondelete={() => void askDelete(item.branch.name)}
+                  />
+                {:else}
+                  <BranchRow
+                    kind="remote"
+                    index={i}
+                    branch={item.branch}
+                    first={item.first}
+                    last={item.last}
+                    disabled={actionsDisabled}
+                    onactivate={() => activate(item)}
+                    oncheckout={() => void branches.checkout(item.branch.name)}
+                  />
+                {/if}
+              {/snippet}
+            </VirtualList>
+          </div>
+        {/if}
+      </section>
+
+      <aside class="side" aria-label="Branch safety">
+        <div class="card">
+          <h2 class="card-label">Safe by default</h2>
+          <ul class="rules">
+            <li><Icon name="check" size={14} /><span>Pull only fast-forwards. Diverged history stops and explains, never merges for you.</span></li>
+            <li><Icon name="check" size={14} /><span>No force push anywhere in the app.</span></li>
+            <li><Icon name="check" size={14} /><span>Delete only removes fully merged branches.</span></li>
+            <li><Icon name="check" size={14} /><span>Switching is blocked while you have uncommitted changes to tracked files.</span></li>
+          </ul>
+        </div>
+
+        {#if branches.blocked}
+          <div class="alert" role="alert">
+            <div class="alert-head">
+              <span class="alert-title">Can't switch to <bdi>{branches.blocked.target}</bdi> yet</span>
+              <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => (branches.blocked = null)}>
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+            <span class="alert-body"
+              >{blockedText(branches.blocked.count)} <bdi>{branches.blocked.from ?? "this branch"}</bdi>. Commit them or discard tracked changes
+              first. Untracked files are left alone.</span
+            >
+            <div>
+              <button type="button" class="btn" onclick={() => route.go("changes")}>Go to Changes</button>
+            </div>
+          </div>
+        {/if}
+      </aside>
+    </div>
+  </div>
+
+  <dialog
+    id="delete-branch"
+    bind:this={deleteDialog}
+    class="dialog"
+    aria-labelledby="delete-branch-title"
+    onclose={() => (deleteTarget = null)}
+  >
+    <h2 id="delete-branch-title">Delete branch <bdi class="mono">{deleteTarget}</bdi>?</h2>
+    <p>
+      Only a fully merged branch is deleted; if it has commits that exist nowhere else, Git refuses and nothing is
+      lost. The remote branch is not touched.
+    </p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" bind:this={deleteCancel} onclick={() => closeModal(deleteDialog)}>Cancel</button>
+      <button type="button" class="btn danger" onclick={() => void confirmDelete()}>Delete branch</button>
+    </div>
+  </dialog>
+
+  <dialog id="new-branch" bind:this={newDialog} class="dialog" aria-labelledby="new-branch-title">
+    <form onsubmit={(e) => void submitNew(e)} novalidate>
+      <h2 id="new-branch-title">New branch</h2>
+      <label class="field">
+        <span>Branch name</span>
+        <input
+          bind:this={newInput}
+          bind:value={newName}
+          class="mono"
+          autocomplete="off"
+          spellcheck="false"
+          aria-invalid={newError ? "true" : undefined}
+          aria-describedby={newError ? "new-branch-error" : undefined}
+        />
+      </label>
+      {#if newError}
+        <p id="new-branch-error" class="field-error" role="alert">{newError}</p>
+      {/if}
+      <p class="start">Starts from <bdi class="mono">{current?.name ?? "HEAD"}</bdi>. You stay on your current branch.</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" onclick={() => closeModal(newDialog)}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={creating}>Create branch</button>
+      </div>
+    </form>
+  </dialog>
+{/if}
+
+<style>
+  .screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+  }
+  .page-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 28px;
+    border-bottom: 1px solid var(--line);
+  }
+  .titles {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+  }
+  .subtitle {
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .body {
+    flex: 1;
+    display: flex;
+    gap: 20px;
+    padding: 8px 28px 20px;
+    min-height: 0;
+  }
+  .lists {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .fill {
+    flex: 1;
+    min-height: 0;
+  }
+  .loading {
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+  }
+  .section-label {
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    padding-bottom: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-4);
+  }
+  .side {
+    width: 380px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-top: 12px;
+    overflow-y: auto;
+  }
+  .card {
+    background: var(--rail);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-label {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-4);
+  }
+  .rules {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .rules li {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    color: var(--text-2);
+    line-height: 1.5;
+  }
+  .rules :global(svg) {
+    color: var(--signal);
+    flex: none;
+    margin-top: 3px;
+  }
+  .alert {
+    background: var(--lock-theirs-bg);
+    border: 1px solid var(--lock-theirs);
+    border-radius: var(--radius-panel);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .alert-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .alert-title {
+    flex: 1;
+    font-weight: 600;
+    color: var(--lock-theirs-text);
+  }
+  .alert-body {
+    color: var(--text-2);
+    line-height: 1.5;
+  }
+  .dismiss {
+    background: transparent;
+    border: 0;
+    color: var(--text-3);
+    padding: 2px;
+    border-radius: var(--radius-badge);
+    display: flex;
+  }
+  .btn {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 7px 14px;
+    color: var(--text);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--surface-raised);
+  }
+  .primary {
+    background: var(--signal);
+    border-color: var(--signal);
+    color: var(--on-signal);
+    font-weight: 700;
+    font-size: 13px;
+    padding: 8px 16px;
+  }
+  .primary:hover:not(:disabled) {
+    background: var(--signal-hover);
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    color: var(--text-4);
+    background: var(--surface);
+    border-color: var(--line-strong);
+  }
+  .danger {
+    background: var(--deleted);
+    border-color: var(--deleted);
+    color: var(--on-signal);
+    font-weight: 700;
+  }
+  .danger:hover {
+    background: var(--diff-deleted-text);
+  }
+  .dialog {
+    width: min(480px, calc(100vw - 48px));
+    padding: 20px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+  }
+  .dialog::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+  }
+  .dialog h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    overflow-wrap: anywhere;
+  }
+  .dialog p {
+    margin: 0 0 16px;
+    color: var(--text-3);
+    line-height: 1.5;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .field span {
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .field input {
+    background: var(--field);
+    border: 1px solid var(--field-line);
+    border-radius: var(--radius-control);
+    padding: 8px 10px;
+    color: var(--text);
+  }
+  .field input[aria-invalid="true"] {
+    border-color: var(--deleted);
+  }
+  .dialog .field-error {
+    margin: 0 0 8px;
+    color: var(--deleted);
+    font-size: 12px;
+  }
+  .dialog .start {
+    font-size: 12px;
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+</style>

@@ -8,7 +8,7 @@ use barrage_git::GitError;
 use serde::Serialize;
 
 use crate::{
-    api::changes::journal,
+    api::{changes::journal, repo::join_error},
     error::{ApiError, git_error_kind},
     state::{AppState, BusyGuard, OpenRepo},
 };
@@ -48,6 +48,56 @@ pub async fn list(state: &AppState) -> Result<Vec<BranchView>, ApiError> {
         .collect();
     branches.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(branches)
+}
+
+/// A remote-tracking branch and the commit it points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBranchView {
+    /// `origin/feature/x`.
+    pub name: String,
+    /// Commit id of the tip.
+    pub target: String,
+    /// First line of the tip's message.
+    pub summary: String,
+    pub author_name: String,
+    /// Committer time of the tip, unix seconds.
+    pub time: i64,
+}
+
+/// Remote-tracking branches (`refs/remotes/*`, without the `*/HEAD`
+/// pointers), sorted by name, each with its tip commit read directly.
+pub async fn list_remote(state: &AppState) -> Result<Vec<RemoteBranchView>, ApiError> {
+    let repo = state.current().await?;
+    let refs = repo.git.refs(&repo.cancel).await?;
+    let mut remote: Vec<(String, String)> = refs
+        .into_iter()
+        .filter_map(|r| {
+            r.name
+                .strip_prefix("refs/remotes/")
+                .map(|n| (n.to_owned(), r.target))
+        })
+        .collect();
+    remote.sort();
+    let root = repo.root.clone();
+    let views = tokio::task::spawn_blocking(move || {
+        remote
+            .into_iter()
+            .map(|(name, target)| {
+                let tip = barrage_git::commit_summary(&root, &target)?;
+                Ok(RemoteBranchView {
+                    name,
+                    target,
+                    summary: tip.summary,
+                    author_name: tip.author_name,
+                    time: tip.time,
+                })
+            })
+            .collect::<Result<Vec<_>, GitError>>()
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(views)
 }
 
 /// Appends a journal entry for a finished operation (best effort).

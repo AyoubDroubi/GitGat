@@ -1,7 +1,7 @@
 mod support;
 
 use barrage_core::graph::{CommitNode, layout};
-use barrage_git::{GitError, history};
+use barrage_git::{GitError, commit_summary, history};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
@@ -234,4 +234,24 @@ fn head_oid_resolves_without_walking_and_is_none_when_unborn() {
         .output()
         .unwrap();
     assert_eq!(barrage_git::head_oid(empty.path()).unwrap(), None);
+}
+
+#[test]
+fn commit_summary_reads_one_commit_without_a_walk() {
+    let repo = TestRepo::new();
+    repo.git(&["commit", "--allow-empty", "-m", "tip\n\nbody"]);
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let parent = repo.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+
+    let c = commit_summary(repo.work.path(), &id).unwrap();
+    assert_eq!(c.id, id);
+    assert_eq!(c.parents, [parent]);
+    assert_eq!(c.summary, "tip");
+    assert_eq!(c.author_name, "Barrage Test");
+    assert!(c.time > 0);
+
+    assert!(matches!(
+        commit_summary(repo.work.path(), "not-hex"),
+        Err(GitError::Gix(_))
+    ));
 }

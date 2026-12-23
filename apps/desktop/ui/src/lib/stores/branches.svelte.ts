@@ -1,0 +1,154 @@
+import * as api from "../api";
+import { toApiError } from "../api";
+import type { BranchView, RemoteBranchView } from "../types";
+import { changes } from "./changes.svelte";
+import { history } from "./history.svelte";
+import { repo } from "./repo.svelte";
+import { toasts } from "./toast.svelte";
+
+/** A switch refused because tracked files have changes (`dirty_worktree`). */
+export interface SwitchBlock {
+  target: string;
+  /** Branch the user is on. */
+  from: string | null;
+  /** Changed tracked files, when the status is known. */
+  count: number | null;
+}
+
+/** Local name a remote branch is checked out as: `origin/feature/x` → `feature/x`. */
+export function localNameOf(remote: string): string {
+  const cut = remote.indexOf("/");
+  return cut < 0 ? remote : remote.slice(cut + 1);
+}
+
+/** Local and remote branches and the branch operations (not network sync). */
+class BranchesStore {
+  local = $state<BranchView[]>([]);
+  remote = $state<RemoteBranchView[]>([]);
+  loaded = $state(false);
+  /** The first load failed: shown in place with Retry. */
+  error = $state<string | null>(null);
+  /** A switch/create/delete is running. */
+  busy = $state(false);
+  blocked = $state<SwitchBlock | null>(null);
+
+  private seq = 0;
+
+  /** Remote branches without a local branch tracking them. */
+  untracked = $derived(
+    this.remote.filter((r) => !this.local.some((l) => l.upstream === r.name || l.name === localNameOf(r.name))),
+  );
+
+  constructor() {
+    repo.onOpen(() => this.reset());
+  }
+
+  reset(): void {
+    this.seq++;
+    this.local = [];
+    this.remote = [];
+    this.loaded = false;
+    this.error = null;
+    this.busy = false;
+    this.blocked = null;
+  }
+
+  async refresh(): Promise<void> {
+    if (!repo.summary) return;
+    const seq = ++this.seq;
+    try {
+      const [local, remote] = await Promise.all([api.listBranches(), api.listRemoteBranches()]);
+      if (seq !== this.seq) return;
+      this.local = local;
+      this.remote = remote;
+      this.loaded = true;
+      this.error = null;
+    } catch (e) {
+      if (seq !== this.seq) return;
+      if (!this.loaded) this.error = toApiError(e).message;
+      else toasts.error(e);
+    }
+  }
+
+  /** Switches; a dirty tree shows the blocked-switch alert. True on success. */
+  async switchTo(name: string): Promise<boolean> {
+    if (this.busy) return false;
+    this.busy = true;
+    this.blocked = null;
+    try {
+      await api.switchBranch(name);
+      toasts.success(`Switched to ${name}`);
+      return true;
+    } catch (e) {
+      const err = toApiError(e);
+      if (err.kind === "dirty_worktree") {
+        const entries = changes.view?.entries;
+        this.blocked = {
+          target: name,
+          from: repo.head?.name ?? repo.summary?.branch ?? null,
+          count: entries ? entries.filter((x) => x.staged !== null || (x.unstaged !== null && x.unstaged !== "?")).length : null,
+        };
+      } else toasts.error(err);
+      return false;
+    } finally {
+      this.busy = false;
+      await this.afterChange();
+    }
+  }
+
+  /**
+   * Creates `name` at `start`. Resolves with the error message to show
+   * inline (invalid name and the like), or null on success.
+   */
+  async create(name: string, start: string | undefined): Promise<string | null> {
+    if (this.busy) return null;
+    this.busy = true;
+    try {
+      await api.createBranch(name, start);
+      toasts.success(`Created ${name}`);
+      return null;
+    } catch (e) {
+      return toApiError(e).message;
+    } finally {
+      this.busy = false;
+      await this.refresh();
+      void history.refresh();
+    }
+  }
+
+  async remove(name: string): Promise<boolean> {
+    if (this.busy) return false;
+    this.busy = true;
+    try {
+      await api.deleteBranch(name);
+      toasts.success(`Deleted ${name}`);
+      return true;
+    } catch (e) {
+      toasts.error(e);
+      return false;
+    } finally {
+      this.busy = false;
+      await this.refresh();
+      void history.refresh();
+    }
+  }
+
+  /** Remote "Check out": a tracking local branch, then a switch to it. */
+  async checkout(remote: string): Promise<boolean> {
+    const name = localNameOf(remote);
+    if (!this.local.some((b) => b.name === name)) {
+      const problem = await this.create(name, remote);
+      if (problem) {
+        toasts.error({ message: problem });
+        return false;
+      }
+    }
+    return this.switchTo(name);
+  }
+
+  private async afterChange(): Promise<void> {
+    await Promise.all([this.refresh(), repo.refreshHead(), changes.refresh(), history.refresh()]);
+  }
+}
+
+export const branches = new BranchesStore();

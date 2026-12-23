@@ -71,6 +71,33 @@ async fn list_reports_head_upstream_and_counts() {
 }
 
 #[tokio::test]
+async fn list_remote_reports_remote_branches_with_their_tip() {
+    let (repo, state) = opened().await;
+    let other = repo.clone_second();
+    other.git(&["switch", "-c", "feature/archer-ai"]);
+    other.write("ai.txt", b"ai\n");
+    other.git(&["add", "--", "ai.txt"]);
+    other.git(&["commit", "-m", "archer ai"]);
+    other.git(&["push", "-u", "origin", "feature/archer-ai"]);
+    branches::fetch(&state).await.unwrap();
+
+    let remote = branches::list_remote(&state).await.unwrap();
+    let names: Vec<&str> = remote.iter().map(|b| b.name.as_str()).collect();
+    // Sorted by name; `origin/HEAD` is a pointer, not a branch.
+    assert_eq!(names, ["origin/feature/archer-ai", "origin/main"]);
+    let archer = &remote[0];
+    assert_eq!(archer.summary, "archer ai");
+    assert_eq!(archer.author_name, "Barrage Test B");
+    assert_eq!(
+        archer.target,
+        repo.git(&["rev-parse", "origin/feature/archer-ai"]).trim()
+    );
+    let value = serde_json::to_value(archer).unwrap();
+    let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["authorName", "name", "summary", "target", "time"]);
+}
+
+#[tokio::test]
 async fn create_switch_and_delete_a_branch() {
     let (repo, state) = opened().await;
     branches::create(&state, "feature/hero", "main")
@@ -219,6 +246,10 @@ async fn every_command_without_a_repo_is_no_repository() {
     );
     assert_eq!(
         kind(branches::delete(&state, "a").await.unwrap_err()),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(branches::list_remote(&state).await.unwrap_err()),
         "no_repository"
     );
     assert_eq!(

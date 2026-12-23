@@ -7,6 +7,8 @@
     rowHeight,
     overscan = 6,
     row,
+    overlay,
+    onrange,
     label,
     horizontal = false,
     tabindex,
@@ -18,6 +20,10 @@
     /** Extra rows rendered above and below the viewport. */
     overscan?: number;
     row: Snippet<[T, number]>;
+    /** Drawn once per window, behind nothing: gets the rendered [start, end). */
+    overlay?: Snippet<[number, number]>;
+    /** Called with the fully or partly visible rows [first, last) on scroll and resize. */
+    onrange?: (first: number, last: number) => void;
     /** Accessible name of the scroll region. */
     label?: string;
     /** Rows keep their natural width and the list scrolls sideways. */
@@ -40,6 +46,15 @@
     Math.min(items.length, Math.ceil((scrollTop + visibleHeight) / rowHeight) + overscan),
   );
   const slice = $derived(items.slice(start, end));
+  const firstVisible = $derived(Math.min(items.length, Math.floor(scrollTop / rowHeight)));
+  const lastVisible = $derived(Math.min(items.length, Math.ceil((scrollTop + visibleHeight) / rowHeight)));
+
+  $effect(() => {
+    // Also re-reported when items grow, so a caller paging in more rows
+    // keeps going while the end is still in view.
+    void items.length;
+    onrange?.(firstVisible, lastVisible);
+  });
 
   onMount(() => {
     if (!viewport) return;
@@ -82,6 +97,7 @@
 >
   <div class="spacer" style:height="{items.length * rowHeight}px">
     <div class="window" style:transform="translateY({start * rowHeight}px)">
+      {@render overlay?.(start, end)}
       {#each slice as item, i (start + i)}
         <div class="slot" style:height="{rowHeight}px">
           {@render row(item, start + i)}

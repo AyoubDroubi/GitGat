@@ -1,0 +1,89 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import { route } from "../route.svelte";
+  import { repo } from "../stores/repo.svelte";
+  import Icon from "./Icon.svelte";
+  import SyncButtons from "./SyncButtons.svelte";
+
+  let {
+    title,
+    children,
+  }: {
+    /** Screen name shown before the branch pill (15 px heading). */
+    title?: string;
+    /** Screen tools (filter, search) between the status and the sync buttons. */
+    children?: Snippet;
+  } = $props();
+
+  const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
+</script>
+
+<header class="topbar">
+  {#if title}<h1>{title}</h1>{/if}
+  <button type="button" class="branch" title="Branches" onclick={() => route.go("branches")}>
+    <span class="branch-icon"><Icon name="branches" size={14} /></span>
+    <bdi class="mono">{repo.summary?.branch ?? "detached HEAD"}</bdi>
+    <Icon name="caret-down" size={12} />
+  </button>
+  {#if repo.head}
+    <span class="status">
+      {#if upstreamRemote}
+        {repo.head.ahead} ahead · {repo.head.behind} behind {upstreamRemote}
+      {:else}
+        Not published
+      {/if}
+    </span>
+  {/if}
+  <div class="grow"></div>
+  {@render children?.()}
+  <SyncButtons />
+</header>
+
+<style>
+  .topbar {
+    height: 56px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--ground);
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .branch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 7px 12px;
+    color: var(--text);
+    font-weight: 600;
+    min-width: 0;
+  }
+  .branch .mono {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .branch-icon {
+    display: flex;
+    color: var(--signal);
+  }
+  .status {
+    color: var(--text-3);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .grow {
+    flex: 1;
+  }
+</style>
