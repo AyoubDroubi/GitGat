@@ -1,0 +1,225 @@
+//! Application state shared by every command.
+
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::SystemTime,
+};
+
+use barrage_core::RepoPath;
+use barrage_git::GitCli;
+use barrage_store::Store;
+use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
+
+use crate::{error::ApiError, watch::WatchHandle};
+
+/// The repository the user has open. Cheap to clone: commands copy it out of
+/// the lock so nothing is held across an `.await`.
+#[derive(Clone)]
+pub struct OpenRepo {
+    pub git: GitCli,
+    pub root: PathBuf,
+    /// Cancelled when another repository replaces this one.
+    pub cancel: CancellationToken,
+    /// `$GIT_DIR/info/attributes`, part of the lockability cache key.
+    pub info_attributes: PathBuf,
+}
+
+/// What `info/attributes` looked like when lockability was resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttributesStamp {
+    Absent,
+    File { modified: SystemTime, len: u64 },
+}
+
+impl AttributesStamp {
+    /// `None` when the file cannot be inspected: the cache is then bypassed
+    /// (the real query reports the problem).
+    pub fn read(path: &Path) -> Option<Self> {
+        match std::fs::metadata(path) {
+            Ok(m) => Some(Self::File {
+                modified: m.modified().ok()?,
+                len: m.len(),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Absent),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Cache key: lockability is a function of the default-branch tree plus the
+/// local `info/attributes` file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockKey {
+    pub tree: String,
+    pub attributes: AttributesStamp,
+}
+
+#[derive(Default)]
+pub(crate) struct LockCache {
+    pub key: Option<LockKey>,
+    pub known: HashMap<RepoPath, bool>,
+}
+
+/// Held while a long operation of one kind runs; released on drop.
+pub struct BusyGuard<'a> {
+    set: &'a Mutex<HashSet<&'static str>>,
+    operation: &'static str,
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.set).remove(self.operation);
+    }
+}
+
+pub struct AppState {
+    store: Arc<Mutex<Store>>,
+    repo: RwLock<Option<OpenRepo>>,
+    busy: Mutex<HashSet<&'static str>>,
+    lock_cache: Mutex<LockCache>,
+    lockable_queries: AtomicUsize,
+    watcher: Mutex<Option<WatchHandle>>,
+    git_env: Vec<(OsString, OsString)>,
+}
+
+/// Locks a std mutex; a poisoned one still holds consistent data here (every
+/// critical section is a plain assignment or lookup).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl AppState {
+    pub fn new(store: Store) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(store)),
+            repo: RwLock::new(None),
+            busy: Mutex::new(HashSet::new()),
+            lock_cache: Mutex::new(LockCache::default()),
+            lockable_queries: AtomicUsize::new(0),
+            watcher: Mutex::new(None),
+            git_env: Vec::new(),
+        }
+    }
+
+    /// Extra environment for every `GitCli` this state opens (hermetic tests).
+    #[must_use]
+    pub fn with_git_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
+        self.git_env = env;
+        self
+    }
+
+    pub(crate) fn git_env(&self) -> &[(OsString, OsString)] {
+        &self.git_env
+    }
+
+    pub(crate) fn store(&self) -> Arc<Mutex<Store>> {
+        Arc::clone(&self.store)
+    }
+
+    /// The open repository, or `no_repository`.
+    pub async fn current(&self) -> Result<OpenRepo, ApiError> {
+        self.repo
+            .read()
+            .await
+            .clone()
+            .ok_or_else(ApiError::no_repository)
+    }
+
+    /// Makes `repo` current, cancelling work on the previous one and dropping
+    /// its watcher and lockability cache.
+    pub(crate) async fn set_repo(&self, repo: OpenRepo) {
+        let previous = self.repo.write().await.replace(repo);
+        if let Some(old) = previous {
+            old.cancel.cancel();
+        }
+        *lock(&self.lock_cache) = LockCache::default();
+        *lock(&self.watcher) = None;
+    }
+
+    /// Keeps the watcher of the current repository alive.
+    pub fn set_watcher(&self, handle: WatchHandle) {
+        *lock(&self.watcher) = Some(handle);
+    }
+
+    /// Marks `operation` as running; `busy` if it already is.
+    pub fn begin(&self, operation: &'static str) -> Result<BusyGuard<'_>, ApiError> {
+        if lock(&self.busy).insert(operation) {
+            Ok(BusyGuard {
+                set: &self.busy,
+                operation,
+            })
+        } else {
+            Err(ApiError::busy(operation))
+        }
+    }
+
+    /// Number of lockability queries (`check-attr` + `ls-tree` rounds) run so
+    /// far. Diagnostic: tests use it to prove the cache avoids processes.
+    pub fn lockable_query_count(&self) -> usize {
+        self.lockable_queries.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn count_lockable_query(&self) {
+        self.lockable_queries.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Entries in the operation journal (diagnostic).
+    pub fn journal_len(&self) -> i64 {
+        lock(&self.store).journal_count().unwrap_or(-1)
+    }
+
+    /// Reconciles the cache with `key` (dropping it on any change) and
+    /// returns which of `paths` are not cached yet, plus the cached answers.
+    pub(crate) fn lock_cache_plan(
+        &self,
+        key: &Option<LockKey>,
+        paths: &[RepoPath],
+    ) -> (Vec<RepoPath>, HashMap<RepoPath, bool>) {
+        let mut cache = lock(&self.lock_cache);
+        if cache.key != *key {
+            cache.known.clear();
+            cache.key.clone_from(key);
+        }
+        let mut missing = Vec::new();
+        let mut known = HashMap::new();
+        for p in paths {
+            match cache.known.get(p) {
+                Some(v) => {
+                    known.insert(p.clone(), *v);
+                }
+                None => missing.push(p.clone()),
+            }
+        }
+        (missing, known)
+    }
+
+    /// Stores query results, but only while `key` is still the cache's key.
+    pub(crate) fn lock_cache_fill(&self, key: &LockKey, answers: HashMap<RepoPath, bool>) {
+        let mut cache = lock(&self.lock_cache);
+        if cache.key.as_ref() == Some(key) {
+            cache.known.extend(answers);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_begin_of_the_same_operation_is_busy_until_dropped() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        let guard = state.begin("push").unwrap();
+        assert_eq!(state.begin("push").err().unwrap().kind, "busy");
+        assert!(state.begin("fetch").is_ok());
+        drop(guard);
+        assert!(state.begin("push").is_ok());
+    }
+}

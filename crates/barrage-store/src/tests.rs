@@ -242,3 +242,32 @@ fn journal_mode_is_exposed() {
     let s = Store::open(&dir.path().join("g.db")).unwrap();
     assert_eq!(s.journal_mode().to_lowercase(), "wal");
 }
+
+#[test]
+fn journal_prune_removes_only_entries_before_the_cutoff() {
+    let s = Store::open_in_memory().unwrap();
+    let e = JournalEntry {
+        repo: "/r".into(),
+        operation: "commit".into(),
+        detail: "d".into(),
+        outcome: "ok".into(),
+    };
+    s.journal_append(&e).unwrap();
+    s.journal_append(&e).unwrap();
+    assert_eq!(s.journal_prune_before(0).unwrap(), 0);
+    assert_eq!(s.journal_prune_before(now_secs() + 60).unwrap(), 2);
+    assert_eq!(s.journal_prune_before(now_secs() + 60).unwrap(), 0);
+}
+
+#[test]
+fn journal_prune_older_than_days_keeps_fresh_entries() {
+    let s = Store::open_in_memory().unwrap();
+    let e = JournalEntry {
+        repo: "/r".into(),
+        operation: "commit".into(),
+        detail: "d".into(),
+        outcome: "ok".into(),
+    };
+    s.journal_append(&e).unwrap();
+    assert_eq!(s.journal_prune_older_than_days(90).unwrap(), 0);
+}

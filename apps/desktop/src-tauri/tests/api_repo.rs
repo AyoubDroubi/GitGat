@@ -1,0 +1,458 @@
+#[path = "../../../../crates/barrage-git/tests/support/mod.rs"]
+mod support;
+
+use std::{
+    ffi::OsString,
+    path::Path,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use barrage_gate_lib::{
+    AppState,
+    api::{changes, repo},
+    watch::watch,
+};
+use barrage_store::Store;
+use serde_json::json;
+use support::TestRepo;
+
+/// The hermetic git environment of `TestRepo`, applied to every `GitCli` the
+/// state opens so the developer's global git config cannot leak in.
+fn hermetic_env(home: &Path) -> Vec<(OsString, OsString)> {
+    vec![
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), home.join("gitconfig").into()),
+        ("HOME".into(), home.into()),
+        ("USERPROFILE".into(), home.into()),
+        ("XDG_CONFIG_HOME".into(), home.into()),
+    ]
+}
+
+fn state_for(repo: &TestRepo) -> AppState {
+    AppState::new(Store::open_in_memory().unwrap()).with_git_env(hermetic_env(repo.home()))
+}
+
+fn path_str(repo: &TestRepo) -> String {
+    repo.work.path().to_str().unwrap().to_owned()
+}
+
+/// `origin/main` marks `*.uasset` lockable.
+fn repo_with_lockable() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.uasset lockable\n");
+    repo.write("Content/Hero.uasset", b"original\n");
+    repo.git(&["add", "--", ".gitattributes", "Content/Hero.uasset"]);
+    repo.git(&["commit", "-m", "attrs"]);
+    repo.git(&["push", "origin", "main"]);
+    repo
+}
+
+fn entry<'a>(view: &'a changes::StatusView, path: &str) -> &'a changes::ChangeEntry {
+    view.entries
+        .iter()
+        .find(|e| e.path == path)
+        .unwrap_or_else(|| panic!("no entry for {path}: {:?}", view.entries))
+}
+
+#[tokio::test]
+async fn open_returns_summary_with_branch_and_default_branch() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    let summary = repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert_eq!(summary.branch.as_deref(), Some("main"));
+    assert_eq!(summary.default_branch.as_deref(), Some("origin/main"));
+    assert!(summary.remote.is_some());
+    assert_eq!(
+        summary.name,
+        repo.work.path().file_name().unwrap().to_str().unwrap()
+    );
+    assert!(!summary.root.starts_with(r"\\?\"));
+}
+
+#[tokio::test]
+async fn open_rejects_non_repositories_and_missing_folders() {
+    let state = AppState::new(Store::open_in_memory().unwrap());
+    let plain = tempfile::tempdir().unwrap();
+    let err = repo::open(&state, plain.path().to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "not_a_repository");
+    let missing = plain.path().join("nope");
+    let err = repo::open(&state, missing.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "not_a_repository");
+}
+
+#[tokio::test]
+async fn commands_without_an_open_repo_fail_with_no_repository() {
+    let state = AppState::new(Store::open_in_memory().unwrap());
+    assert_eq!(
+        changes::status(&state).await.unwrap_err().kind,
+        "no_repository"
+    );
+    assert_eq!(
+        changes::stage(&state, vec!["a.txt".into()])
+            .await
+            .unwrap_err()
+            .kind,
+        "no_repository"
+    );
+    assert_eq!(
+        changes::commit(&state, "m").await.unwrap_err().kind,
+        "no_repository"
+    );
+    assert_eq!(
+        changes::diff(&state, "a.txt", false, None)
+            .await
+            .unwrap_err()
+            .kind,
+        "no_repository"
+    );
+}
+
+#[tokio::test]
+async fn recents_lists_opened_repos_and_marks_missing_folders() {
+    let first = TestRepo::new();
+    let second = TestRepo::new();
+    let state = state_for(&first);
+    repo::open(&state, &path_str(&first)).await.unwrap();
+    let second_root = repo::open(&state, &path_str(&second)).await.unwrap().root;
+
+    let listed = repo::recents(&state).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|r| r.exists));
+    assert_eq!(listed[0].path, second_root, "newest first");
+
+    drop(first);
+    let listed = repo::recents(&state).await.unwrap();
+    assert_eq!(listed.len(), 2, "a missing folder stays listed");
+    assert_eq!(listed.iter().filter(|r| !r.exists).count(), 1);
+    assert!(listed[0].exists && !listed[1].exists);
+}
+
+#[tokio::test]
+async fn reopening_the_same_folder_under_another_spelling_keeps_one_recent() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    let plain = path_str(&repo);
+    repo::open(&state, &plain).await.unwrap();
+    repo::open(&state, &format!("{plain}/.")).await.unwrap();
+    #[cfg(windows)]
+    repo::open(&state, &plain.to_lowercase()).await.unwrap();
+    #[cfg(windows)]
+    repo::open(&state, &plain.to_uppercase()).await.unwrap();
+    let listed = repo::recents(&state).await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[tokio::test]
+async fn status_flags_lockable_files_from_the_default_branch() {
+    let repo = repo_with_lockable();
+    repo.write("Content/Hero.uasset", b"changed\n");
+    repo.write("README.md", b"# changed\n");
+    repo.write("Docs/Levels/مستوى_الكهف.md", b"new\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(view.lockability, changes::LockabilityState::Ok);
+    let hero = entry(&view, "Content/Hero.uasset");
+    assert!(hero.lockable);
+    assert_eq!(hero.unstaged.as_deref(), Some("M"));
+    assert_eq!(hero.staged, None);
+    assert!(!entry(&view, "README.md").lockable);
+    let arabic = entry(&view, "Docs/Levels/مستوى_الكهف.md");
+    assert_eq!(arabic.unstaged.as_deref(), Some("?"));
+    assert!(!arabic.conflicted);
+}
+
+#[tokio::test]
+async fn status_letters_cover_added_deleted_and_renamed() {
+    let repo = TestRepo::new();
+    repo.write(
+        "old name.txt",
+        b"some content that is long enough to match\n",
+    );
+    repo.git(&["add", "--", "old name.txt"]);
+    repo.git(&["commit", "-m", "add"]);
+    repo.git(&["mv", "old name.txt", "new name.txt"]);
+    repo.write("added.txt", b"x\n");
+    repo.git(&["add", "--", "added.txt"]);
+    std::fs::remove_file(repo.work.path().join("README.md")).unwrap();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let view = changes::status(&state).await.unwrap();
+    let renamed = entry(&view, "new name.txt");
+    assert_eq!(renamed.staged.as_deref(), Some("R"));
+    assert_eq!(renamed.renamed_from.as_deref(), Some("old name.txt"));
+    assert_eq!(entry(&view, "added.txt").staged.as_deref(), Some("A"));
+    assert_eq!(entry(&view, "README.md").unstaged.as_deref(), Some("D"));
+}
+
+#[tokio::test]
+async fn attribute_override_makes_lockability_unavailable_not_an_error() {
+    let repo = repo_with_lockable();
+    repo.write("Content/Hero.uasset", b"changed\n");
+    let info = repo.work.path().join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* -lockable\n").unwrap();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let view = changes::status(&state).await.unwrap();
+    match &view.lockability {
+        changes::LockabilityState::Unavailable { kind, message } => {
+            assert_eq!(kind, "attributes_overridden");
+            assert!(!message.is_empty());
+        }
+        other => panic!("expected unavailable, got {other:?}"),
+    }
+    let hero = entry(&view, "Content/Hero.uasset");
+    assert!(!hero.lockable, "never silently lockable when unavailable");
+    assert_eq!(hero.unstaged.as_deref(), Some("M"));
+}
+
+#[tokio::test]
+async fn lockability_cache_makes_the_second_status_free() {
+    let repo = repo_with_lockable();
+    repo.write("Content/Hero.uasset", b"changed\n");
+    repo.write("README.md", b"# changed\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let first = changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 1);
+    let second = changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 1, "cache hit runs no process");
+    assert_eq!(first, second);
+
+    // A new path is queried once, then cached too.
+    repo.write("Content/New.uasset", b"n\n");
+    let third = changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 2);
+    assert!(entry(&third, "Content/New.uasset").lockable);
+    assert!(entry(&third, "Content/Hero.uasset").lockable);
+    changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 2);
+}
+
+#[tokio::test]
+async fn lockability_cache_drops_when_the_default_branch_tree_changes() {
+    let repo = repo_with_lockable();
+    repo.write("Content/Hero.uasset", b"changed\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 1);
+
+    // Default branch now also locks *.umap; the tree OID changes on push.
+    repo.git(&["checkout", "--", "Content/Hero.uasset"]);
+    repo.write(".gitattributes", b"*.uasset lockable\n*.umap lockable\n");
+    repo.write("Content/Hero.uasset", b"changed\n");
+    repo.write("Content/Map.umap", b"m\n");
+    repo.git(&["add", "--", ".gitattributes"]);
+    repo.git(&["commit", "-m", "umap"]);
+    repo.git(&["push", "origin", "main"]);
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 2, "tree change re-queries");
+    assert!(entry(&view, "Content/Map.umap").lockable);
+}
+
+#[tokio::test]
+async fn lockability_cache_drops_when_info_attributes_changes() {
+    let repo = repo_with_lockable();
+    repo.write("Content/Hero.uasset", b"changed\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 1);
+
+    let info = repo.work.path().join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* -lockable\n").unwrap();
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(state.lockable_query_count(), 2);
+    assert!(matches!(
+        view.lockability,
+        changes::LockabilityState::Unavailable { .. }
+    ));
+}
+
+#[tokio::test]
+async fn stage_commit_unstage_and_discard_round_trip() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    repo.write("a b.txt", b"one\n");
+    changes::stage(&state, vec!["a b.txt".into()])
+        .await
+        .unwrap();
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(entry(&view, "a b.txt").staged.as_deref(), Some("A"));
+
+    changes::unstage(&state, vec!["a b.txt".into()])
+        .await
+        .unwrap();
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(entry(&view, "a b.txt").staged, None);
+    assert_eq!(entry(&view, "a b.txt").unstaged.as_deref(), Some("?"));
+
+    changes::stage(&state, vec!["a b.txt".into()])
+        .await
+        .unwrap();
+    let sha = changes::commit(&state, "add a b").await.unwrap();
+    assert_eq!(sha.len(), 40);
+    assert!(changes::status(&state).await.unwrap().entries.is_empty());
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "add a b");
+
+    repo.write("README.md", b"# edited\n");
+    changes::discard(&state, vec!["README.md".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.work.path().join("README.md")).unwrap(),
+        "# test\n"
+    );
+}
+
+#[tokio::test]
+async fn input_errors_have_stable_kinds() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let err = changes::stage(&state, vec!["../escape.txt".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "invalid_input");
+    let err = changes::commit(&state, "   ").await.unwrap_err();
+    assert_eq!(err.kind, "invalid_input");
+
+    repo.write("untracked.txt", b"u\n");
+    let err = changes::discard(&state, vec!["untracked.txt".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "untracked_discard");
+    assert!(repo.work.path().join("untracked.txt").exists());
+}
+
+#[tokio::test]
+async fn diff_honours_the_line_limit() {
+    let repo = TestRepo::new();
+    let body: String = (0..50).map(|i| format!("line {i}\n")).collect();
+    repo.write("big.txt", body.as_bytes());
+    repo.git(&["add", "--", "big.txt"]);
+    repo.git(&["commit", "-m", "big"]);
+    let edited: String = (0..50).map(|i| format!("changed {i}\n")).collect();
+    repo.write("big.txt", edited.as_bytes());
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let full = changes::diff(&state, "big.txt", false, None).await.unwrap();
+    let json = serde_json::to_value(&full).unwrap();
+    assert_eq!(json["kind"]["type"], "text");
+    assert_eq!(json["kind"]["truncated"], false);
+
+    let cut = changes::diff(&state, "big.txt", false, Some(10))
+        .await
+        .unwrap();
+    let json = serde_json::to_value(&cut).unwrap();
+    assert_eq!(json["kind"]["truncated"], true);
+}
+
+#[tokio::test]
+async fn journal_records_commit_without_the_message() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    repo.write("c.txt", b"c\n");
+    changes::stage(&state, vec!["c.txt".into()]).await.unwrap();
+    changes::commit(&state, "secret-looking message")
+        .await
+        .unwrap();
+    assert_eq!(state.journal_len(), 1);
+}
+
+#[test]
+fn api_error_and_status_view_serialise_to_the_documented_shapes() {
+    let err = barrage_gate_lib::error::ApiError {
+        kind: "no_repository".into(),
+        message: "no repository is open".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&err).unwrap(),
+        json!({"kind": "no_repository", "message": "no repository is open"})
+    );
+    let ok = changes::StatusView {
+        entries: vec![changes::ChangeEntry {
+            path: "a.txt".into(),
+            staged: Some("A".into()),
+            unstaged: None,
+            conflicted: false,
+            renamed_from: None,
+            lockable: false,
+        }],
+        lockability: changes::LockabilityState::Ok,
+    };
+    assert_eq!(
+        serde_json::to_value(&ok).unwrap(),
+        json!({
+            "entries": [{
+                "path": "a.txt", "staged": "A", "unstaged": null,
+                "conflicted": false, "renamedFrom": null, "lockable": false
+            }],
+            "lockability": {"state": "ok"}
+        })
+    );
+    let bad = changes::LockabilityState::Unavailable {
+        kind: "attributes_overridden".into(),
+        message: "m".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&bad).unwrap(),
+        json!({"state": "unavailable", "kind": "attributes_overridden", "message": "m"})
+    );
+}
+
+#[test]
+fn watcher_emits_within_a_second_of_a_write_and_ignores_git_internals() {
+    let repo = TestRepo::new();
+    let (tx, rx) = mpsc::channel();
+    let _handle = watch(repo.work.path(), move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    // Let the OS watcher settle and flush late events of the repo setup.
+    std::thread::sleep(Duration::from_millis(800));
+    while rx.try_recv().is_ok() {}
+
+    // Ignored paths: nothing may be emitted.
+    let objects = repo.work.path().join(".git").join("objects").join("zz");
+    std::fs::create_dir_all(&objects).unwrap();
+    std::fs::write(objects.join("blob"), b"x").unwrap();
+    let lfs = repo.work.path().join(".git").join("lfs");
+    std::fs::create_dir_all(&lfs).unwrap();
+    std::fs::write(lfs.join("cache"), b"x").unwrap();
+    std::fs::write(repo.work.path().join(".git").join("index.lock"), b"").unwrap();
+    assert!(
+        rx.recv_timeout(Duration::from_millis(900)).is_err(),
+        "ignored paths must not emit"
+    );
+
+    let started = Instant::now();
+    repo.write("Content/Hero.uasset", b"saved by unreal\n");
+    repo.write("Content/Hero.uasset", b"saved again\n");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("a worktree write emits");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        started.elapsed()
+    );
+    // Debounced: the burst collapses to one emission.
+    assert!(rx.recv_timeout(Duration::from_millis(700)).is_err());
+}

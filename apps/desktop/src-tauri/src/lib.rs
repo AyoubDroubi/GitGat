@@ -1,5 +1,18 @@
 //! Barrage Gate desktop shell: Tauri application entry point.
 
+pub mod api;
+mod commands;
+pub mod error;
+pub mod state;
+pub mod watch;
+
+use std::error::Error;
+
+use barrage_store::Store;
+use tauri::Manager;
+
+pub use state::AppState;
+
 /// Builds and runs the Tauri application.
 ///
 /// # Panics
@@ -9,6 +22,29 @@
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            app.manage(open_store(app)?);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::open_repo,
+            commands::recent_repos,
+            commands::get_status,
+            commands::stage_paths,
+            commands::unstage_paths,
+            commands::discard_paths,
+            commands::commit,
+            commands::file_diff,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");
+}
+
+/// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or
+/// synced) data directory, since the journal and recents are per machine.
+fn open_store(app: &tauri::App) -> Result<AppState, Box<dyn Error>> {
+    let dir = app.path().app_local_data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let store = Store::open(&dir.join("barrage-gate.db"))?;
+    Ok(AppState::new(store))
 }

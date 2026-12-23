@@ -67,6 +67,17 @@ impl GitCli {
         }
     }
 
+    /// URL of the `origin` remote, `None` when the repository has no `origin`.
+    /// May contain userinfo; callers display it through a redacting formatter.
+    pub async fn origin_url(&self, cancel: &CancellationToken) -> Result<Option<String>, GitError> {
+        let out = run(self.command().args(["remote", "get-url", "origin"]), cancel).await?;
+        if out.code != 0 {
+            return Ok(None);
+        }
+        let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok((!url.is_empty()).then_some(url))
+    }
+
     /// Writes one of the known settings to this repository's local config
     /// only (`git config --local`).
     pub async fn set_local_config(

@@ -1,0 +1,5 @@
+//! Plain async functions behind the Tauri commands. They take `&AppState` and
+//! use no Tauri types, so integration tests call them directly.
+
+pub mod changes;
+pub mod repo;

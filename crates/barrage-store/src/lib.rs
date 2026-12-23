@@ -142,6 +142,26 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Deletes journal entries recorded before `cutoff` (unix seconds);
+    /// returns how many were removed.
+    pub fn journal_prune_before(&self, cutoff: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM journal WHERE at < ?1", params![cutoff])?)
+    }
+
+    /// Number of journal entries.
+    pub fn journal_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))?)
+    }
+
+    /// Deletes journal entries older than `days` days; returns how many.
+    pub fn journal_prune_older_than_days(&self, days: u32) -> Result<usize, StoreError> {
+        self.journal_prune_before(now_secs() - i64::from(days) * 86_400)
+    }
+
     /// Replace the cached lock list of `repo_id` atomically and record when it
     /// was fetched. If entries collide case-insensitively, later entries win.
     pub fn replace_lock_cache(
