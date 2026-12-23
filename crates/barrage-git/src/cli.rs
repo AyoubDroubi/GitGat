@@ -636,12 +636,13 @@ impl GitCli {
 
     /// Diff of one file: `staged` compares index to HEAD, otherwise worktree
     /// to index. An untracked file (unstaged view only) diffs against
-    /// `/dev/null`. Binary files report both sizes. Output is capped at
+    /// `/dev/null`. Binary files and LFS pointers report both sizes. Output is capped at
     /// 5,000 lines (`truncated`). Read-only: the default timeout applies.
-    pub async fn diff_file(
+    pub async fn diff_file_with_limit(
         &self,
         path: &RepoPath,
         staged: bool,
+        max_lines: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<FileDiff, GitError> {
         let rel = path.as_str();
@@ -650,7 +651,14 @@ impl GitCli {
             // `--no-index` exits 1 when the files differ, which is success here.
             let out = run(
                 self.command()
-                    .args(["diff", "--no-index", "--no-color", "--no-ext-diff", "-U3"])
+                    .args([
+                        "diff",
+                        "--no-index",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "-U3",
+                    ])
                     .args(["--", "/dev/null", rel]),
                 cancel,
             )
@@ -669,6 +677,7 @@ impl GitCli {
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
+                "--no-textconv",
                 "-U3",
             ]);
             if staged {
@@ -677,8 +686,8 @@ impl GitCli {
             self.run_ok(spec.args(["--", rel]), "git diff", cancel)
                 .await?
         };
-        let mut diff = parse_unified(path, &out.stdout, DEFAULT_MAX_LINES)?;
-        if let DiffKind::Binary { .. } = diff.kind {
+        let mut diff = parse_unified(path, &out.stdout, max_lines.unwrap_or(usize::MAX))?;
+        if let DiffKind::Binary { is_lfs: false, .. } = diff.kind {
             let old_rev = if staged { "HEAD" } else { "" };
             let old_size = self
                 .object_size(&format!("{old_rev}:{rel}"), cancel)
@@ -691,9 +700,23 @@ impl GitCli {
                     .filter(|m| m.is_file())
                     .map(|m| m.len())
             };
-            diff.kind = DiffKind::Binary { old_size, new_size };
+            diff.kind = DiffKind::Binary {
+                old_size,
+                new_size,
+                is_lfs: false,
+            };
         }
         Ok(diff)
+    }
+
+    pub async fn diff_file(
+        &self,
+        path: &RepoPath,
+        staged: bool,
+        cancel: &CancellationToken,
+    ) -> Result<FileDiff, GitError> {
+        self.diff_file_with_limit(path, staged, Some(DEFAULT_MAX_LINES), cancel)
+            .await
     }
 
     /// `true` if `rel` has an index entry (tracked, or newly staged).

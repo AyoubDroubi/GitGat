@@ -75,7 +75,8 @@ fn binary_line_yields_binary_without_sizes() {
         diff.kind,
         DiffKind::Binary {
             old_size: None,
-            new_size: None
+            new_size: None,
+            is_lfs: false
         }
     );
 }
@@ -239,7 +240,8 @@ async fn binary_uasset_reports_both_sizes() {
         diff.kind,
         DiffKind::Binary {
             old_size: Some(7),
-            new_size: Some(15)
+            new_size: Some(15),
+            is_lfs: false
         }
     );
     // Staged: HEAD side vs index side.
@@ -252,7 +254,8 @@ async fn binary_uasset_reports_both_sizes() {
         staged.kind,
         DiffKind::Binary {
             old_size: Some(7),
-            new_size: Some(15)
+            new_size: Some(15),
+            is_lfs: false
         }
     );
 }
@@ -270,7 +273,8 @@ async fn untracked_binary_has_only_new_size() {
         diff.kind,
         DiffKind::Binary {
             old_size: None,
-            new_size: Some(5)
+            new_size: Some(5),
+            is_lfs: false
         }
     );
 }
@@ -291,7 +295,8 @@ async fn deleted_binary_has_no_new_size() {
         diff.kind,
         DiffKind::Binary {
             old_size: Some(4),
-            new_size: None
+            new_size: None,
+            is_lfs: false
         }
     );
 }
@@ -326,4 +331,154 @@ async fn crlf_is_kept_as_git_prints_it() {
         .await
         .unwrap();
     assert_eq!(text(&diff).0[0].lines[0].text, "a\r");
+}
+
+// ---- LFS pointers ----
+
+const PTR_HEAD: &str = "version https://git-lfs.github.com/spec/v1";
+
+fn pointer(oid: char, size: u64) -> String {
+    format!(
+        "{PTR_HEAD}\noid sha256:{}\nsize {size}\n",
+        oid.to_string().repeat(64)
+    )
+}
+
+#[test]
+fn modified_lfs_pointer_is_binary_with_real_sizes() {
+    let raw = format!(
+        "diff --git a/H.uasset b/H.uasset\nindex 1..2 100644\n--- a/H.uasset\n+++ b/H.uasset\n@@ -1,3 +1,3 @@\n {PTR_HEAD}\n-oid sha256:{}\n-size 5000\n+oid sha256:{}\n+size 9000\n",
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    let diff = parse_unified(&rp("H.uasset"), raw.as_bytes(), 5000).unwrap();
+    assert_eq!(
+        diff.kind,
+        DiffKind::Binary {
+            old_size: Some(5000),
+            new_size: Some(9000),
+            is_lfs: true
+        }
+    );
+}
+
+#[test]
+fn added_and_deleted_lfs_pointers() {
+    let added = format!(
+        "--- /dev/null\n+++ b/H.uasset\n@@ -0,0 +1,3 @@\n+{PTR_HEAD}\n+oid sha256:{}\n+size 42\n",
+        "c".repeat(64)
+    );
+    let diff = parse_unified(&rp("H.uasset"), added.as_bytes(), 5000).unwrap();
+    assert_eq!(
+        diff.kind,
+        DiffKind::Binary {
+            old_size: None,
+            new_size: Some(42),
+            is_lfs: true
+        }
+    );
+    let deleted = format!(
+        "--- a/H.uasset\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-{PTR_HEAD}\n-oid sha256:{}\n-size 77\n",
+        "c".repeat(64)
+    );
+    let diff = parse_unified(&rp("H.uasset"), deleted.as_bytes(), 5000).unwrap();
+    assert_eq!(
+        diff.kind,
+        DiffKind::Binary {
+            old_size: Some(77),
+            new_size: None,
+            is_lfs: true
+        }
+    );
+}
+
+#[test]
+fn text_mentioning_lfs_is_not_misdetected() {
+    let raw = b"--- /dev/null\n+++ b/n.md\n@@ -0,0 +1,2 @@\n+see version https://git-lfs.github.com/spec/v1 for details\n+size 10\n";
+    let diff = parse_unified(&rp("n.md"), raw, 5000).unwrap();
+    assert!(matches!(diff.kind, DiffKind::Text { .. }));
+    // Exact spec line but no size line: still text.
+    let raw = b"--- /dev/null\n+++ b/n.md\n@@ -0,0 +1,1 @@\n+version https://git-lfs.github.com/spec/v1\n";
+    let diff = parse_unified(&rp("n.md"), raw, 5000).unwrap();
+    assert!(matches!(diff.kind, DiffKind::Text { .. }));
+}
+
+#[tokio::test]
+async fn lfs_pointer_blobs_in_real_git_report_binary() {
+    let repo = TestRepo::new();
+    repo.write("Content/A.uasset", pointer('a', 5000).as_bytes());
+    repo.git(&["add", "--", "Content/A.uasset"]);
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    // Newly staged pointer.
+    let staged = cli
+        .diff_file(&rp("Content/A.uasset"), true, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        staged.kind,
+        DiffKind::Binary {
+            old_size: None,
+            new_size: Some(5000),
+            is_lfs: true
+        }
+    );
+    repo.git(&["commit", "-m", "pointer"]);
+    repo.write("Content/A.uasset", pointer('b', 9000).as_bytes());
+    let diff = cli
+        .diff_file(&rp("Content/A.uasset"), false, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.kind,
+        DiffKind::Binary {
+            old_size: Some(5000),
+            new_size: Some(9000),
+            is_lfs: true
+        }
+    );
+}
+
+// ---- limit and textconv ----
+
+#[tokio::test]
+async fn limit_can_be_overridden_or_removed() {
+    let repo = TestRepo::new();
+    let body: String = (0..30).map(|i| format!("l{i}\n")).collect();
+    repo.write("big.txt", body.as_bytes());
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let small = cli
+        .diff_file_with_limit(&rp("big.txt"), false, Some(10), &cancel)
+        .await
+        .unwrap();
+    let (hunks, truncated) = text(&small);
+    assert!(truncated);
+    assert_eq!(hunks[0].lines.len(), 10);
+    let full = cli
+        .diff_file_with_limit(&rp("big.txt"), false, None, &cancel)
+        .await
+        .unwrap();
+    let (hunks, truncated) = text(&full);
+    assert!(!truncated);
+    assert_eq!(hunks[0].lines.len(), 30);
+    assert_eq!(barrage_git::DEFAULT_MAX_LINES, 5000);
+}
+
+#[tokio::test]
+async fn textconv_is_never_run() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.foo diff=foo\n");
+    repo.write("a.foo", b"one\n");
+    repo.git(&["add", "--", "a.foo"]);
+    repo.git(&["commit", "-m", "foo"]);
+    repo.git(&["config", "diff.foo.textconv", "barrage-no-such-program"]);
+    repo.write("a.foo", b"two\n");
+    repo.write("b.foo", b"new\n");
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let diff = cli.diff_file(&rp("a.foo"), false, &cancel).await.unwrap();
+    assert_eq!(text(&diff).0[0].lines.len(), 2);
+    let diff = cli.diff_file(&rp("b.foo"), false, &cancel).await.unwrap();
+    assert_eq!(text(&diff).0[0].lines.len(), 1);
 }

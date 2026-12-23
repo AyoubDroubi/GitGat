@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::GitError;
 
 /// Default cap on diff lines (across all hunks) returned to the UI.
-pub(crate) const DEFAULT_MAX_LINES: usize = 5000;
+pub const DEFAULT_MAX_LINES: usize = 5000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
@@ -24,9 +24,12 @@ pub enum DiffKind {
         /// `true` if `max_lines` was reached and more lines were dropped.
         truncated: bool,
     },
+    /// `is_lfs`: a Git LFS pointer diff (sizes are the real asset sizes);
+    /// `false` for git's own binary detection.
     Binary {
         old_size: Option<u64>,
         new_size: Option<u64>,
+        is_lfs: bool,
     },
 }
 
@@ -107,6 +110,7 @@ pub fn parse_unified(
                     kind: DiffKind::Binary {
                         old_size: None,
                         new_size: None,
+                        is_lfs: false,
                     },
                 });
             }
@@ -176,8 +180,45 @@ pub fn parse_unified(
             text: body.to_owned(),
         });
     }
+    if let Some((old_size, new_size)) = lfs_pointer_sizes(&hunks) {
+        return Ok(FileDiff {
+            path: path.clone(),
+            kind: DiffKind::Binary {
+                old_size,
+                new_size,
+                is_lfs: true,
+            },
+        });
+    }
     Ok(FileDiff {
         path: path.clone(),
         kind: DiffKind::Text { hunks, truncated },
     })
+}
+
+const LFS_VERSION_LINE: &str = "version https://git-lfs.github.com/spec/v1";
+
+/// An LFS-tracked file diffs as a 3-line text diff of the pointer (git has no
+/// textconv for it), so recognise the pointer and report the real sizes.
+fn lfs_pointer_sizes(hunks: &[Hunk]) -> Option<(Option<u64>, Option<u64>)> {
+    let hunk = hunks
+        .iter()
+        .find(|h| h.lines.first().is_some_and(|l| l.text == LFS_VERSION_LINE))?;
+    let (mut old, mut new) = (None, None);
+    for line in &hunk.lines {
+        let Some(size) = line
+            .text
+            .strip_prefix("size ")
+            .and_then(|n| n.trim_end().parse::<u64>().ok())
+        else {
+            continue;
+        };
+        match line.kind {
+            LineKind::Deleted => old = Some(size),
+            LineKind::Added => new = Some(size),
+            LineKind::Context => (old, new) = (Some(size), Some(size)),
+            LineKind::NoNewline => {}
+        }
+    }
+    (old.is_some() || new.is_some()).then_some((old, new))
 }

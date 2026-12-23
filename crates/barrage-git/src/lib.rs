@@ -13,7 +13,7 @@ mod porcelain;
 
 pub use cli::{Branch, GitCli};
 pub use config::LocalSetting;
-pub use diff::{DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
+pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use error::GitError;
 pub use history::{CommitSummary, history};
 pub use porcelain::parse_porcelain_v2_z;
