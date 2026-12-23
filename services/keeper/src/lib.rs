@@ -1,7 +1,11 @@
 //! Barrage Keeper, the file lock service.
 
+pub mod access;
+pub mod api;
 pub mod auth;
 pub mod config;
+pub mod error;
+pub mod events;
 pub mod store;
 
 /// The database schema, applied at startup and by the tests.

@@ -32,6 +32,77 @@ const READY_FILE: &str = "watchdog-ready";
 /// Sent to the watchdog before the server is started.
 const STARTING: &[u8] = b"starting";
 
+/// Stand-ins for Entra and Azure DevOps. Not every test binary needs them.
+#[allow(dead_code)]
+pub mod fakes {
+    use async_trait::async_trait;
+    use barrage_keeper::access::{Access, AccessError, RepoAccess};
+    use barrage_keeper::auth::{AuthError, Identity, TokenVerifier};
+    use chrono::{Duration, Utc};
+    use uuid::Uuid;
+
+    /// Enrolled by the tests.
+    pub const REPO: Uuid = Uuid::from_u128(1);
+    /// The fakes grant access to it, but it is never enrolled.
+    pub const UNENROLLED: Uuid = Uuid::from_u128(2);
+
+    pub const SARA: Uuid = Uuid::from_u128(0x5a);
+    pub const OMAR: Uuid = Uuid::from_u128(0x0a);
+    pub const ADMIN: Uuid = Uuid::from_u128(0xad);
+    /// Signed in, with access to nothing.
+    const STRANGER: Uuid = Uuid::from_u128(0x57);
+    /// Signed in, but their access cannot be checked.
+    const LOST: Uuid = Uuid::from_u128(0x10);
+
+    /// A token is the person's name. `outage` cannot be checked and `hang`
+    /// never gets an answer.
+    pub struct FakeVerifier;
+
+    #[async_trait]
+    impl TokenVerifier for FakeVerifier {
+        async fn verify(&self, bearer: &str) -> Result<Identity, AuthError> {
+            let (oid, name) = match bearer {
+                "sara" => (SARA, "Sara"),
+                "omar" => (OMAR, "Omar"),
+                "admin" => (ADMIN, "Admin"),
+                "stranger" => (STRANGER, "Stranger"),
+                "lost" => (LOST, "Lost"),
+                "outage" => return Err(AuthError::KeysUnavailable),
+                "hang" => std::future::pending().await,
+                _ => return Err(AuthError::Invalid),
+            };
+            Ok(Identity {
+                oid,
+                name: name.into(),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+        }
+    }
+
+    /// Sara and Omar may read, Admin is an administrator.
+    pub struct FakeAccess;
+
+    #[async_trait]
+    impl RepoAccess for FakeAccess {
+        async fn access(
+            &self,
+            caller: &Identity,
+            _bearer: &str,
+            repo: Uuid,
+        ) -> Result<Access, AccessError> {
+            if caller.oid == LOST {
+                return Err(AccessError);
+            }
+            Ok(match caller.oid {
+                _ if repo != REPO && repo != UNENROLLED => Access::None,
+                SARA | OMAR => Access::Read,
+                ADMIN => Access::Admin,
+                _ => Access::None,
+            })
+        }
+    }
+}
+
 struct Server {
     postgres: PostgreSQL,
     /// Kept so that the pipe to the watchdog stays open while tests run.

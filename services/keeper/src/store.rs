@@ -25,7 +25,7 @@ pub struct Actor {
     pub name: String,
 }
 
-/// A lock row taken `for update`, about to be removed.
+/// A lock row with the id that tells it from a later lock on the same path.
 #[derive(sqlx::FromRow)]
 struct Held {
     id: Uuid,
@@ -42,6 +42,15 @@ pub struct LockRow {
     pub owner_name: String,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// What [`LockStore::lock`] left the actor holding.
+#[derive(Debug)]
+pub struct Taken {
+    /// Every requested path's lock.
+    pub locks: Vec<LockRow>,
+    /// Those of `locks` that this call took.
+    pub new: Vec<LockRow>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +82,12 @@ impl LockStore {
         }
     }
 
+    /// Succeeds if the database answers.
+    pub async fn ping(&self) -> Result<(), StoreError> {
+        sqlx::query("select 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Registers a repository, or updates its name. One that another
     /// organization holds is left alone and reported as unknown.
     pub async fn enroll(&self, repo: Uuid, name: &str) -> Result<(), StoreError> {
@@ -101,7 +116,7 @@ impl LockStore {
         actor: &Actor,
         paths: &[RepoPath],
         note: Option<&str>,
-    ) -> Result<Vec<LockRow>, StoreError> {
+    ) -> Result<Taken, StoreError> {
         let mut seen = HashSet::new();
         let mut wanted: Vec<&RepoPath> = paths.iter().filter(|p| seen.insert(p.key())).collect();
         // Every transaction must insert in the same order: two batches that
@@ -109,8 +124,8 @@ impl LockStore {
         wanted.sort_unstable();
 
         for _ in 0..=MAX_RETRIES {
-            if let Some(rows) = self.try_lock(repo, actor, &wanted, note).await? {
-                return Ok(rows);
+            if let Some(taken) = self.try_lock(repo, actor, &wanted, note).await? {
+                return Ok(taken);
             }
         }
         Err(StoreError::Unavailable(sqlx::Error::Protocol(
@@ -126,7 +141,7 @@ impl LockStore {
         actor: &Actor,
         wanted: &[&RepoPath],
         note: Option<&str>,
-    ) -> Result<Option<Vec<LockRow>>, StoreError> {
+    ) -> Result<Option<Taken>, StoreError> {
         let paths: Vec<&str> = wanted.iter().map(|p| p.as_str()).collect();
         let keys: Vec<&str> = wanted.iter().map(|p| p.key()).collect();
         // Dropping the transaction on any early return rolls it back.
@@ -134,7 +149,7 @@ impl LockStore {
         self.require_repository(&mut tx, repo).await?;
 
         // Waits for any transaction that is inserting one of the same keys.
-        let inserted: Vec<String> = sqlx::query_scalar(
+        let inserted: Vec<Uuid> = sqlx::query_scalar(
             "insert into locks \
              (id, organization_id, repository_id, path, path_key, owner_oid, owner_name, note) \
              select gen_random_uuid(), $1, $2, t.path, t.path_key, $3, $4, $5 \
@@ -142,7 +157,7 @@ impl LockStore {
              with ordinality as t(path, path_key, position) \
              order by t.position \
              on conflict (repository_id, path_key) do nothing \
-             returning path_key",
+             returning id",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -155,8 +170,8 @@ impl LockStore {
         .await?;
 
         // Read committed: this sees what the transactions waited for left behind.
-        let rows: Vec<LockRow> = sqlx::query_as(
-            "select path, owner_oid, owner_name, note, created_at from locks \
+        let rows: Vec<Held> = sqlx::query_as(
+            "select id, path, owner_oid, owner_name, note, created_at from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($3) \
              order by path_key collate \"C\"",
         )
@@ -168,8 +183,8 @@ impl LockStore {
 
         let others: Vec<LockRow> = rows
             .iter()
-            .filter(|row| row.owner_oid != actor.oid)
-            .cloned()
+            .filter(|held| held.row.owner_oid != actor.oid)
+            .map(|held| held.row.clone())
             .collect();
         if !others.is_empty() {
             return Err(StoreError::Conflict(others));
@@ -182,7 +197,7 @@ impl LockStore {
             "insert into audit_events \
              (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name) \
              select organization_id, repository_id, 'lock', path, path_key, $3, $4 from locks \
-             where organization_id = $1 and repository_id = $2 and path_key = any($5) \
+             where organization_id = $1 and repository_id = $2 and id = any($5) \
              order by path_key collate \"C\"",
         )
         .bind(&self.organization_id)
@@ -193,7 +208,14 @@ impl LockStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(rows))
+        let inserted: HashSet<Uuid> = inserted.into_iter().collect();
+        let new = rows
+            .iter()
+            .filter(|held| inserted.contains(&held.id))
+            .map(|held| held.row.clone())
+            .collect();
+        let locks = rows.into_iter().map(|held| held.row).collect();
+        Ok(Some(Taken { locks, new }))
     }
 
     /// Locks in `path_key` byte order, optionally only those at or under

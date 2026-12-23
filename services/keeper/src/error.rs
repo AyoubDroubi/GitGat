@@ -1,0 +1,163 @@
+//! Errors as the HTTP API answers them:
+//! `{"error":{"code","message","conflicts"?}}`.
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+
+use crate::access::AccessError;
+use crate::auth::AuthError;
+use crate::store::{LockRow, StoreError};
+
+/// Why a request was refused. Nothing here describes the service's insides.
+#[derive(Debug)]
+pub enum ApiError {
+    Unauthenticated,
+    /// Also the answer to a caller without access to a repository.
+    NotFound,
+    Forbidden,
+    NotOwner(Vec<LockRow>),
+    Locked(Vec<LockRow>),
+    Invalid(&'static str),
+    MethodNotAllowed,
+    TooLarge,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+struct Envelope {
+    error: ErrorBody,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    code: &'static str,
+    message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflicts: Option<Vec<LockRow>>,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        use StatusCode as S;
+        let (status, code, message, conflicts) = match self {
+            Self::Unauthenticated => (
+                S::UNAUTHORIZED,
+                "unauthenticated",
+                "a valid bearer token is required",
+                None,
+            ),
+            Self::NotFound => (S::NOT_FOUND, "not_found", "not found", None),
+            Self::Forbidden => (
+                S::FORBIDDEN,
+                "forbidden",
+                "only an administrator may do this",
+                None,
+            ),
+            Self::NotOwner(rows) => (
+                S::FORBIDDEN,
+                "not_owner",
+                "some locks belong to someone else",
+                Some(rows),
+            ),
+            Self::Locked(rows) => (
+                S::CONFLICT,
+                "locked",
+                "some paths are locked by someone else",
+                Some(rows),
+            ),
+            Self::Invalid(message) => (S::BAD_REQUEST, "invalid_request", message, None),
+            Self::MethodNotAllowed => (
+                S::METHOD_NOT_ALLOWED,
+                "invalid_request",
+                "method not allowed",
+                None,
+            ),
+            Self::TooLarge => (
+                S::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "the request is too large",
+                None,
+            ),
+            Self::Unavailable => (
+                S::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "the service is temporarily unavailable",
+                None,
+            ),
+        };
+        let body = Json(Envelope {
+            error: ErrorBody {
+                code,
+                message,
+                conflicts,
+            },
+        });
+        if status == S::UNAUTHORIZED {
+            (status, [(header::WWW_AUTHENTICATE, "Bearer")], body).into_response()
+        } else {
+            (status, body).into_response()
+        }
+    }
+}
+
+/// A database error reduced to a word that is safe to log. Its message and
+/// source can describe the connection.
+pub fn database_cause(error: &sqlx::Error) -> &'static str {
+    match error {
+        sqlx::Error::Configuration(_) => "configuration",
+        sqlx::Error::Database(_) => "database",
+        sqlx::Error::Io(_) => "io",
+        sqlx::Error::Tls(_) => "tls",
+        sqlx::Error::Protocol(_) => "protocol",
+        sqlx::Error::PoolTimedOut => "pool_timeout",
+        sqlx::Error::PoolClosed => "pool_closed",
+        _ => "other",
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::UnknownRepository => Self::NotFound,
+            StoreError::Conflict(rows) => Self::Locked(rows),
+            StoreError::NotOwner(rows) => Self::NotOwner(rows),
+            StoreError::Unavailable(ref source) => {
+                tracing::error!(cause = database_cause(source), "{error}");
+                Self::Unavailable
+            }
+        }
+    }
+}
+
+impl From<AuthError> for ApiError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Invalid => Self::Unauthenticated,
+            AuthError::KeysUnavailable => {
+                tracing::warn!("{error}");
+                Self::Unavailable
+            }
+        }
+    }
+}
+
+impl From<AccessError> for ApiError {
+    fn from(error: AccessError) -> Self {
+        tracing::warn!("{error}");
+        Self::Unavailable
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        // The rejection's text can quote the request, so it is not passed on.
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::TooLarge
+        } else {
+            Self::Invalid("the body is not the expected JSON")
+        }
+    }
+}

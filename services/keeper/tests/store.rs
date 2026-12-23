@@ -54,7 +54,7 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-fn conflicts(result: Result<Vec<LockRow>, StoreError>) -> Vec<LockRow> {
+fn conflicts<T: std::fmt::Debug>(result: Result<T, StoreError>) -> Vec<LockRow> {
     match result {
         Err(StoreError::Conflict(rows)) => rows,
         other => panic!("expected a conflict, got {other:?}"),
@@ -118,7 +118,8 @@ async fn lock_returns_rows_in_display_case() {
     let rows = store
         .lock(REPO, &sara(), &paths(&["Content/Hero.uasset"]), Some("rig"))
         .await
-        .unwrap();
+        .unwrap()
+        .locks;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].path, "Content/Hero.uasset");
     assert_eq!(rows[0].owner_oid, sara().oid);
@@ -194,7 +195,7 @@ async fn conflict_ignores_case() {
 async fn duplicate_spellings_in_one_batch_are_one_lock() {
     let (store, pool) = enrolled().await;
     let batch = paths(&["Hero.uasset", "hero.uasset"]);
-    let rows = store.lock(REPO, &sara(), &batch, None).await.unwrap();
+    let rows = store.lock(REPO, &sara(), &batch, None).await.unwrap().locks;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].path, "Hero.uasset");
     assert_eq!(
@@ -215,7 +216,9 @@ async fn relocking_my_own_file_keeps_original() {
         .await
         .unwrap();
     // Same path spelling, note and `created_at` as the first time.
-    assert_eq!(second, first);
+    assert_eq!(second.locks, first.locks);
+    assert_eq!(first.new, first.locks);
+    assert_eq!(second.new, []);
     let audited = "select count(*) from audit_events where kind = 'lock'";
     assert_eq!(count(&pool, audited).await, 1);
 }
@@ -240,8 +243,8 @@ async fn race(store: &LockStore, pool: &PgPool, sara_wants: &[String], omar_want
     let (first, second) = (first.await.unwrap(), second.await.unwrap());
 
     let (winner, mut won, lost) = match (first, second) {
-        (Ok(rows), lost @ Err(_)) => (sara(), rows, conflicts(lost)),
-        (lost @ Err(_), Ok(rows)) => (omar(), rows, conflicts(lost)),
+        (Ok(taken), lost @ Err(_)) => (sara(), taken.locks, conflicts(lost)),
+        (lost @ Err(_), Ok(taken)) => (omar(), taken.locks, conflicts(lost)),
         other => panic!("expected exactly one winner, got {other:?}"),
     };
     won.sort_by(|a, b| a.path.cmp(&b.path));
@@ -301,7 +304,8 @@ async fn a_lock_released_midway_is_retried() {
     let rows = store
         .lock(REPO, &sara(), &paths(&["a"]), None)
         .await
-        .unwrap();
+        .unwrap()
+        .locks;
     assert_eq!(rows.len(), 1);
     assert_eq!(count(&pool, "select count(*) from audit_events").await, 1);
 }
@@ -337,7 +341,8 @@ fn admin() -> Actor {
 
 /// Takes `raw` for `actor`.
 async fn hold<S: AsRef<str>>(store: &LockStore, actor: &Actor, raw: &[S]) -> Vec<LockRow> {
-    store.lock(REPO, actor, &paths(raw), None).await.unwrap()
+    let taken = store.lock(REPO, actor, &paths(raw), None).await.unwrap();
+    taken.locks
 }
 
 fn names(rows: &[LockRow]) -> Vec<&str> {
@@ -350,8 +355,10 @@ const AUDITED_RELEASES: &str = "select count(*) from audit_events where kind <> 
 async fn lock_audits_only_the_new_files_of_a_mixed_batch() {
     let (store, pool) = enrolled().await;
     hold(&store, &sara(), &["b"]).await;
-    let rows = hold(&store, &sara(), &["c", "B", "a"]).await;
-    assert_eq!(names(&rows), ["a", "b", "c"]);
+    let wanted = paths(&["c", "B", "a"]);
+    let taken = store.lock(REPO, &sara(), &wanted, None).await.unwrap();
+    assert_eq!(names(&taken.locks), ["a", "b", "c"]);
+    assert_eq!(names(&taken.new), ["a", "c"]);
     let audited: Vec<String> = sqlx::query_scalar("select path from audit_events order by id")
         .fetch_all(&pool)
         .await
