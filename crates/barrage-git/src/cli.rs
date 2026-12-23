@@ -330,9 +330,11 @@ impl GitCli {
             // Hooks and LFS clean filters can take a long time.
             .timeout(LONG_OPERATION_TIMEOUT);
         // git reports "nothing to commit" on stdout with exit 1; keep that text.
+        // stdout (status, hook output) is not redacted by the runner, so
+        // redact it before it can reach an error message.
         let mut out = run(spec, cancel).await?;
         if out.code != 0 && out.stderr.trim().is_empty() {
-            out.stderr = String::from_utf8_lossy(&out.stdout).into_owned();
+            out.stderr = barrage_process::redact(&String::from_utf8_lossy(&out.stdout));
         }
         if out.code != 0 && out.stderr.trim().is_empty() {
             out.stderr = format!("git commit exited with code {}", out.code);

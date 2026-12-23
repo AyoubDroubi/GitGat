@@ -23,8 +23,9 @@ pub struct GraphRow {
 ///
 /// The input must be topologically ordered, newest first (every child before
 /// any of its parents). Date-ordered input can place a parent before its
-/// child, which leaves that parent's lane open forever. Parents that are not
-/// in the slice (history cut off) also keep their lane open to the last row.
+/// child, which leaves that parent's lane open until the end of the slice.
+/// Parents that are not in the slice (history cut off) also keep their lane
+/// open to the last row.
 pub fn layout(commits: &[CommitNode]) -> Vec<GraphRow> {
     let mut lanes: Vec<Option<&str>> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());

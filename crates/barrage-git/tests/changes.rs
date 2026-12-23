@@ -282,6 +282,19 @@ async fn commit_with_nothing_staged_explains_why() {
 }
 
 #[tokio::test]
+async fn commit_failure_text_copied_from_stdout_is_redacted() {
+    let repo = TestRepo::new();
+    // Nothing staged: git prints the status (listing this untracked file) on
+    // stdout with an empty stderr, and that text becomes the error.
+    repo.write("ghp_TOPSECRET0123456789.txt", b"x");
+    let (cli, cancel) = open(&repo).await;
+    let err = cli.commit("feat: nothing", &cancel).await.unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("untracked"), "{text}");
+    assert!(!text.contains("TOPSECRET"), "{text}");
+}
+
+#[tokio::test]
 async fn unstage_with_broken_branch_ref_errors_and_keeps_index() {
     let repo = TestRepo::new();
     repo.write("README.md", b"changed\n");

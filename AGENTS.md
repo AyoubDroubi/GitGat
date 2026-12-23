@@ -6,6 +6,7 @@ Barrage is the project: **Barrage Gate** (desktop Git client, Rust/Tauri) and **
 - `main` holds the v1 (egui) implementation until v2 replaces it. Do not modify it for v2 work.
 - `production` is reserved. Never change it without explicit authorization in the current conversation.
 - Spec: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`. Roadmap: `docs/superpowers/plans/2026-12-23-gitgat-v2-roadmap.md`.
+- `docs/LOCKING-ARCHITECTURE.md` and `docs/SECURITY-THREAT-MODEL.md` are v1 documents kept for history. Where they disagree with the v2 spec, the v2 spec wins (e.g. v2 sets `lfs.setlockablereadonly=false` and applies read-only flags itself).
 - Git is the source of repository truth; SQLite stores Barrage Gate metadata only.
 - Commits need the owner's explicit approval. Nothing is pushed without authorization.
 - A TODO can be marked DONE only with build/test evidence.
