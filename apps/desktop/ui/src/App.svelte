@@ -6,6 +6,7 @@
   import { route } from "./lib/route.svelte";
   import { changes } from "./lib/stores/changes.svelte";
   import { repo } from "./lib/stores/repo.svelte";
+  import { watchExternalChanges } from "./lib/stores/sync.svelte";
   import Branches from "./screens/Branches.svelte";
   import Changes from "./screens/Changes.svelte";
   import History from "./screens/History.svelte";
@@ -17,6 +18,7 @@
 
   onMount(() => {
     if (runtimeMissing) return;
+    const stopExternal = watchExternalChanges();
     void changes.startWatching();
     void repo.loadRecents();
     // Browser preview only: open the fixture so every screen shows data
@@ -24,7 +26,10 @@
     void api.mockAutoOpen().then((path) => {
       if (path) void repo.open(path);
     });
-    return () => changes.stopWatching();
+    return () => {
+      stopExternal();
+      changes.stopWatching();
+    };
   });
 </script>
 

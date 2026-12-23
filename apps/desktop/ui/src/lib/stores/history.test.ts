@@ -113,3 +113,41 @@ describe("history refresh and a selection made meanwhile", () => {
     expect(history.selectedIndex).toBe(7);
   });
 });
+
+describe("history after the tips moved", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    history.reset();
+  });
+
+  it("refetches from the top when the tips signature changed instead of appending", async () => {
+    const { mockOutsideCommit } = await import("../mock");
+    await history.load();
+    history.select(3);
+    const id = history.selected!.id;
+    mockOutsideCommit("made in a terminal");
+    mockCalls.length = 0;
+    await history.loadMore();
+    const pages = mockCalls.filter((c) => c.command === "history_page").map((c) => c.args);
+    expect(pages[pages.length - 1].skip).toBe(0);
+    expect(history.rows[0].summary).toBe("made in a terminal");
+    expect(history.rows).toHaveLength(200);
+    // The selection follows its commit, now one row lower.
+    expect(history.selected?.id).toBe(id);
+    expect(history.selectedIndex).toBe(4);
+  });
+
+  it("revalidate reloads only when the signature changed", async () => {
+    const { mockOutsideCommit } = await import("../mock");
+    await history.load();
+    mockCalls.length = 0;
+    await history.revalidate();
+    expect(history.rows[0].summary).not.toBe("outside");
+    const before = mockCalls.filter((c) => c.command === "history_page").length;
+    expect(before).toBe(1);
+    mockOutsideCommit("outside");
+    await history.revalidate();
+    expect(history.rows[0].summary).toBe("outside");
+  });
+});

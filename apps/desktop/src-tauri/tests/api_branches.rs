@@ -852,3 +852,39 @@ async fn commit_files_and_their_diffs() {
         .unwrap_err();
     assert_eq!(bad.kind, "invalid_input");
 }
+
+/// A commit or switch made outside the app (git CLI) changes the tips
+/// signature, so the UI refetches history from the top instead of appending
+/// pages at a stale offset; the branch list sees the new head.
+#[tokio::test]
+async fn an_outside_commit_or_switch_changes_the_tips_signature() {
+    let (repo, state) = opened().await;
+    let sig = |p: &HistoryPage| {
+        serde_json::to_value(p).unwrap()["tipsSignature"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let a = sig(&history::page(&state, 0, 10).await.unwrap());
+    assert!(a.is_some(), "history pages carry tipsSignature");
+    assert_eq!(
+        a,
+        sig(&history::page(&state, 10, 10).await.unwrap()),
+        "stable while nothing moves"
+    );
+
+    repo.commit_at("made in a terminal", 1_700_000_900);
+    let b = sig(&history::page(&state, 0, 10).await.unwrap());
+    assert_ne!(a, b, "an outside commit moves a tip");
+
+    // Same commit, another branch checked out: only HEAD moves.
+    repo.git(&["switch", "-c", "elsewhere"]);
+    let c = sig(&history::page(&state, 0, 10).await.unwrap());
+    assert_ne!(b, c, "an outside switch changes the signature");
+    let head = branches::list(&state)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|b| b.is_head)
+        .unwrap();
+    assert_eq!(head.name, "elsewhere");
+}

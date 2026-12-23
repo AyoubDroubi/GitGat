@@ -501,6 +501,42 @@ function headBranch(r: MockRepo): BranchView | undefined {
   return r.branches.find((b) => b.isHead);
 }
 
+let commitCounter = 0;
+
+/** Adds a commit on the head branch and moves its label; returns the id. */
+function commitOnHead(r: MockRepo, summary: string): string {
+  const head = headBranch(r);
+  if (head) head.ahead++;
+  const id = hex(Date.now() % 1_000_000 + ++commitCounter * 7919);
+  const parent = head ? tipOf(r, head.name) : undefined;
+  r.history.unshift({
+    id,
+    shortId: id.slice(0, 7),
+    parents: parent ? [parent] : [],
+    summary,
+    authorName: "Ayoub Aldroubi",
+    time: Math.floor(Date.now() / 1000),
+    refs: [],
+    graph: { column: 0, parentColumns: [], width: 1 },
+  });
+  if (head) {
+    removeLabel(r, head.name, "local");
+    addLabel(r, id, { name: head.name, kind: "local" });
+  }
+  return id;
+}
+
+/** Mirrors `history::tips_signature`: every label's commit plus the head branch. */
+function tipsSignature(r: MockRepo): string {
+  const tips = [...r.refs.entries()]
+    .flatMap(([id, labels]) => labels.filter((l) => l.kind !== "tag").map((l) => `${l.kind}:${l.name}=${id}`))
+    .sort();
+  const text = `${tips.join(",")}|head=${headBranch(r)?.name ?? ""}`;
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(16).padStart(16, "0");
+}
+
 const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   open_repo(args) {
     const path = str(args, "path").replace(/[\\/]+$/, "");
@@ -581,24 +617,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       .map((e) => ({ path: e.path, status: e.staged as CommitFile["status"], renamedFrom: e.renamedFrom }));
     for (const e of r.entries) e.staged = null;
     r.entries = r.entries.filter((e) => e.unstaged);
-    const head = headBranch(r);
-    if (head) head.ahead++;
-    const id = hex(Date.now() % 1_000_000);
-    const parent = head ? tipOf(r, head.name) : undefined;
-    r.history.unshift({
-      id,
-      shortId: id.slice(0, 7),
-      parents: parent ? [parent] : [],
-      summary: message.split("\n")[0],
-      authorName: "Ayoub Aldroubi",
-      time: Math.floor(Date.now() / 1000),
-      refs: [],
-      graph: { column: 0, parentColumns: [], width: 1 },
-    });
-    if (head) {
-      removeLabel(r, head.name, "local");
-      addLabel(r, id, { name: head.name, kind: "local" });
-    }
+    const id = commitOnHead(r, message.split("\n")[0]);
     r.commitFiles.set(id, committed);
     return id;
   },
@@ -742,7 +761,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       }));
       row.refs = labels.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
     }
-    return { rows, hasMore: skip + limit < r.history.length } satisfies HistoryPage;
+    return { rows, hasMore: skip + limit < r.history.length, tipsSignature: tipsSignature(r) } satisfies HistoryPage;
   },
 
   lock_rules() {
@@ -843,6 +862,35 @@ export function mockRealLocks(): void {
   if (!r) return;
   if (!("kind" in r.lockRules)) delete r.lockRules.mockLocks;
   for (const e of r.entries) delete e.lockOwner;
+}
+
+/** A commit made outside the app (a terminal) on the head branch (tests). */
+export function mockOutsideCommit(summary = "made in a terminal"): string {
+  const r = state.current;
+  if (!r) throw new Error("no mock repository open");
+  return commitOnHead(r, summary);
+}
+
+/** A `git switch` made outside the app (tests). */
+export function mockOutsideSwitch(name: string): void {
+  const r = state.current;
+  const target = r?.branches.find((b) => b.name === name);
+  if (!r || !target) throw new Error(`no mock branch ${name}`);
+  for (const b of r.branches) b.isHead = b === target;
+  r.summary.branch = name;
+}
+
+const repoChangedListeners = new Set<() => void>();
+
+/** `repo-changed` subscription of the mock backend. */
+export function mockListenRepoChanged(handler: () => void): () => void {
+  repoChangedListeners.add(handler);
+  return () => repoChangedListeners.delete(handler);
+}
+
+/** Emits `repo-changed` as the watcher would (tests). */
+export function mockEmitRepoChanged(): void {
+  for (const h of repoChangedListeners) h();
 }
 
 /** Replaces the `tool_versions` answer (tests). */

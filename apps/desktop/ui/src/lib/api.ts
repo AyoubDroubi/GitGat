@@ -137,7 +137,7 @@ export const setSetting = (key: SettingKey, value: string) => call<null>("set_se
 
 /** Subscribes to the backend's `repo-changed` event. Returns an unsubscribe. */
 export async function onRepoChanged(handler: () => void): Promise<() => void> {
-  if (isMock()) return () => {};
+  if (isMock()) return (await loadMock()).mockListenRepoChanged(handler);
   return listen("repo-changed", () => handler());
 }
 

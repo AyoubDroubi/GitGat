@@ -47,6 +47,8 @@ class HistoryStore {
   private seq = 0;
   private inflight: Promise<void> | null = null;
   private filesFor: string | null = null;
+  /** `tipsSignature` of the loaded rows. */
+  private signature: string | null = null;
   private filesSeq = 0;
   private filesPromise: Promise<void> = Promise.resolve();
   private diffSeq = 0;
@@ -62,6 +64,7 @@ class HistoryStore {
   reset(): void {
     this.seq++;
     this.inflight = null;
+    this.signature = null;
     this.rows = [];
     this.edges = [];
     this.layout.reset();
@@ -102,6 +105,23 @@ class HistoryStore {
     this.seq++;
     this.inflight = null;
     return this.track(this.fetchRows(0, Math.max(HISTORY_PAGE, this.rows.length), false));
+  }
+
+  /**
+   * After `repo-changed`: asks for one row and reloads from the top only
+   * when the tips signature moved (a commit or switch made outside the app).
+   * Cheap: served from the backend's walk cache when nothing moved.
+   */
+  async revalidate(): Promise<void> {
+    if (!repo.summary || !this.loaded || this.inflight) return;
+    const seq = this.seq;
+    try {
+      const page = await api.historyPage(0, 1);
+      if (seq !== this.seq || this.inflight) return;
+      if (page.tipsSignature !== this.signature) await this.refresh();
+    } catch {
+      // Decoration only: the next page load or refresh reports real problems.
+    }
   }
 
   /** Visible rows changed: prefetch when the end is near. */
@@ -178,15 +198,34 @@ class HistoryStore {
     if (!repo.summary) return;
     const seq = this.seq;
     try {
-      const got: HistoryRow[] = [];
+      let got: HistoryRow[] = [];
       let hasMore = true;
+      let signature: string | null = null;
+      let restarts = 0;
       while (got.length < count && hasMore) {
         const page = await api.historyPage(skip + got.length, Math.min(count - got.length, MAX_PAGE));
         if (seq !== this.seq) return;
+        const expected = signature ?? (append ? this.signature : null);
+        const moved = expected !== null && page.tipsSignature !== expected && (append || skip + got.length > 0);
+        if (moved && restarts < 2) {
+          restarts++;
+          // The tips moved since the loaded rows (a commit, fetch or switch,
+          // maybe outside the app): offsets are stale, so reload from the top
+          // as many rows as were wanted in total.
+          count = (append ? this.rows.length : 0) + count;
+          append = false;
+          skip = 0;
+          got = [];
+          hasMore = true;
+          signature = null;
+          continue;
+        }
+        signature = page.tipsSignature;
         got.push(...page.rows);
         hasMore = page.hasMore;
         if (page.rows.length === 0) break;
       }
+      if (signature !== null) this.signature = signature;
       // Read after the awaits: a commit selected while the pages loaded wins.
       const keep = this.selected?.id ?? null;
       if (!append) this.layout.reset();

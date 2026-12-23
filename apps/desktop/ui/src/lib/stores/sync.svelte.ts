@@ -25,6 +25,20 @@ export async function refreshAfterGitChange(): Promise<void> {
   await Promise.all([changes.refresh(), repo.refreshHead(), branches.refresh(), history.refresh()]);
 }
 
+/**
+ * On every debounced `repo-changed` (besides the status refresh): the head
+ * branch, the branch list once it has been shown, and the history when its
+ * tips moved, so a commit or switch made in a terminal shows up everywhere.
+ * Returns an unsubscribe.
+ */
+export function watchExternalChanges(): () => void {
+  return changes.onExternalChange(() => {
+    void repo.refreshHead();
+    if (branches.loaded) void branches.refresh();
+    void history.revalidate();
+  });
+}
+
 /** The one network operation (fetch/pull/push) that may run at a time. */
 class SyncStore {
   running = $state<SyncOp | null>(null);

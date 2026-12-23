@@ -170,6 +170,8 @@ export interface CommitFiles {
 export interface HistoryPage {
   rows: HistoryRow[];
   hasMore: boolean;
+  /** Fingerprint of the branch tips and HEAD; a change means "reload from the top". */
+  tipsSignature: string;
 }
 
 /** Which side of a change a selection refers to. */

@@ -97,6 +97,11 @@ pub struct HistoryPage {
     pub rows: Vec<HistoryRow>,
     /// More commits exist after this page.
     pub has_more: bool,
+    /// Fingerprint of the tips the page was cut from (every branch tip plus
+    /// HEAD and the checked-out branch). When it differs from the previous
+    /// page's, the history moved (a commit, fetch or switch, possibly outside
+    /// the app) and the UI reloads from the top instead of appending.
+    pub tips_signature: String,
 }
 
 /// The walks from one set of tips and their layout; dropped when the tip set
@@ -286,6 +291,7 @@ pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<History
         .filter(|r| r.name.starts_with("refs/heads/") || r.name.starts_with("refs/remotes/"))
         .map(|r| r.target.clone())
         .collect();
+    let signature_tips = tips.clone();
     let (root, generation, shared) = (repo.root.clone(), repo.generation, state.clone());
     let win =
         tokio::task::spawn_blocking(move || window(&shared, &root, generation, tips, skip, limit))
@@ -313,9 +319,11 @@ pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<History
             time: c.time,
         })
         .collect();
+    let head_branch = refs.iter().find(|r| r.is_head).map(|r| r.name.as_str());
     Ok(HistoryPage {
         rows,
         has_more: win.has_more,
+        tips_signature: tips_signature(signature_tips, win.head.as_deref(), head_branch),
     })
 }
 
@@ -340,4 +348,55 @@ pub async fn file_diff(
         .git
         .commit_file_diff(id, &path, limit, &repo.cancel)
         .await?)
+}
+
+/// Order-independent fingerprint of the walk's starting points plus HEAD
+/// (commit and checked-out branch), as 16 hex digits. Stable within one run
+/// of the application, which is all the UI compares.
+fn tips_signature(mut tips: Vec<String>, head: Option<&str>, head_branch: Option<&str>) -> String {
+    use std::hash::{Hash, Hasher};
+    tips.sort_unstable();
+    tips.dedup();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tips.hash(&mut h);
+    head.hash(&mut h);
+    head_branch.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tips_signature;
+
+    #[test]
+    fn the_signature_ignores_tip_order_and_follows_head() {
+        let a = tips_signature(
+            vec!["b".into(), "a".into()],
+            Some("a"),
+            Some("refs/heads/main"),
+        );
+        let b = tips_signature(
+            vec!["a".into(), "b".into(), "a".into()],
+            Some("a"),
+            Some("refs/heads/main"),
+        );
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 16);
+        assert_ne!(
+            a,
+            tips_signature(
+                vec!["a".into(), "b".into()],
+                Some("a"),
+                Some("refs/heads/x")
+            )
+        );
+        assert_ne!(
+            a,
+            tips_signature(
+                vec!["a".into(), "c".into()],
+                Some("a"),
+                Some("refs/heads/main")
+            )
+        );
+    }
 }
