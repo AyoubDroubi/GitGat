@@ -169,3 +169,56 @@ async fn stage_treats_paths_literally_not_as_globs() {
         .collect();
     assert_eq!(staged, ["[a].txt"]);
 }
+
+#[tokio::test]
+async fn unstage_works_on_unborn_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-b", "main", "."])
+        .current_dir(dir.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    std::fs::write(dir.path().join("first.txt"), b"1").unwrap();
+
+    let cancel = CancellationToken::new();
+    let cli = GitCli::open(dir.path(), &cancel).await.unwrap();
+    cli.stage(&[rp("first.txt")], &cancel).await.unwrap();
+    assert_eq!(
+        cli.status(&cancel).await.unwrap()[0].staged,
+        Some(ChangeKind::Added)
+    );
+    cli.unstage(&[rp("first.txt")], &cancel).await.unwrap();
+    let changes = cli.status(&cancel).await.unwrap();
+    assert_eq!(changes[0].staged, None);
+    assert_eq!(changes[0].unstaged, Some(ChangeKind::Untracked));
+    assert!(dir.path().join("first.txt").exists());
+}
+
+#[tokio::test]
+async fn commit_preserves_arabic_message() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a");
+    let (cli, cancel) = open(&repo).await;
+    cli.stage(&[rp("a.txt")], &cancel).await.unwrap();
+    let msg = "إصلاح: تحديث المستوى\n\nتفاصيل";
+    cli.commit(msg, &cancel).await.unwrap();
+    assert_eq!(repo.git(&["log", "-1", "--format=%B"]).trim_end(), msg);
+}
+
+#[tokio::test]
+async fn commit_with_nothing_staged_explains_why() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = open(&repo).await;
+    let err = cli.commit("feat: nothing", &cancel).await.unwrap_err();
+    assert!(
+        err.to_string().contains("nothing to commit")
+            || err.to_string().contains("nothing added to commit"),
+        "{err}"
+    );
+}

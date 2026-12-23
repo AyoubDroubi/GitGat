@@ -117,6 +117,9 @@ impl GitCli {
             stdin.extend_from_slice(path.as_str().as_bytes());
             stdin.push(0);
         }
+        // No `--` on argv: the paths are not on argv at all. They arrive on
+        // stdin, where a leading dash cannot be mistaken for an option.
+        // `--literal-pathspecs` stops names like `[a].txt` from acting as globs.
         let spec = self
             .command()
             .arg("--literal-pathspecs")
@@ -143,8 +146,20 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        self.run_with_paths(&["restore", "--staged"], paths, cancel)
-            .await
+        // On an unborn HEAD (first commit) `restore --staged` cannot resolve
+        // HEAD; dropping the index entries is the equivalent.
+        let head = run(
+            self.command().args(["rev-parse", "--verify", "-q", "HEAD"]),
+            cancel,
+        )
+        .await?;
+        if head.code == 0 {
+            self.run_with_paths(&["restore", "--staged"], paths, cancel)
+                .await
+        } else {
+            self.run_with_paths(&["rm", "--cached", "-q"], paths, cancel)
+                .await
+        }
     }
 
     /// Commits the index. The message goes in on stdin; returns the full sha.
@@ -160,7 +175,12 @@ impl GitCli {
             .command()
             .args(["commit", "-F", "-"])
             .stdin(message.as_bytes().to_vec());
-        self.run_ok(spec, "git commit", cancel).await?;
+        // git reports "nothing to commit" on stdout with exit 1; keep that text.
+        let mut out = run(spec, cancel).await?;
+        if out.code != 0 && out.stderr.trim().is_empty() {
+            out.stderr = String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        out.ensure_success("git commit")?;
 
         let head = self
             .run_ok(
