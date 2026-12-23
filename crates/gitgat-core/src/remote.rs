@@ -24,6 +24,7 @@ pub enum Remote {
 /// Classify a remote URL. Anything unrecognised or malformed is `Other`.
 pub fn parse_remote(url: &str) -> Remote {
     let url = url.trim();
+    let url = url.split(['?', '#']).next().unwrap_or(url);
     let url = url.trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url);
     let url = url.trim_end_matches('/');
@@ -39,8 +40,14 @@ pub fn parse_remote(url: &str) -> Remote {
 
 impl Remote {
     /// Whether Git LFS can authenticate over this remote's transport.
-    /// Azure DevOps LFS requires HTTPS, so Azure SSH URLs return `false`.
+    /// Azure DevOps LFS requires HTTPS, so any Azure SSH URL returns `false`,
+    /// even one whose path segments fail to parse.
     pub fn lfs_capable_transport(&self, url: &str) -> bool {
+        if let Some((host, _)) = ssh_parts(url.trim())
+            && is_azure_ssh_host(&host)
+        {
+            return false;
+        }
         match self {
             Remote::AzureDevOps(_) => {
                 let lower = url.trim().to_ascii_lowercase();
@@ -51,12 +58,44 @@ impl Remote {
     }
 }
 
-fn decode(segment: &str) -> String {
-    percent_decode_str(segment).decode_utf8_lossy().into_owned()
+/// Strictly percent-decode one path segment. `None` for invalid UTF-8 or a
+/// segment that would be empty, `.`/`..`, or contain `/`, `\`, NUL or control
+/// characters once decoded.
+fn decode(segment: &str) -> Option<String> {
+    let decoded = percent_decode_str(segment).decode_utf8().ok()?.into_owned();
+    if decoded.is_empty()
+        || decoded == "."
+        || decoded == ".."
+        || decoded
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return None;
+    }
+    Some(decoded)
 }
 
-fn non_empty(segments: &[&str]) -> bool {
-    segments.iter().all(|s| !s.is_empty())
+fn is_azure_ssh_host(host: &str) -> bool {
+    host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com"
+}
+
+/// Split an SSH-style URL into `(lower-cased host without port, path)`:
+/// `ssh://[user@]host[:port]/path` or scp-style `[user@]host:path`.
+fn ssh_parts(url: &str) -> Option<(String, &str)> {
+    let (authority, path) = if url.len() >= 6 && url[..6].eq_ignore_ascii_case("ssh://") {
+        url[6..].split_once('/')?
+    } else if url.contains("://") {
+        return None;
+    } else {
+        url.split_once(':')?
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if url.contains("://") {
+        host_port.split(':').next().unwrap_or(host_port)
+    } else {
+        host_port
+    };
+    Some((host.to_ascii_lowercase(), path))
 }
 
 /// Split `scheme://[user@]host/path` into `(host, path)`; scheme must be http(s).
@@ -75,18 +114,18 @@ fn split_http(url: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_azure(url: &str) -> Option<AzureRepoId> {
-    if let Some(rest) = url.strip_prefix("git@ssh.dev.azure.com:v3/") {
-        let parts: Vec<&str> = rest.split('/').collect();
-        let [organization, project, repository] = parts.as_slice() else {
-            return None;
-        };
-        if !non_empty(&parts) {
+    if let Some((host, path)) = ssh_parts(url) {
+        if !is_azure_ssh_host(&host) {
             return None;
         }
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let ["v3", organization, project, repository] = parts.as_slice() else {
+            return None;
+        };
         return Some(AzureRepoId {
-            organization: decode(organization),
-            project: decode(project),
-            repository: decode(repository),
+            organization: decode(organization)?,
+            project: decode(project)?,
+            repository: decode(repository)?,
         });
     }
 
@@ -98,13 +137,10 @@ fn parse_azure(url: &str) -> Option<AzureRepoId> {
         let [organization, project, "_git", repository] = parts.as_slice() else {
             return None;
         };
-        if !non_empty(&parts) {
-            return None;
-        }
         return Some(AzureRepoId {
-            organization: decode(organization),
-            project: decode(project),
-            repository: decode(repository),
+            organization: decode(organization)?,
+            project: decode(project)?,
+            repository: decode(repository)?,
         });
     }
 
@@ -119,13 +155,10 @@ fn parse_azure(url: &str) -> Option<AzureRepoId> {
         let [project, "_git", repository] = parts else {
             return None;
         };
-        if !non_empty(parts) {
-            return None;
-        }
         return Some(AzureRepoId {
             organization: organization.to_owned(),
-            project: decode(project),
-            repository: decode(repository),
+            project: decode(project)?,
+            repository: decode(repository)?,
         });
     }
 
@@ -148,7 +181,7 @@ fn parse_github(url: &str) -> Option<(String, String)> {
     let [owner, repo] = parts.as_slice() else {
         return None;
     };
-    if !non_empty(&parts) {
+    if parts.iter().any(|s| s.is_empty()) {
         return None;
     }
     Some(((*owner).to_owned(), (*repo).to_owned()))
@@ -257,7 +290,6 @@ mod tests {
             "https://github.com/only-owner",
             "https://dev.azure.com/org/project/nope/repo",
             "https://dev.azure.com/org/project/_git/",
-            "git@ssh.dev.azure.com:v3/org/project",
             "",
             "/local/path",
         ] {
@@ -265,5 +297,80 @@ mod tests {
             assert_eq!(remote, Remote::Other, "{url}");
             assert!(remote.lfs_capable_transport(url), "{url}");
         }
+    }
+
+    #[test]
+    fn azure_ssh_variants() {
+        let expected = azure("o", "p", "r");
+        for url in [
+            "ssh://git@ssh.dev.azure.com/v3/o/p/r",
+            "ssh://git@ssh.dev.azure.com:22/v3/o/p/r",
+            "ssh://git@SSH.Dev.Azure.com/v3/o/p/r",
+            "git@SSH.DEV.AZURE.COM:v3/o/p/r",
+            "o@vs-ssh.visualstudio.com:v3/o/p/r",
+            "ssh://o@vs-ssh.visualstudio.com/v3/o/p/r",
+        ] {
+            let remote = parse_remote(url);
+            assert_eq!(remote, expected, "{url}");
+            assert!(!remote.lfs_capable_transport(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn malformed_azure_ssh_is_still_not_lfs_capable() {
+        for url in [
+            "git@ssh.dev.azure.com:v3/o/p",
+            "ssh://git@ssh.dev.azure.com/oops",
+            "o@vs-ssh.visualstudio.com:v3/o",
+        ] {
+            let remote = parse_remote(url);
+            assert_eq!(remote, Remote::Other, "{url}");
+            assert!(!remote.lfs_capable_transport(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn invalid_or_dangerous_percent_decoding_is_other() {
+        for url in [
+            "https://dev.azure.com/o/p/_git/Repo%FF",
+            "https://dev.azure.com/o/p/_git/Repo%FE",
+            "https://dev.azure.com/o/p/_git/a%2Fb",
+            "https://dev.azure.com/o/p/_git/a%5Cb",
+            "https://dev.azure.com/o/p/_git/%2e%2e",
+            "https://dev.azure.com/o/p/_git/%2e",
+            "https://dev.azure.com/o/p/_git/a%00b",
+            "https://dev.azure.com/o/p/_git/a%0Ab",
+            "https://dev.azure.com/o/%2e%2e/_git/r",
+        ] {
+            assert_eq!(parse_remote(url), Remote::Other, "{url}");
+        }
+    }
+
+    #[test]
+    fn query_and_fragment_are_stripped() {
+        assert_eq!(
+            parse_remote("https://dev.azure.com/o/p/_git/r?version=GBmain"),
+            azure("o", "p", "r")
+        );
+        assert_eq!(
+            parse_remote("https://github.com/o/r.git#readme"),
+            github("o", "r")
+        );
+    }
+
+    #[test]
+    fn host_case_and_unsupported_hosts() {
+        assert_eq!(
+            parse_remote("https://Dev.Azure.com/o/p/_git/r"),
+            azure("o", "p", "r")
+        );
+        assert_eq!(
+            parse_remote("https://tfs.corp/tfs/DefaultCollection/P/_git/R"),
+            Remote::Other
+        );
+        assert_eq!(
+            parse_remote("https://github.mycorp.com/owner/repo.git"),
+            Remote::Other
+        );
     }
 }
