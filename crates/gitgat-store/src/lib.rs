@@ -12,7 +12,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gitgat_core::{Lock, PathError, RepoPath};
+use gitgat_core::{Lock, RepoPath};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Errors from the local store.
@@ -22,8 +22,8 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("path is not valid UTF-8: {0}")]
     NonUtf8Path(PathBuf),
-    #[error("invalid cached repository path: {0}")]
-    BadPath(#[from] PathError),
+    #[error("database schema version {found} is newer than supported version {supported}")]
+    SchemaTooNew { found: i64, supported: i64 },
 }
 
 /// A recently opened repository.
@@ -45,6 +45,7 @@ pub struct JournalEntry {
 /// The local metadata store.
 pub struct Store {
     conn: Connection,
+    journal_mode: String,
 }
 
 fn now_secs() -> i64 {
@@ -72,11 +73,18 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Store, StoreError> {
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
-        // `journal_mode` returns a row; in-memory databases report "memory".
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        // `journal_mode` returns the mode granted; never fail on a refusal.
+        let journal_mode: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrations::run(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store { conn, journal_mode })
+    }
+
+    /// Journal mode SQLite actually granted (`wal`, or `memory` for in-memory
+    /// databases). Anything else means WAL was refused; the app may warn.
+    pub fn journal_mode(&self) -> &str {
+        &self.journal_mode
     }
 
     /// Record `path` as opened now (upsert).
@@ -135,13 +143,15 @@ impl Store {
     }
 
     /// Replace the cached lock list of `repo_id` atomically and record when it
-    /// was fetched.
+    /// was fetched. If entries collide case-insensitively, later entries win.
     pub fn replace_lock_cache(
         &self,
         repo_id: &str,
         locks: &[Lock],
         fetched_at: i64,
     ) -> Result<(), StoreError> {
+        // `unchecked_transaction` because we only hold `&self`; it must not be
+        // nested inside another transaction on this connection.
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM lock_cache WHERE repo_id = ?1", [repo_id])?;
         {
@@ -197,8 +207,13 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut locks = Vec::with_capacity(rows.len());
         for (path, owner_oid, owner_name, created_at) in rows {
+            // A row whose stored path no longer parses is treated as a cache
+            // miss for that path; the rest of the cache stays usable.
+            let Ok(path) = RepoPath::parse(&path) else {
+                continue;
+            };
             locks.push(Lock {
-                path: RepoPath::parse(&path)?,
+                path,
                 owner_oid,
                 owner_name,
                 created_at,

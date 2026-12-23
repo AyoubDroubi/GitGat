@@ -39,9 +39,19 @@ const MIGRATIONS: &[&str] = &[
      );",
 ];
 
+use crate::StoreError;
+
 /// Apply every migration newer than the database's `user_version`.
-pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
+/// Refuses databases written by a newer GitGat (`SchemaTooNew`).
+pub fn run(conn: &mut Connection) -> Result<(), StoreError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let supported = MIGRATIONS.len() as i64;
+    if current > supported {
+        return Err(StoreError::SchemaTooNew {
+            found: current,
+            supported,
+        });
+    }
     for (idx, sql) in MIGRATIONS.iter().enumerate() {
         let version = idx as i64 + 1;
         if version <= current {

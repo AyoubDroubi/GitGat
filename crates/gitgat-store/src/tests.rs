@@ -200,3 +200,45 @@ fn schema_has_no_secret_columns() {
         }
     }
 }
+
+#[test]
+fn newer_schema_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    drop(Store::open(&db).unwrap());
+    Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    assert!(matches!(
+        Store::open(&db),
+        Err(StoreError::SchemaTooNew {
+            found: 99,
+            supported: 1
+        })
+    ));
+}
+
+#[test]
+fn unreadable_cache_rows_are_skipped() {
+    let s = Store::open_in_memory().unwrap();
+    s.replace_lock_cache("r", &[lock("Good.uasset", "u1")], 42)
+        .unwrap();
+    s.conn
+        .execute(
+            "INSERT INTO lock_cache VALUES ('r', 'bad', '../escape', 'u', 'n', 1)",
+            [],
+        )
+        .unwrap();
+    let (locks, at) = s.cached_locks("r").unwrap();
+    assert_eq!(at, Some(42));
+    assert_eq!(locks.len(), 1);
+    assert_eq!(locks[0].path.as_str(), "Good.uasset");
+}
+
+#[test]
+fn journal_mode_is_exposed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("g.db")).unwrap();
+    assert_eq!(s.journal_mode().to_lowercase(), "wal");
+}
