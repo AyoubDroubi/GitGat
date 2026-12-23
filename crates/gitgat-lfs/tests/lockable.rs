@@ -4,7 +4,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use gitgat_core::RepoPath;
-use gitgat_git::GitCli;
+use gitgat_git::{GitCli, GitError};
 use gitgat_lfs::{configure_repository, lockable_paths, set_read_only};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
@@ -37,7 +37,7 @@ async fn lockability_comes_from_the_default_branch_not_the_work_tree() {
     let cancel = CancellationToken::new();
     let found = lockable_paths(
         &git,
-        "origin/main",
+        &tree(&git).await,
         &[rp("Content/Hero.uasset"), rp("README.md")],
         &cancel,
     )
@@ -54,7 +54,7 @@ async fn lockability_is_case_insensitive_and_deduplicated() {
     let cancel = CancellationToken::new();
     let found = lockable_paths(
         &git,
-        "origin/main",
+        &tree(&git).await,
         &[
             rp("Content/HERO.UASSET"),
             rp("content/hero.uasset"),
@@ -72,7 +72,7 @@ async fn lockability_is_case_insensitive_and_deduplicated() {
 async fn empty_input_returns_empty() {
     let repo = repo_with_lockable();
     let git = open(repo.work.path()).await;
-    let found = lockable_paths(&git, "origin/main", &[], &CancellationToken::new())
+    let found = lockable_paths(&git, &tree(&git).await, &[], &CancellationToken::new())
         .await
         .unwrap();
     assert!(found.is_empty());
@@ -83,9 +83,14 @@ async fn unusual_names_roundtrip() {
     let repo = repo_with_lockable();
     let git = open(repo.work.path()).await;
     let name = "Content/مستوى 1/-Hero \"v2\".uasset";
-    let found = lockable_paths(&git, "origin/main", &[rp(name)], &CancellationToken::new())
-        .await
-        .unwrap();
+    let found = lockable_paths(
+        &git,
+        &tree(&git).await,
+        &[rp(name)],
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].as_str(), name);
 }
@@ -104,7 +109,7 @@ async fn ten_thousand_paths_in_one_invocation_under_five_seconds() {
         })
         .collect();
     let start = Instant::now();
-    let found = lockable_paths(&git, "origin/main", &paths, &CancellationToken::new())
+    let found = lockable_paths(&git, &tree(&git).await, &paths, &CancellationToken::new())
         .await
         .unwrap();
     assert!(
@@ -159,4 +164,158 @@ async fn configure_repository_disables_lfs_readonly() {
         .unwrap();
     let value = repo.git(&["config", "--local", "--get", "lfs.setlockablereadonly"]);
     assert_eq!(value.trim(), "false");
+}
+
+async fn tree(git: &GitCli) -> String {
+    git.default_branch_tree(&CancellationToken::new())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn info_attributes_that_override_lockable_are_an_error() {
+    let repo = repo_with_lockable();
+    let git = open(repo.work.path()).await;
+    let info = repo.work.path().join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    let path = [rp("Content/Hero.uasset")];
+
+    std::fs::write(
+        info.join("attributes"),
+        "*.txt text\n# lockable in a comment\n",
+    )
+    .unwrap();
+    let ok = lockable_paths(&git, &tree(&git).await, &path, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(ok.len(), 1);
+
+    std::fs::write(info.join("attributes"), "* -lockable\n").unwrap();
+    match lockable_paths(&git, &tree(&git).await, &path, &CancellationToken::new()).await {
+        Err(GitError::AttributesOverridden { file }) => {
+            assert!(file.ends_with("attributes"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    std::fs::write(info.join("attributes"), "[attr]mine lockable\n").unwrap();
+    assert!(matches!(
+        lockable_paths(&git, &tree(&git).await, &path, &CancellationToken::new()).await,
+        Err(GitError::AttributesOverridden { .. })
+    ));
+}
+
+#[tokio::test]
+async fn core_attributes_file_cannot_remove_protection() {
+    let repo = repo_with_lockable();
+    let extra = repo.work.path().join("..").join("extra-attrs.txt");
+    std::fs::write(&extra, "* -lockable\n").unwrap();
+    repo.git(&[
+        "config",
+        "--local",
+        "core.attributesFile",
+        extra.to_str().unwrap(),
+    ]);
+    let git = open(repo.work.path()).await;
+    let found = lockable_paths(
+        &git,
+        &tree(&git).await,
+        &[rp("Content/Hero.uasset")],
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.len(), 1);
+}
+
+#[tokio::test]
+async fn a_local_branch_named_like_the_remote_cannot_shadow_it() {
+    let repo = repo_with_lockable();
+    // A branch at a commit that has no attributes.
+    repo.git(&["branch", "origin/main", "HEAD~1"]);
+    let git = open(repo.work.path()).await;
+    let found = lockable_paths(
+        &git,
+        &tree(&git).await,
+        &[rp("Content/Hero.uasset")],
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.len(), 1);
+}
+
+#[tokio::test]
+async fn lockable_requires_an_object_id() {
+    let repo = repo_with_lockable();
+    let git = open(repo.work.path()).await;
+    let r = lockable_paths(
+        &git,
+        "origin/main",
+        &[rp("Content/Hero.uasset")],
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(r, Err(GitError::InvalidRefName(_))));
+}
+
+#[tokio::test]
+async fn nested_attributes_match_regardless_of_directory_case() {
+    let repo = TestRepo::new();
+    repo.write("Content/Sub/.gitattributes", b"*.umap lockable\n");
+    repo.write("Content/Sub/L.umap", b"x\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "nested"]);
+    repo.git(&["push", "origin", "main"]);
+    let git = open(repo.work.path()).await;
+    let paths = [
+        rp("Content/Sub/L.umap"),
+        rp("content/sub/l.umap"),
+        rp("CONTENT/SUB/L.UMAP"),
+        rp("Content/NewDir/N.umap"),
+        rp("Content/Sub/L.txt"),
+    ];
+    let found = lockable_paths(&git, &tree(&git).await, &paths, &CancellationToken::new())
+        .await
+        .unwrap();
+    // Duplicates by key collapse to the first spelling; the new directory has
+    // no attributes file, and `.txt` is not lockable.
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].as_str(), "Content/Sub/L.umap");
+
+    let found = lockable_paths(
+        &git,
+        &tree(&git).await,
+        &[rp("CONTENT/SUB/L.UMAP")],
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found[0].as_str(), "CONTENT/SUB/L.UMAP");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_only_reports_symlinks_and_directories_as_unsupported() {
+    let repo = TestRepo::new();
+    let root = repo.work.path();
+    std::fs::create_dir_all(root.join("Dir")).unwrap();
+    std::os::unix::fs::symlink("README.md", root.join("Link.uasset")).unwrap();
+    let errors = set_read_only(root, &[rp("Link.uasset"), rp("Dir")], true);
+    assert_eq!(errors.len(), 2);
+    assert!(
+        errors
+            .iter()
+            .all(|(_, e)| e.kind() == std::io::ErrorKind::Unsupported)
+    );
+}
+
+#[tokio::test]
+async fn read_only_reports_directories_as_unsupported() {
+    let repo = TestRepo::new();
+    let root = repo.work.path();
+    std::fs::create_dir_all(root.join("Dir")).unwrap();
+    let errors = set_read_only(root, &[rp("Dir")], true);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].1.kind(), std::io::ErrorKind::Unsupported);
 }

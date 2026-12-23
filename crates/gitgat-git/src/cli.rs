@@ -128,23 +128,6 @@ impl GitCli {
         CommandSpec::new(&self.git, &self.root)
     }
 
-    /// Runs `git <args>` in the repository root with optional stdin and
-    /// returns the raw output whatever the exit code; the caller interprets
-    /// the code and validates `truncated` output. Never uses a shell, never
-    /// prompts. For subcommands without a dedicated `GitCli` method.
-    pub async fn run_git(
-        &self,
-        args: &[&str],
-        stdin: Option<Vec<u8>>,
-        cancel: &CancellationToken,
-    ) -> Result<Output, GitError> {
-        let mut spec = self.command().args(args);
-        if let Some(bytes) = stdin {
-            spec = spec.stdin(bytes);
-        }
-        Ok(run(spec, cancel).await?)
-    }
-
     pub(crate) async fn run_ok(
         &self,
         spec: CommandSpec,

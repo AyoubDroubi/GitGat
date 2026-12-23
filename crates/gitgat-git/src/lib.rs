@@ -3,6 +3,7 @@
 //! Every invocation goes through `gitgat-process`, so no shell is involved and
 //! git can never block on a credential prompt.
 
+mod attrs;
 mod cli;
 mod config;
 mod error;

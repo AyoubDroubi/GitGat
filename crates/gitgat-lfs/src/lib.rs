@@ -5,79 +5,69 @@
 //! GitGat applies read-only flags itself (`lfs.setlockablereadonly=false`
 //! stops git-lfs from doing it based on the working tree).
 
-use std::{collections::HashSet, io, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::Path,
+};
 
 use gitgat_core::RepoPath;
 use gitgat_git::{GitCli, GitError};
 use tokio_util::sync::CancellationToken;
 
-/// Which of `paths` carry the `lockable` attribute in `treeish` (e.g.
-/// `origin/main`). Matching is case-insensitive on every OS, like the lock
-/// key. The result keeps input order and drops duplicates (by `RepoPath`
-/// equality, first spelling wins). One git process serves all paths.
+/// Which of `paths` are lockable in the tree `tree_oid` (see
+/// `GitCli::default_branch_tree`). Only the attribute value `set` counts
+/// (`lockable` with no value); `unset`, `unspecified` or a string do not.
+///
+/// Matching is case-insensitive on every OS, like the lock key. git looks up
+/// per-directory `.gitattributes` case-sensitively, so each path's directories
+/// are first rewritten to the tree's spelling; the caller's spelling is what
+/// is returned. The result keeps input order and drops duplicates (by
+/// `RepoPath` equality, first spelling wins). One `check-attr` process serves
+/// all paths. Fails with `GitError::AttributesOverridden` if
+/// `$GIT_DIR/info/attributes` could override the result.
 pub async fn lockable_paths(
     git: &GitCli,
-    treeish: &str,
+    tree_oid: &str,
     paths: &[RepoPath],
     cancel: &CancellationToken,
 ) -> Result<Vec<RepoPath>, GitError> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    if treeish.is_empty() || treeish.starts_with('-') {
-        return Err(GitError::InvalidRefName(treeish.to_owned()));
-    }
-    let mut stdin = Vec::new();
-    for path in paths {
-        stdin.extend_from_slice(path.as_str().as_bytes());
-        stdin.push(0);
-    }
-    let out = git
-        .run_git(
-            &[
-                "-c",
-                "core.ignorecase=true",
-                "check-attr",
-                "--source",
-                treeish,
-                "-z",
-                "--stdin",
-                "lockable",
-            ],
-            Some(stdin),
-            cancel,
-        )
+    let dirs: HashMap<String, String> = git
+        .list_tree_dirs(tree_oid, cancel)
         .await?
-        .ensure_success("git check-attr")
-        .map_err(GitError::from)?;
-
-    // `truncated` may accompany complete data; the record count decides.
-    let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
-    // Output ends with a NUL, so the last split piece is empty.
-    let (records, tail) = fields.split_at(fields.len() - 1);
-    if !tail[0].is_empty() || records.len() != paths.len() * 3 {
-        return Err(GitError::Parse(format!(
-            "check-attr returned {} field(s) for {} path(s)",
-            records.len(),
-            paths.len()
-        )));
-    }
+        .into_iter()
+        .map(|d| (d.to_lowercase(), d))
+        .collect();
+    let query: Vec<String> = paths.iter().map(|p| canonical(&dirs, p)).collect();
+    let values = git
+        .check_attr_in_tree(tree_oid, "lockable", &query, cancel)
+        .await?;
 
     let mut seen = HashSet::new();
     let mut found = Vec::new();
-    for (i, path) in paths.iter().enumerate() {
-        let triple = &records[i * 3..i * 3 + 3];
-        if triple[0] != path.as_str().as_bytes() || triple[1] != b"lockable" {
-            return Err(GitError::Parse(format!(
-                "check-attr record out of order for `{}`",
-                path.as_str()
-            )));
-        }
-        if triple[2] == b"set" && seen.insert(path.clone()) {
+    for (path, value) in paths.iter().zip(values) {
+        if value == "set" && seen.insert(path.clone()) {
             found.push(path.clone());
         }
     }
     Ok(found)
+}
+
+/// Rewrites the longest directory prefix that exists in the tree to the
+/// tree's spelling; directories not in the tree stay as given.
+fn canonical(dirs: &HashMap<String, String>, path: &RepoPath) -> String {
+    let full = path.as_str();
+    let mut end = full.len();
+    while let Some(slash) = full[..end].rfind('/') {
+        if let Some(dir) = dirs.get(&full[..slash].to_lowercase()) {
+            return format!("{dir}{}", &full[slash..]);
+        }
+        end = slash;
+    }
+    full.to_owned()
 }
 
 /// Sets `lfs.setlockablereadonly=false` in the repository's local config.
@@ -85,20 +75,16 @@ pub async fn configure_repository(
     git: &GitCli,
     cancel: &CancellationToken,
 ) -> Result<(), GitError> {
-    git.run_git(
-        &["config", "--local", "lfs.setlockablereadonly", "false"],
-        None,
-        cancel,
-    )
-    .await?
-    .ensure_success("git config")?;
-    Ok(())
+    git.set_local_config("lfs.setlockablereadonly", "false", cancel)
+        .await
 }
 
 /// Sets or clears the read-only flag on `paths` under `root`. Missing files
-/// are skipped silently; every other failure is returned. `RepoPath` rejects
-/// `..` and absolute paths, so nothing outside `root` is addressed. The
-/// caller re-applies flags after any checkout or discard.
+/// are skipped silently. Symlinks and directories are reported as
+/// `io::ErrorKind::Unsupported`, as is every other failure with its own
+/// error. `RepoPath` rejects `..` and absolute paths, so nothing outside
+/// `root` is addressed. The caller re-applies flags after any checkout or
+/// discard.
 pub fn set_read_only(
     root: &Path,
     paths: &[RepoPath],
@@ -117,16 +103,30 @@ pub fn set_read_only(
 }
 
 fn apply(full: &Path, read_only: bool) -> io::Result<()> {
-    // Not following symlinks: a link must not redirect the flag outside root.
+    // Not following symlinks: a link must not redirect the flag elsewhere.
     let meta = std::fs::symlink_metadata(full)?;
-    if meta.file_type().is_symlink() {
-        return Ok(());
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not a regular file (symlink or directory)",
+        ));
     }
     let mut perms = meta.permissions();
     if perms.readonly() == read_only {
         return Ok(());
     }
-    #[allow(clippy::permissions_set_readonly_false)]
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Only the owner write bit; group/other bits are left alone.
+        let mode = perms.mode();
+        perms.set_mode(if read_only {
+            mode & !0o222
+        } else {
+            mode | 0o200
+        });
+    }
+    #[cfg(not(unix))]
     perms.set_readonly(read_only);
     std::fs::set_permissions(full, perms)
 }

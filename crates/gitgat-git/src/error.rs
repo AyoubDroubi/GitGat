@@ -22,6 +22,8 @@ pub enum GitError {
     InvalidRefName(String),
     #[error("no default branch could be determined; {hint}")]
     NoDefaultBranch { hint: &'static str },
+    #[error("`{}` overrides lockable attributes and could hide protection", .file.display())]
+    AttributesOverridden { file: PathBuf },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("gix error: {0}")]
