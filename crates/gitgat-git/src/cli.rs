@@ -332,12 +332,15 @@ impl GitCli {
         let spec = self.command().args([
             "for-each-ref",
             "refs/heads",
-            "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)",
+            "--format=%(refname:lstrip=2)%00%(upstream:lstrip=2)%00%(upstream:track,nobracket)%00%(HEAD)",
         ]);
         let out = self.run_ok(spec, "git for-each-ref", cancel).await?;
         // `out.truncated` may be set with complete data; completeness is
         // verified per record below.
         let text = String::from_utf8_lossy(&out.stdout);
+        if out.truncated && !out.stdout.ends_with(b"\n") {
+            return Err(GitError::Parse("truncated for-each-ref output".to_owned()));
+        }
         let mut branches = Vec::new();
         for line in text.lines().filter(|l| !l.is_empty()) {
             let fields: Vec<&str> = line.split('\0').collect();
@@ -379,8 +382,11 @@ impl GitCli {
         if resolved.code != 0 {
             return Err(GitError::InvalidRefName(start.to_owned()));
         }
+        // Branch from the resolved commit: a tag sharing the name of `start`
+        // makes `git branch <name> <start>` fail as ambiguous.
+        let sha = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
         self.run_ok(
-            self.command().arg("branch").arg(name).arg(start),
+            self.command().arg("branch").arg(name).arg(sha),
             "git branch",
             cancel,
         )
@@ -388,11 +394,11 @@ impl GitCli {
         Ok(())
     }
 
-    /// Switches branches. Refuses while tracked files have changes.
+    /// Switches branches. Refuses while tracked files have changes. Keeps
+    /// `git switch` DWIM: a name that exists only as `origin/<name>` creates
+    /// a local tracking branch.
     pub async fn switch(&self, name: &str, cancel: &CancellationToken) -> Result<(), GitError> {
-        if name.is_empty() || name.starts_with('-') {
-            return Err(GitError::InvalidRefName(name.to_owned()));
-        }
+        self.validate_branch_name(name, cancel).await?;
         self.ensure_clean(cancel).await?;
         self.run_ok(self.command().arg("switch").arg(name), "git switch", cancel)
             .await?;
@@ -405,9 +411,7 @@ impl GitCli {
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        if name.is_empty() || name.starts_with('-') {
-            return Err(GitError::InvalidRefName(name.to_owned()));
-        }
+        self.validate_branch_name(name, cancel).await?;
         self.run_ok(
             self.command().args(["branch", "-d"]).arg(name),
             "git branch -d",

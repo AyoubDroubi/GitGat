@@ -201,3 +201,71 @@ async fn push_to_unreachable_remote_errors_quickly() {
         start.elapsed()
     );
 }
+
+#[tokio::test]
+async fn branch_names_are_exact_when_a_tag_shares_the_name() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    repo.git(&["tag", "main"]);
+
+    let names: Vec<String> = cli
+        .branches(&cancel)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(names, ["main"]);
+    assert_eq!(
+        branch(&cli, "main").await.upstream.as_deref(),
+        Some("origin/main")
+    );
+
+    cli.create_branch("feature/x", "main", &cancel)
+        .await
+        .unwrap();
+    cli.switch("feature/x", &cancel).await.unwrap();
+    cli.switch("main", &cancel).await.unwrap();
+    cli.delete_branch("feature/x", &cancel).await.unwrap();
+}
+
+#[tokio::test]
+async fn switch_and_delete_validate_names() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    for bad in ["@{-1}", "bad..name", "-x", ""] {
+        assert!(
+            matches!(cli.delete_branch(bad, &cancel).await, Err(GitError::InvalidRefName(ref n)) if n == bad),
+            "delete `{bad}`"
+        );
+        assert!(
+            matches!(cli.switch(bad, &cancel).await, Err(GitError::InvalidRefName(ref n)) if n == bad),
+            "switch `{bad}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_without_upstream_errors_and_head_is_unchanged() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    cli.create_branch("local-only", "main", &cancel)
+        .await
+        .unwrap();
+    repo.git(&["switch", "local-only"]);
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    assert!(cli.pull(&cancel).await.is_err());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+}
+
+#[tokio::test]
+async fn delete_checked_out_branch_is_refused() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    assert!(cli.delete_branch("main", &cancel).await.is_err());
+    assert!(branch(&cli, "main").await.is_head);
+}
