@@ -220,28 +220,61 @@ async fn relocking_my_own_file_keeps_original() {
     assert_eq!(count(&pool, audited).await, 1);
 }
 
+/// Sara and Omar lock their batches at the same moment on an empty table: one
+/// gets all of it, the other gets every shared path as a conflict.
+async fn race(store: &LockStore, pool: &PgPool, sara_wants: &[String], omar_wants: &[String]) {
+    sqlx::query("delete from locks")
+        .execute(pool)
+        .await
+        .unwrap();
+    let start = Arc::new(Barrier::new(2));
+    let spawn = |actor: Actor, batch: Vec<RepoPath>| {
+        let (store, start) = (store.clone(), start.clone());
+        tokio::spawn(async move {
+            start.wait().await;
+            store.lock(REPO, &actor, &batch, None).await
+        })
+    };
+    let first = spawn(sara(), paths(sara_wants));
+    let second = spawn(omar(), paths(omar_wants));
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+
+    let (winner, mut won, lost) = match (first, second) {
+        (Ok(rows), lost @ Err(_)) => (sara(), rows, conflicts(lost)),
+        (lost @ Err(_), Ok(rows)) => (omar(), rows, conflicts(lost)),
+        other => panic!("expected exactly one winner, got {other:?}"),
+    };
+    won.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut shared: Vec<&String> = sara_wants
+        .iter()
+        .filter(|path| omar_wants.contains(path))
+        .collect();
+    let taken: Vec<&String> = lost.iter().map(|row| &row.path).collect();
+    shared.sort();
+    assert_eq!(taken, shared, "{sara_wants:?}");
+    assert!(lost.iter().all(|row| row.owner_oid == winner.oid));
+    let held: Vec<(String, String)> = won
+        .iter()
+        .map(|row| (row.path.clone(), winner.name.clone()))
+        .collect();
+    assert_eq!(stored(pool).await, held);
+    assert_eq!(held.len(), 40);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn opposite_order_batches_do_not_deadlock() {
-    let (store, _pool) = enrolled().await;
+    let (store, pool) = enrolled().await;
     for round in 0..50 {
-        let forward: Vec<String> = (0..40).map(|i| format!("r{round}/f{i:02}")).collect();
-        let backward: Vec<String> = forward.iter().rev().cloned().collect();
-        let start = Arc::new(Barrier::new(2));
-        let spawn = |actor: Actor, batch: Vec<RepoPath>| {
-            let (store, start) = (store.clone(), start.clone());
-            tokio::spawn(async move {
-                start.wait().await;
-                store.lock(REPO, &actor, &batch, None).await
-            })
+        let files = |range: std::ops::Range<u32>| -> Vec<String> {
+            range.map(|i| format!("r{round}/f{i:02}")).collect()
         };
-        let first = spawn(sara(), paths(&forward));
-        let second = spawn(omar(), paths(&backward));
-        let results = [first.await.unwrap(), second.await.unwrap()];
-
-        let won = results.iter().filter(|result| result.is_ok()).count();
-        assert_eq!(won, 1, "round {round}: {results:?}");
-        let lost = results.into_iter().find(Result::is_err).unwrap();
-        assert_eq!(conflicts(lost).len(), 40, "round {round}");
+        let mut backward = files(0..40);
+        backward.reverse();
+        race(&store, &pool, &files(0..40), &backward).await;
+        // Only half of each batch is shared.
+        let mut overlapping = files(20..60);
+        overlapping.reverse();
+        race(&store, &pool, &files(0..40), &overlapping).await;
     }
 }
 
@@ -293,4 +326,302 @@ async fn database_failure_is_unavailable_with_a_fixed_message() {
         .unwrap_err();
     assert!(matches!(error, StoreError::Unavailable(_)));
     assert_eq!(error.to_string(), "the lock database is unavailable");
+}
+
+fn admin() -> Actor {
+    Actor {
+        oid: Uuid::from_u128(0xad),
+        name: "Admin".into(),
+    }
+}
+
+/// Takes `raw` for `actor`.
+async fn hold<S: AsRef<str>>(store: &LockStore, actor: &Actor, raw: &[S]) -> Vec<LockRow> {
+    store.lock(REPO, actor, &paths(raw), None).await.unwrap()
+}
+
+fn names(rows: &[LockRow]) -> Vec<&str> {
+    rows.iter().map(|row| row.path.as_str()).collect()
+}
+
+const AUDITED_RELEASES: &str = "select count(*) from audit_events where kind <> 'lock'";
+
+#[tokio::test]
+async fn lock_audits_only_the_new_files_of_a_mixed_batch() {
+    let (store, pool) = enrolled().await;
+    hold(&store, &sara(), &["b"]).await;
+    let rows = hold(&store, &sara(), &["c", "B", "a"]).await;
+    assert_eq!(names(&rows), ["a", "b", "c"]);
+    let audited: Vec<String> = sqlx::query_scalar("select path from audit_events order by id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audited, ["b", "a", "c"]);
+}
+
+#[tokio::test]
+async fn a_batch_of_five_thousand_paths_locks_and_unlocks() {
+    let (store, pool) = enrolled().await;
+    let batch: Vec<String> = (0..5000).map(|i| format!("Content/f{i:04}")).collect();
+    assert_eq!(hold(&store, &sara(), &batch).await.len(), 5000);
+    let audited = "select count(*) from audit_events where kind = 'lock'";
+    assert_eq!(count(&pool, audited).await, 5000);
+    let removed = store.unlock(REPO, &sara(), &paths(&batch)).await.unwrap();
+    assert_eq!(removed.len(), 5000);
+    assert!(stored(&pool).await.is_empty());
+    assert_eq!(count(&pool, AUDITED_RELEASES).await, 5000);
+}
+
+#[tokio::test]
+async fn list_filters_by_prefix_and_owner() {
+    let (store, _pool) = enrolled().await;
+    hold(
+        &store,
+        &omar(),
+        &["Content/MapsOld/B.umap", "Content/Maps/Z.umap"],
+    )
+    .await;
+    hold(&store, &sara(), &["Content/Maps/A.umap"]).await;
+    let list = async |prefix: Option<&str>, owner: Option<Uuid>| {
+        let rows = store.list(REPO, prefix, owner).await.unwrap();
+        rows.into_iter().map(|row| row.path).collect::<Vec<_>>()
+    };
+    let all = [
+        "Content/Maps/A.umap",
+        "Content/Maps/Z.umap",
+        "Content/MapsOld/B.umap",
+    ];
+    assert_eq!(list(None, None).await, all);
+    assert_eq!(list(Some("content/maps"), None).await, all[..2]);
+    // A trailing slash means the same folder.
+    assert_eq!(list(Some("CONTENT/Maps/"), None).await, all[..2]);
+    // An empty prefix is no filter.
+    assert_eq!(list(Some(""), None).await, all);
+    assert_eq!(list(Some("/"), None).await, all);
+    // A whole path matches itself.
+    assert_eq!(list(Some("content/maps/z.umap"), None).await, all[1..2]);
+    assert_eq!(list(None, Some(sara().oid)).await, all[..1]);
+    assert_eq!(
+        list(Some("content/maps"), Some(omar().oid)).await,
+        all[1..2]
+    );
+}
+
+#[tokio::test]
+async fn list_prefix_treats_percent_and_underscore_literally() {
+    let (store, _pool) = enrolled().await;
+    hold(
+        &store,
+        &sara(),
+        &["Content/AxB/f.uasset", "Content/A_B/f.uasset"],
+    )
+    .await;
+    let under = store.list(REPO, Some("Content/A_B"), None).await.unwrap();
+    assert_eq!(names(&under), ["Content/A_B/f.uasset"]);
+    let percent = store.list(REPO, Some("Content/%"), None).await.unwrap();
+    assert!(percent.is_empty());
+}
+
+#[tokio::test]
+async fn unlock_removes_mine() {
+    let (store, pool) = enrolled().await;
+    let held = hold(&store, &sara(), &["Content/Hero.uasset"]).await;
+    let spelled = paths(&["content/hero.UASSET"]);
+    let removed = store.unlock(REPO, &sara(), &spelled).await.unwrap();
+    assert_eq!(removed, held);
+    let audit: (String, String, Uuid, Option<Uuid>, Option<String>) = sqlx::query_as(
+        "select kind, path, actor_oid, previous_owner_oid, reason from audit_events \
+         where kind <> 'lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        (
+            "unlock".into(),
+            "Content/Hero.uasset".into(),
+            sara().oid,
+            None,
+            None
+        )
+    );
+    hold(&store, &omar(), &["Content/Hero.uasset"]).await;
+}
+
+#[tokio::test]
+async fn unlock_is_all_or_nothing() {
+    let (store, pool) = enrolled().await;
+    hold(&store, &sara(), &["mine"]).await;
+    let theirs = hold(&store, &omar(), &["omars-b", "omars-a"]).await;
+    let wanted = paths(&["omars-b", "mine", "omars-a"]);
+    match store.unlock(REPO, &sara(), &wanted).await {
+        Err(StoreError::NotOwner(rows)) => assert_eq!(rows, theirs),
+        other => panic!("expected NotOwner, got {other:?}"),
+    }
+    assert_eq!(stored(&pool).await.len(), 3);
+    assert_eq!(count(&pool, AUDITED_RELEASES).await, 0);
+}
+
+#[tokio::test]
+async fn unlock_absent_is_ok_and_empty() {
+    let (store, pool) = enrolled().await;
+    let absent = paths(&["nothing"]);
+    assert_eq!(store.unlock(REPO, &sara(), &absent).await.unwrap(), []);
+    let forced = store.force_unlock(REPO, &admin(), &absent, "gone").await;
+    assert_eq!(forced.unwrap(), []);
+    assert_eq!(count(&pool, AUDITED_RELEASES).await, 0);
+}
+
+#[tokio::test]
+async fn force_unlock_records_previous_owner_and_reason() {
+    let (store, pool) = enrolled().await;
+    let held = hold(&store, &omar(), &["Hero.uasset"]).await;
+    let removed = store
+        .force_unlock(REPO, &admin(), &paths(&["hero.uasset"]), "on leave")
+        .await
+        .unwrap();
+    assert_eq!(removed, held);
+    assert!(stored(&pool).await.is_empty());
+    let audit: (String, String, Uuid, String, Uuid, String, String) = sqlx::query_as(
+        "select kind, path, actor_oid, actor_name, previous_owner_oid, \
+         previous_owner_name, reason from audit_events where kind <> 'lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        (
+            "force_unlock".into(),
+            "Hero.uasset".into(),
+            admin().oid,
+            "Admin".into(),
+            omar().oid,
+            "Omar".into(),
+            "on leave".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn reading_and_releasing_need_a_repository_of_this_organization() {
+    let (store, pool) = enrolled().await;
+    hold(&store, &sara(), &["a"]).await;
+    let other = LockStore::new(pool.clone(), "fabrikam".into());
+    let wanted = paths(&["a"]);
+    for (store, repo) in [(&other, REPO), (&store, Uuid::from_u128(2))] {
+        let results = [
+            store.list(repo, None, None).await,
+            store.unlock(repo, &sara(), &wanted).await,
+            store.force_unlock(repo, &admin(), &wanted, "why").await,
+        ];
+        for result in results {
+            assert!(
+                matches!(result, Err(StoreError::UnknownRepository)),
+                "{result:?}"
+            );
+        }
+    }
+    assert_eq!(stored(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn transactions_are_read_committed_whatever_the_server_default() {
+    let (_store, pool) = enrolled().await;
+    sqlx::raw_sql(
+        "create function require_read_committed() returns trigger language plpgsql as \
+         $$ begin if current_setting('transaction_isolation') <> 'read committed' then \
+         raise exception 'wrong isolation'; end if; \
+         return coalesce(new, old); end $$; \
+         create trigger isolation before insert or delete on locks \
+         for each row execute function require_read_committed();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let strict = (*pool.connect_options())
+        .clone()
+        .options([("default_transaction_isolation", "serializable")]);
+    let store = LockStore::new(PgPool::connect_with(strict).await.unwrap(), ORG.into());
+
+    hold(&store, &sara(), &["a", "b"]).await;
+    store.unlock(REPO, &sara(), &paths(&["a"])).await.unwrap();
+    store
+        .force_unlock(REPO, &admin(), &paths(&["b"]), "why")
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unlock_does_not_release_a_newer_lock() {
+    let (store, pool) = enrolled().await;
+    for round in 0..50 {
+        let file = [format!("f{round}")];
+        hold(&store, &sara(), &file).await;
+        let start = Arc::new(Barrier::new(2));
+        let release = {
+            let (store, start, file) = (store.clone(), start.clone(), paths(&file));
+            tokio::spawn(async move {
+                start.wait().await;
+                store.unlock(REPO, &sara(), &file).await
+            })
+        };
+        let takeover = {
+            let (store, start, file) = (store.clone(), start.clone(), paths(&file));
+            tokio::spawn(async move {
+                start.wait().await;
+                store
+                    .force_unlock(REPO, &admin(), &file, "handover")
+                    .await?;
+                store.lock(REPO, &omar(), &file, None).await
+            })
+        };
+        // If Sara is late she finds Omar's lock and is told so.
+        match release.await.unwrap() {
+            Ok(rows) => assert!(rows.iter().all(|row| row.owner_oid == sara().oid)),
+            Err(StoreError::NotOwner(rows)) => assert_eq!(rows[0].owner_oid, omar().oid),
+            Err(other) => panic!("round {round}: {other:?}"),
+        }
+        takeover.await.unwrap().unwrap();
+        let owner: Option<String> =
+            sqlx::query_scalar("select owner_name from locks where path = $1")
+                .bind(&file[0])
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(owner.as_deref(), Some("Omar"), "round {round}");
+    }
+}
+
+/// The same handover, held at the worst moment: Sara's call starts while the
+/// takeover is written but not yet committed.
+#[tokio::test(flavor = "multi_thread")]
+async fn unlock_waiting_on_a_takeover_spares_the_new_owner() {
+    let (store, pool) = enrolled().await;
+    hold(&store, &sara(), &["a"]).await;
+    let mut takeover = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "delete from locks; \
+         insert into locks \
+         (id, organization_id, repository_id, path, path_key, owner_oid, owner_name) \
+         select gen_random_uuid(), organization_id, id, 'a', 'a', gen_random_uuid(), 'Omar' \
+         from repositories",
+    )
+    .execute(&mut *takeover)
+    .await
+    .unwrap();
+    let release = tokio::spawn(async move { store.unlock(REPO, &sara(), &paths(&["a"])).await });
+    let waiting = "select count(*) from pg_stat_activity \
+                   where datname = current_database() and wait_event_type = 'Lock'";
+    while count(&pool, waiting).await == 0 {
+        assert!(
+            !release.is_finished(),
+            "unlock did not wait for the takeover"
+        );
+        tokio::task::yield_now().await;
+    }
+    takeover.commit().await.unwrap();
+    assert_eq!(release.await.unwrap().unwrap(), []);
+    assert_eq!(stored(&pool).await, [("a".to_string(), "Omar".to_string())]);
 }

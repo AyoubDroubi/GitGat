@@ -14,11 +14,23 @@ use uuid::Uuid;
 /// Transactions repeated when a lock is released while it is being read.
 const MAX_RETRIES: u32 = 3;
 
+/// Locking and releasing rely on each statement seeing what was committed
+/// before it, so a stricter server default must not apply.
+const BEGIN: &str = "begin isolation level read committed";
+
 /// The person asking for a lock.
 pub struct Actor {
     /// The token's `oid`: this is the identity, `name` is only shown.
     pub oid: Uuid,
     pub name: String,
+}
+
+/// A lock row taken `for update`, about to be removed.
+#[derive(sqlx::FromRow)]
+struct Held {
+    id: Uuid,
+    #[sqlx(flatten)]
+    row: LockRow,
 }
 
 /// A held lock.
@@ -118,7 +130,7 @@ impl LockStore {
         let paths: Vec<&str> = wanted.iter().map(|p| p.as_str()).collect();
         let keys: Vec<&str> = wanted.iter().map(|p| p.key()).collect();
         // Dropping the transaction on any early return rolls it back.
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with(BEGIN).await?;
         self.require_repository(&mut tx, repo).await?;
 
         // Waits for any transaction that is inserting one of the same keys.
@@ -126,7 +138,9 @@ impl LockStore {
             "insert into locks \
              (id, organization_id, repository_id, path, path_key, owner_oid, owner_name, note) \
              select gen_random_uuid(), $1, $2, t.path, t.path_key, $3, $4, $5 \
-             from unnest($6::text[], $7::text[]) as t(path, path_key) \
+             from unnest($6::text[], $7::text[]) \
+             with ordinality as t(path, path_key, position) \
+             order by t.position \
              on conflict (repository_id, path_key) do nothing \
              returning path_key",
         )
@@ -180,6 +194,132 @@ impl LockStore {
         .await?;
         tx.commit().await?;
         Ok(Some(rows))
+    }
+
+    /// Locks in `path_key` byte order, optionally only those at or under
+    /// `path_prefix` and those of `owner`. A trailing slash on the prefix
+    /// changes nothing, and an empty prefix is no filter.
+    pub async fn list(
+        &self,
+        repo: Uuid,
+        path_prefix: Option<&str>,
+        owner: Option<Uuid>,
+    ) -> Result<Vec<LockRow>, StoreError> {
+        // Lower-cased as `RepoPath::key` does.
+        let prefix = path_prefix
+            .map(|prefix| prefix.trim_end_matches('/').to_lowercase())
+            .filter(|prefix| !prefix.is_empty());
+        let mut connection = self.pool.acquire().await?;
+        self.require_repository(&mut connection, repo).await?;
+        let rows = sqlx::query_as(
+            "select path, owner_oid, owner_name, note, created_at from locks \
+             where organization_id = $1 and repository_id = $2 \
+             and ($3::text is null or path_key = $3 or starts_with(path_key, $3 || '/')) \
+             and ($4::uuid is null or owner_oid = $4) \
+             order by path_key collate \"C\"",
+        )
+        .bind(&self.organization_id)
+        .bind(repo)
+        .bind(prefix)
+        .bind(owner)
+        .fetch_all(&mut *connection)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Releases the actor's locks and returns them. Paths nobody holds are
+    /// ignored. If any path is someone else's, nothing is released.
+    pub async fn unlock(
+        &self,
+        repo: Uuid,
+        actor: &Actor,
+        paths: &[RepoPath],
+    ) -> Result<Vec<LockRow>, StoreError> {
+        self.release(repo, actor, paths, None).await
+    }
+
+    /// Releases the paths' locks whoever owns them, and audits who did and why.
+    /// The caller must already have checked that the actor is an admin.
+    pub async fn force_unlock(
+        &self,
+        repo: Uuid,
+        actor: &Actor,
+        paths: &[RepoPath],
+        reason: &str,
+    ) -> Result<Vec<LockRow>, StoreError> {
+        self.release(repo, actor, paths, Some(reason)).await
+    }
+
+    /// One transaction. A `force_reason` makes it a forced release.
+    async fn release(
+        &self,
+        repo: Uuid,
+        actor: &Actor,
+        paths: &[RepoPath],
+        force_reason: Option<&str>,
+    ) -> Result<Vec<LockRow>, StoreError> {
+        let keys: Vec<&str> = paths.iter().map(RepoPath::key).collect();
+        let mut tx = self.pool.begin_with(BEGIN).await?;
+        self.require_repository(&mut tx, repo).await?;
+
+        // The row locks keep each owner as read until the commit. They are
+        // taken in byte order, the order `lock` inserts in.
+        let held: Vec<Held> = sqlx::query_as(
+            "select id, path, owner_oid, owner_name, note, created_at from locks \
+             where organization_id = $1 and repository_id = $2 and path_key = any($3) \
+             order by path_key collate \"C\" for update",
+        )
+        .bind(&self.organization_id)
+        .bind(repo)
+        .bind(&keys)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if force_reason.is_none() {
+            let others: Vec<LockRow> = held
+                .iter()
+                .filter(|held| held.row.owner_oid != actor.oid)
+                .map(|held| held.row.clone())
+                .collect();
+            if !others.is_empty() {
+                return Err(StoreError::NotOwner(others));
+            }
+        }
+
+        // By id: a lock taken on the same path since the select stays.
+        let ids: Vec<Uuid> = held.iter().map(|held| held.id).collect();
+        sqlx::query(
+            "insert into audit_events \
+             (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name, \
+              previous_owner_oid, previous_owner_name, reason) \
+             select organization_id, repository_id, \
+             case when $5::text is null then 'unlock' else 'force_unlock' end, \
+             path, path_key, $3, $4, \
+             case when $5::text is not null then owner_oid end, \
+             case when $5::text is not null then owner_name end, $5 \
+             from locks \
+             where organization_id = $1 and repository_id = $2 and id = any($6) \
+             order by path_key collate \"C\"",
+        )
+        .bind(&self.organization_id)
+        .bind(repo)
+        .bind(actor.oid)
+        .bind(&actor.name)
+        .bind(force_reason)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "delete from locks \
+             where organization_id = $1 and repository_id = $2 and id = any($3)",
+        )
+        .bind(&self.organization_id)
+        .bind(repo)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(held.into_iter().map(|held| held.row).collect())
     }
 
     async fn require_repository(
