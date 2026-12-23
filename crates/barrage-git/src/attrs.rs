@@ -154,6 +154,9 @@ fn redefines_allowlisted_name(bytes: &[u8]) -> bool {
 impl GitCli {
     /// Absolute path of a file inside the git dir (`rev-parse --git-path`),
     /// e.g. `info/attributes`. The file need not exist.
+    ///
+    /// Internal to barrage-lfs; use `barrage_lfs::lockable_paths`.
+    #[doc(hidden)]
     pub async fn git_path(
         &self,
         name: &str,
@@ -176,6 +179,9 @@ impl GitCli {
 
     /// Contents of the root `.gitattributes` blob of a tree; `None` if the
     /// tree has none.
+    ///
+    /// Internal to barrage-lfs; use `barrage_lfs::lockable_paths`.
+    #[doc(hidden)]
     pub async fn tree_root_gitattributes(
         &self,
         tree_oid: &str,
@@ -209,27 +215,6 @@ impl GitCli {
         Ok(Some(out.stdout))
     }
 
-    /// Sets a key in this repository's local config only.
-    pub async fn set_local_config(
-        &self,
-        key: &str,
-        value: &str,
-        cancel: &CancellationToken,
-    ) -> Result<(), GitError> {
-        if key.is_empty() || key.starts_with('-') {
-            return Err(GitError::InvalidInput(format!(
-                "invalid config key `{key}`"
-            )));
-        }
-        self.run_ok(
-            self.command().args(["config", "--local", "--", key, value]),
-            "git config",
-            cancel,
-        )
-        .await?;
-        Ok(())
-    }
-
     /// Object id of the tree at the remote default branch
     /// (`refs/remotes/<default>^{tree}`). Uses the full ref so a local branch
     /// with the same short name cannot shadow it.
@@ -256,6 +241,9 @@ impl GitCli {
     }
 
     /// Every directory path in the tree, `/`-separated, in tree spelling.
+    ///
+    /// Internal to barrage-lfs; use `barrage_lfs::lockable_paths`.
+    #[doc(hidden)]
     pub async fn list_tree_dirs(
         &self,
         tree_oid: &str,
@@ -284,6 +272,11 @@ impl GitCli {
     /// Value of attribute `attr` for each of `paths` in `tree_oid`'s
     /// `.gitattributes` files, in input order (`set`, `unset`, `unspecified`
     /// or a string value). Matching is case-insensitive. One process.
+    ///
+    /// Internal to barrage-lfs; use `barrage_lfs::lockable_paths`. Calling
+    /// this directly skips its per-directory case canonicalisation, so a
+    /// path spelled in a different case than the tree can fail open.
+    #[doc(hidden)]
     pub async fn check_attr_in_tree(
         &self,
         tree_oid: &str,

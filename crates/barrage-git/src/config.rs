@@ -7,12 +7,44 @@ use crate::{GitCli, GitError};
 
 const NO_DEFAULT_HINT: &str = "git remote set-head origin --auto";
 
+/// The only local-config settings Barrage Gate ever writes. A closed set, so
+/// no caller can write an arbitrary key (e.g. `core.hooksPath` or
+/// `core.sshCommand`) through this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalSetting {
+    /// `lfs.setlockablereadonly`. Barrage Gate sets it to `false` and applies
+    /// read-only flags itself from the default-branch tree.
+    LfsLockableReadOnly(bool),
+    /// `feature.manyFiles=true`.
+    ManyFiles,
+    /// `core.fsmonitor=true` (starts a daemon on the next status).
+    Fsmonitor,
+    /// `core.untrackedCache=true`.
+    UntrackedCache,
+    /// `index.version=4`.
+    IndexVersion4,
+}
+
+impl LocalSetting {
+    fn key_value(self) -> (&'static str, &'static str) {
+        match self {
+            LocalSetting::LfsLockableReadOnly(on) => {
+                ("lfs.setlockablereadonly", if on { "true" } else { "false" })
+            }
+            LocalSetting::ManyFiles => ("feature.manyFiles", "true"),
+            LocalSetting::Fsmonitor => ("core.fsmonitor", "true"),
+            LocalSetting::UntrackedCache => ("core.untrackedCache", "true"),
+            LocalSetting::IndexVersion4 => ("index.version", "4"),
+        }
+    }
+}
+
 /// Local-config only; never touches global or system config.
-const LARGE_REPO_SETTINGS: [(&str, &str); 4] = [
-    ("feature.manyFiles", "true"),
-    ("core.fsmonitor", "true"),
-    ("core.untrackedCache", "true"),
-    ("index.version", "4"),
+const LARGE_REPO_SETTINGS: [LocalSetting; 4] = [
+    LocalSetting::ManyFiles,
+    LocalSetting::Fsmonitor,
+    LocalSetting::UntrackedCache,
+    LocalSetting::IndexVersion4,
 ];
 
 impl GitCli {
@@ -35,6 +67,23 @@ impl GitCli {
         }
     }
 
+    /// Writes one of the known settings to this repository's local config
+    /// only (`git config --local`).
+    pub async fn set_local_config(
+        &self,
+        setting: LocalSetting,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let (key, value) = setting.key_value();
+        self.run_ok(
+            self.command().args(["config", "--local", "--", key, value]),
+            "git config",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Enables the settings that keep status/checkout fast in very large
     /// repositories, in this repository's local config only. Note
     /// `core.fsmonitor=true` starts a daemon on the next status.
@@ -42,14 +91,30 @@ impl GitCli {
         &self,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        for (key, value) in LARGE_REPO_SETTINGS {
-            self.run_ok(
-                self.command().args(["config", "--local", key, value]),
-                "git config",
-                cancel,
-            )
-            .await?;
+        for setting in LARGE_REPO_SETTINGS {
+            self.set_local_config(setting, cancel).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_map_to_fixed_keys() {
+        assert_eq!(
+            LocalSetting::LfsLockableReadOnly(false).key_value(),
+            ("lfs.setlockablereadonly", "false")
+        );
+        assert_eq!(
+            LocalSetting::LfsLockableReadOnly(true).key_value(),
+            ("lfs.setlockablereadonly", "true")
+        );
+        assert_eq!(
+            LocalSetting::IndexVersion4.key_value(),
+            ("index.version", "4")
+        );
     }
 }

@@ -4,7 +4,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use barrage_core::RepoPath;
-use barrage_git::{GitCli, GitError};
+use barrage_git::{GitCli, GitError, LocalSetting};
 use barrage_lfs::{configure_repository, lockable_paths, set_read_only};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
@@ -164,6 +164,21 @@ async fn configure_repository_disables_lfs_readonly() {
         .unwrap();
     let value = repo.git(&["config", "--local", "--get", "lfs.setlockablereadonly"]);
     assert_eq!(value.trim(), "false");
+}
+
+#[tokio::test]
+async fn typed_local_setting_writes_only_the_lfs_readonly_key() {
+    let repo = TestRepo::new();
+    let git = open(repo.work.path()).await;
+    let cancel = CancellationToken::new();
+    git.set_local_config(LocalSetting::LfsLockableReadOnly(true), &cancel)
+        .await
+        .unwrap();
+    let get = || repo.git(&["config", "--local", "--get", "lfs.setlockablereadonly"]);
+    assert_eq!(get().trim(), "true");
+    // configure_repository overrides a pre-existing `true`.
+    configure_repository(&git, &cancel).await.unwrap();
+    assert_eq!(get().trim(), "false");
 }
 
 async fn tree(git: &GitCli) -> String {

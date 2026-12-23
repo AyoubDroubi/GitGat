@@ -12,7 +12,7 @@ use std::{
 };
 
 use barrage_core::RepoPath;
-use barrage_git::{GitCli, GitError};
+use barrage_git::{GitCli, GitError, LocalSetting};
 use tokio_util::sync::CancellationToken;
 
 /// Which of `paths` are lockable in the tree `tree_oid` (see
@@ -89,7 +89,7 @@ pub async fn configure_repository(
     git: &GitCli,
     cancel: &CancellationToken,
 ) -> Result<(), GitError> {
-    git.set_local_config("lfs.setlockablereadonly", "false", cancel)
+    git.set_local_config(LocalSetting::LfsLockableReadOnly(false), cancel)
         .await
 }
 
