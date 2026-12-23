@@ -70,3 +70,44 @@ impl TestRepo {
         self.git_at(self.work.path(), args)
     }
 }
+
+/// A second clone of the bare remote of a `TestRepo`, with the same hermetic
+/// env. Keep the originating `TestRepo` alive: the clone shares its git home.
+pub struct SecondClone {
+    pub work: TempDir,
+    home: std::path::PathBuf,
+}
+
+impl SecondClone {
+    pub fn write(&self, rel: &str, contents: &[u8]) {
+        let path = self.work.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        git_in(self.work.path(), &self.home, args)
+    }
+}
+
+impl TestRepo {
+    /// Clones the bare remote into a fresh directory (tracking `main`).
+    pub fn clone_second(&self) -> SecondClone {
+        let work = tempfile::tempdir().unwrap();
+        let remote_path = self.remote.path().to_str().unwrap().to_owned();
+        let home = self.home.path().to_path_buf();
+        git_in(work.path(), &home, &["clone", &remote_path, "."]);
+        git_in(
+            work.path(),
+            &home,
+            &["config", "user.name", "GitGat Test B"],
+        );
+        git_in(
+            work.path(),
+            &home,
+            &["config", "user.email", "b@example.invalid"],
+        );
+        git_in(work.path(), &home, &["config", "core.autocrlf", "false"]);
+        SecondClone { work, home }
+    }
+}

@@ -1,6 +1,9 @@
 //! `GitCli`: a validated handle on one repository's top-level directory.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use gitgat_core::{ChangeKind, FileChange, RepoPath};
 use gitgat_process::{CommandSpec, Output, run};
@@ -10,6 +13,20 @@ use crate::{GitError, porcelain::parse_porcelain_v2_z};
 
 const REQUIRED_GIT: &str = "2.45";
 const MIN_VERSION: (u32, u32) = (2, 45);
+
+/// Network operations may move large LFS objects.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// A local branch. For a branch whose upstream is gone, `upstream` is
+/// `Some(name)` and `ahead`/`behind` are 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub is_head: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct GitCli {
@@ -43,6 +60,26 @@ fn check_git_version(text: &str) -> Result<(), GitError> {
             required: REQUIRED_GIT,
         })
     }
+}
+
+/// Parses `upstream:track,nobracket`: `""`, `gone`, `ahead N`, `behind M` or
+/// `ahead N, behind M`.
+fn parse_track(track: &str) -> Result<(u32, u32), GitError> {
+    let bad = || GitError::Parse(format!("unrecognised upstream tracking `{track}`"));
+    if track.is_empty() || track == "gone" {
+        return Ok((0, 0));
+    }
+    let (mut ahead, mut behind) = (0, 0);
+    for part in track.split(", ") {
+        if let Some(n) = part.strip_prefix("ahead ") {
+            ahead = n.parse().map_err(|_| bad())?;
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            behind = n.parse().map_err(|_| bad())?;
+        } else {
+            return Err(bad());
+        }
+    }
+    Ok((ahead, behind))
 }
 
 impl GitCli {
@@ -252,6 +289,179 @@ impl GitCli {
             .await
     }
 
+    /// Rejects names git would parse as options or that are not valid branch
+    /// names (`git check-ref-format --branch`, which also expands `@{-1}`).
+    async fn validate_branch_name(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if name.is_empty() || name.starts_with('-') {
+            return Err(GitError::InvalidRefName(name.to_owned()));
+        }
+        let out = run(
+            self.command().args(["check-ref-format", "--branch", name]),
+            cancel,
+        )
+        .await?;
+        if out.code != 0 || String::from_utf8_lossy(&out.stdout).trim() != name {
+            return Err(GitError::InvalidRefName(name.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Fails with `DirtyWorktree` on any tracked change (staged, unstaged or
+    /// conflicted). Untracked files alone are not dirty.
+    async fn ensure_clean(&self, cancel: &CancellationToken) -> Result<(), GitError> {
+        let dirty = self.status(cancel).await?.iter().any(|c| {
+            c.conflicted
+                || c.staged.is_some()
+                || c.unstaged
+                    .as_ref()
+                    .is_some_and(|k| *k != ChangeKind::Untracked)
+        });
+        if dirty {
+            Err(GitError::DirtyWorktree)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Local branches with upstream tracking counts.
+    pub async fn branches(&self, cancel: &CancellationToken) -> Result<Vec<Branch>, GitError> {
+        let spec = self.command().args([
+            "for-each-ref",
+            "refs/heads",
+            "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)",
+        ]);
+        let out = self.run_ok(spec, "git for-each-ref", cancel).await?;
+        // `out.truncated` may be set with complete data; completeness is
+        // verified per record below.
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut branches = Vec::new();
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            let fields: Vec<&str> = line.split('\0').collect();
+            let [name, upstream, track, head] = fields[..] else {
+                return Err(GitError::Parse(format!(
+                    "incomplete for-each-ref record `{line}`"
+                )));
+            };
+            let (ahead, behind) = parse_track(track)?;
+            branches.push(Branch {
+                name: name.to_owned(),
+                upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
+                ahead,
+                behind,
+                is_head: head == "*",
+            });
+        }
+        Ok(branches)
+    }
+
+    /// Creates `name` at `start` without switching to it.
+    pub async fn create_branch(
+        &self,
+        name: &str,
+        start: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.validate_branch_name(name, cancel).await?;
+        if start.is_empty() || start.starts_with('-') {
+            return Err(GitError::InvalidRefName(start.to_owned()));
+        }
+        let resolved = run(
+            self.command()
+                .args(["rev-parse", "--verify", "-q"])
+                .arg(format!("{start}^{{commit}}")),
+            cancel,
+        )
+        .await?;
+        if resolved.code != 0 {
+            return Err(GitError::InvalidRefName(start.to_owned()));
+        }
+        self.run_ok(
+            self.command().arg("branch").arg(name).arg(start),
+            "git branch",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Switches branches. Refuses while tracked files have changes.
+    pub async fn switch(&self, name: &str, cancel: &CancellationToken) -> Result<(), GitError> {
+        if name.is_empty() || name.starts_with('-') {
+            return Err(GitError::InvalidRefName(name.to_owned()));
+        }
+        self.ensure_clean(cancel).await?;
+        self.run_ok(self.command().arg("switch").arg(name), "git switch", cancel)
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes a fully merged branch (`git branch -d`; never `-D`).
+    pub async fn delete_branch(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if name.is_empty() || name.starts_with('-') {
+            return Err(GitError::InvalidRefName(name.to_owned()));
+        }
+        self.run_ok(
+            self.command().args(["branch", "-d"]).arg(name),
+            "git branch -d",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn fetch(&self, cancel: &CancellationToken) -> Result<(), GitError> {
+        self.run_ok(
+            self.command()
+                .args(["fetch", "--prune", "origin"])
+                .timeout(NETWORK_TIMEOUT),
+            "git fetch",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Fast-forward-only pull of the current branch.
+    pub async fn pull(&self, cancel: &CancellationToken) -> Result<(), GitError> {
+        self.run_ok(
+            self.command()
+                .args(["pull", "--ff-only"])
+                .timeout(NETWORK_TIMEOUT),
+            "git pull",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Pushes `branch` to `origin` with an explicit refspec. Never forces.
+    pub async fn push(
+        &self,
+        branch: &str,
+        set_upstream: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.validate_branch_name(branch, cancel).await?;
+        let mut spec = self.command().arg("push");
+        if set_upstream {
+            spec = spec.arg("-u");
+        }
+        let spec = spec
+            .arg("origin")
+            .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
+            .timeout(NETWORK_TIMEOUT);
+        self.run_ok(spec, "git push", cancel).await?;
+        Ok(())
+    }
+
     /// Working-tree status, including renames and every untracked file.
     pub async fn status(&self, cancel: &CancellationToken) -> Result<Vec<FileChange>, GitError> {
         let spec = self.command().args([
@@ -291,6 +501,16 @@ mod tests {
         check_git_version("git version 2.45.0").unwrap();
         check_git_version("git version 2.53.0.windows.1").unwrap();
         check_git_version("git version 3.0.0").unwrap();
+    }
+
+    #[test]
+    fn parses_tracking_forms() {
+        assert_eq!(parse_track("").unwrap(), (0, 0));
+        assert_eq!(parse_track("gone").unwrap(), (0, 0));
+        assert_eq!(parse_track("ahead 2").unwrap(), (2, 0));
+        assert_eq!(parse_track("behind 3").unwrap(), (0, 3));
+        assert_eq!(parse_track("ahead 2, behind 3").unwrap(), (2, 3));
+        assert!(parse_track("sideways 1").is_err());
     }
 
     #[test]

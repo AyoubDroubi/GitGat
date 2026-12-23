@@ -7,6 +7,6 @@ mod cli;
 mod error;
 mod porcelain;
 
-pub use cli::GitCli;
+pub use cli::{Branch, GitCli};
 pub use error::GitError;
 pub use porcelain::parse_porcelain_v2_z;
