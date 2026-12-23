@@ -14,6 +14,7 @@ pub struct Config {
     pub port: u16,
     pub tenant_id: Uuid,
     pub audience: String,
+    /// Lower-cased: Azure DevOps ignores case in organization names.
     pub organization_id: String,
 }
 
@@ -40,7 +41,10 @@ impl Config {
         let database_url = required("DATABASE_URL")?;
         let tenant_id = required("ENTRA_TENANT_ID")?;
         let audience = required("ENTRA_AUDIENCE")?;
-        let organization_id = required("AZDO_ORGANIZATION")?;
+        let organization_id = required("AZDO_ORGANIZATION")?.trim().to_lowercase();
+        if organization_id.is_empty() {
+            return Err(ConfigError::Missing("AZDO_ORGANIZATION"));
+        }
 
         let port = match optional("PORT") {
             Some(value) => value.parse().map_err(|_| ConfigError::Invalid("PORT"))?,
@@ -106,6 +110,21 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, ConfigError::Missing("AZDO_ORGANIZATION"));
+    }
+
+    #[test]
+    fn organization_is_trimmed_and_lower_cased() {
+        let with = |organization: &str| {
+            Config::from_lookup(|k| match k {
+                "AZDO_ORGANIZATION" => Some(organization.into()),
+                _ => complete(k),
+            })
+        };
+        assert_eq!(with(" Contoso\n").unwrap().organization_id, "contoso");
+        assert_eq!(
+            with(" \t").unwrap_err(),
+            ConfigError::Missing("AZDO_ORGANIZATION")
+        );
     }
 
     #[test]
