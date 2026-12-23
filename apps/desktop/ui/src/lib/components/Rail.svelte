@@ -3,16 +3,20 @@
   import type { IconName } from "./Icon.svelte";
   import { route } from "../route.svelte";
   import type { Route } from "../route.svelte";
+  import { remoteHost } from "../format";
+  import { changes } from "../stores/changes.svelte";
+  import { repo } from "../stores/repo.svelte";
 
-  type NavItem = { id: Route; label: string; icon: IconName; count?: number };
+  type NavItem = { id: Route; label: string; icon: IconName; count?: number; strong?: boolean };
 
-  const items: NavItem[] = [
-    { id: "changes", label: "Changes", icon: "changes", count: 0 },
+  const items: NavItem[] = $derived([
+    { id: "changes", label: "Changes", icon: "changes", count: repo.summary ? changes.total : undefined, strong: true },
     { id: "history", label: "History", icon: "history" },
-    { id: "branches", label: "Branches", icon: "branches", count: 0 },
-    { id: "locks", label: "Locks", icon: "locks", count: 0 },
+    { id: "branches", label: "Branches", icon: "branches" },
+    { id: "locks", label: "Locks", icon: "locks" },
     { id: "repositories", label: "Repositories", icon: "pulls" },
-  ];
+  ]);
+  const host = $derived(repo.summary ? (remoteHost(repo.summary.remote) ?? "Local repository") : null);
 </script>
 
 <nav class="rail" aria-label="Main">
@@ -22,10 +26,12 @@
   </div>
 
   <button class="repo-card" type="button" onclick={() => route.go("repositories")}>
-    <span class="repo-tile" aria-hidden="true"><Icon name="branch" size={16} /></span>
+    <span class={["repo-tile", repo.summary && "has-repo"]} aria-hidden="true">
+      {#if repo.summary}{repo.summary.name.slice(0, 1).toUpperCase()}{:else}<Icon name="branch" size={16} />{/if}
+    </span>
     <span class="repo-text">
-      <span class="repo-name">No repository</span>
-      <span class="repo-host">Open a local repository</span>
+      <bdi class="repo-name">{repo.summary?.name ?? "No repository"}</bdi>
+      <span class="repo-host">{host ?? "Open a local repository"}</span>
     </span>
     <Icon name="chevron" size={14} />
   </button>
@@ -41,8 +47,8 @@
         >
           <Icon name={item.icon} size={16} />
           <span class="nav-label">{item.label}</span>
-          {#if item.count !== undefined}
-            <span class="count">{item.count}</span>
+          {#if item.count !== undefined && item.count > 0}
+            <span class={["count", item.strong && "pill"]}>{item.count}</span>
           {/if}
         </button>
       </li>
@@ -158,7 +164,7 @@
     background: var(--surface);
   }
   .nav-item.active {
-    background: #1f2a33;
+    background: var(--nav-active);
     color: var(--text);
     font-weight: 600;
   }
@@ -168,6 +174,18 @@
   .count {
     font-size: 11px;
     color: var(--text-3);
+  }
+  .count.pill {
+    background: var(--signal);
+    color: var(--on-signal);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-weight: 700;
+  }
+  .repo-tile.has-repo {
+    background: var(--repo-tile);
+    color: var(--signal-hover);
+    font-weight: 700;
   }
   .footer {
     margin-top: auto;

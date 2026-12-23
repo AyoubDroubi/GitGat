@@ -1,0 +1,68 @@
+import { fireEvent, render } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
+import CommitBox from "./CommitBox.svelte";
+
+describe("CommitBox", () => {
+  it("is disabled with nothing staged", async () => {
+    const { getByRole, getByLabelText } = render(CommitBox, {
+      stagedCount: 0,
+      branch: "main",
+      oncommit: vi.fn(),
+    });
+    await fireEvent.input(getByLabelText("Summary"), { target: { value: "fix: x" } });
+    expect((getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("uses the exact label for one file", () => {
+    const { getByRole } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: vi.fn() });
+    expect(getByRole("button", { name: /^Commit/ }).textContent?.trim()).toBe("Commit 1 file to main");
+  });
+
+  it("uses the exact label for several files", () => {
+    const { getByRole } = render(CommitBox, {
+      stagedCount: 2,
+      branch: "feature/hero-level",
+      oncommit: vi.fn(),
+    });
+    expect(getByRole("button", { name: /^Commit/ }).textContent?.trim()).toBe(
+      "Commit 2 files to feature/hero-level",
+    );
+  });
+
+  it("is disabled while the summary is empty", () => {
+    const { getByRole } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit: vi.fn() });
+    expect((getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("Ctrl+Enter commits summary and description", async () => {
+    const oncommit = vi.fn().mockResolvedValue(true);
+    const { getByLabelText } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit });
+    const summary = getByLabelText("Summary");
+    await fireEvent.input(summary, { target: { value: "feat(level): hero door" } });
+    await fireEvent.input(getByLabelText("Description"), { target: { value: "lighting pass" } });
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    expect(oncommit).toHaveBeenCalledWith("feat(level): hero door\n\nlighting pass");
+  });
+
+  it("Ctrl+Enter does nothing with nothing staged", async () => {
+    const oncommit = vi.fn();
+    const { getByLabelText } = render(CommitBox, { stagedCount: 0, branch: "main", oncommit });
+    const summary = getByLabelText("Summary");
+    await fireEvent.input(summary, { target: { value: "x" } });
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    expect(oncommit).not.toHaveBeenCalled();
+  });
+
+  it("clears the fields after a successful commit", async () => {
+    const oncommit = vi.fn().mockResolvedValue(true);
+    const { getByLabelText, getByRole } = render(CommitBox, {
+      stagedCount: 1,
+      branch: "main",
+      oncommit,
+    });
+    const summary = getByLabelText("Summary") as HTMLInputElement;
+    await fireEvent.input(summary, { target: { value: "fix: y" } });
+    await fireEvent.click(getByRole("button", { name: /^Commit/ }));
+    await vi.waitFor(() => expect(summary.value).toBe(""));
+  });
+});

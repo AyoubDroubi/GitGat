@@ -1,0 +1,431 @@
+<script module lang="ts">
+  import type { DiffLine, Hunk } from "../types";
+
+  export type DiffMode = "unified" | "split";
+
+  export type UnifiedRow = { t: "hunk"; header: string } | { t: "line"; line: DiffLine };
+  export type SplitRow =
+    | { t: "hunk"; header: string }
+    | { t: "pair"; left: DiffLine | null; right: DiffLine | null; changed: boolean }
+    | { t: "note"; line: DiffLine };
+
+  export function unifiedRows(hunks: Hunk[]): UnifiedRow[] {
+    const out: UnifiedRow[] = [];
+    for (const h of hunks) {
+      out.push({ t: "hunk", header: h.header });
+      for (const line of h.lines) out.push({ t: "line", line });
+    }
+    return out;
+  }
+
+  /** Context lines side by side; a deleted run pairs with the added run after it. */
+  export function splitRows(hunks: Hunk[]): SplitRow[] {
+    const out: SplitRow[] = [];
+    for (const h of hunks) {
+      out.push({ t: "hunk", header: h.header });
+      let deleted: DiffLine[] = [];
+      let added: DiffLine[] = [];
+      const flush = () => {
+        const n = Math.max(deleted.length, added.length);
+        for (let i = 0; i < n; i++) {
+          out.push({ t: "pair", left: deleted[i] ?? null, right: added[i] ?? null, changed: true });
+        }
+        deleted = [];
+        added = [];
+      };
+      for (const line of h.lines) {
+        if (line.kind === "deleted") {
+          if (added.length) flush();
+          deleted.push(line);
+        } else if (line.kind === "added") {
+          added.push(line);
+        } else if (line.kind === "context") {
+          flush();
+          out.push({ t: "pair", left: line, right: line, changed: false });
+        } else {
+          flush();
+          out.push({ t: "note", line });
+        }
+      }
+      flush();
+    }
+    return out;
+  }
+</script>
+
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import { formatBytes, splitPath } from "../format";
+  import type { FileDiff } from "../types";
+  import VirtualList from "./VirtualList.svelte";
+
+  let {
+    diff,
+    path = null,
+    loading = false,
+    fullLoading = false,
+    mode = $bindable("unified"),
+    onshowfull,
+    actions,
+    notice,
+  }: {
+    diff: FileDiff | null;
+    /** Header path while no diff is loaded yet. */
+    path?: string | null;
+    loading?: boolean;
+    fullLoading?: boolean;
+    mode?: DiffMode;
+    onshowfull?: () => void;
+    /** Buttons at the right of the header (Stage file, Discard). */
+    actions?: Snippet;
+    /** Card shown above the diff (e.g. a teammate's lock). */
+    notice?: Snippet;
+  } = $props();
+
+  const ROW = 22;
+
+  const shownPath = $derived(diff?.path ?? path);
+  const parts = $derived(shownPath ? splitPath(shownPath) : null);
+  const text = $derived(diff?.kind.type === "text" ? diff.kind : null);
+  const binary = $derived(diff?.kind.type === "binary" ? diff.kind : null);
+  const unified = $derived(text ? unifiedRows(text.hunks) : []);
+  const split = $derived(text && mode === "split" ? splitRows(text.hunks) : []);
+
+  let list: { focus(): void } | undefined = $state();
+  let body: HTMLDivElement | undefined = $state();
+
+  /** Moves keyboard focus into the diff (Enter in the file list). */
+  export function focusBody(): void {
+    if (list) list.focus();
+    else body?.focus();
+  }
+
+  const marker = (kind: DiffLine["kind"]) =>
+    kind === "added" ? "+" : kind === "deleted" ? "−" : kind === "noNewline" ? "" : " ";
+</script>
+
+<header class="bar">
+  {#if parts}
+    <bdi class="path" dir="ltr"><span class="folder">{parts.folder}</span><span class="name">{parts.name}</span></bdi>
+  {/if}
+  <div class="grow"></div>
+  {#if text}
+    <div class="toggle" role="group" aria-label="Diff layout">
+      <button type="button" aria-pressed={mode === "unified"} onclick={() => (mode = "unified")}
+        >Unified</button
+      >
+      <button type="button" aria-pressed={mode === "split"} onclick={() => (mode = "split")}>Split</button>
+    </div>
+  {/if}
+  {@render actions?.()}
+</header>
+
+<div class="body" bind:this={body} tabindex="-1" aria-busy={loading}>
+  {#if notice}
+    <div class="notice-slot">{@render notice()}</div>
+  {/if}
+
+  {#if !diff}
+    <p class="placeholder">{loading ? "Loading diff…" : "Select a file to see its changes."}</p>
+  {:else if binary}
+    <div class="binary-card">
+      <div class="tile" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+          ><path d="M4 1.8h5.2L12.5 5v9.2H4z" /><path d="M9 1.8V5h3.5" /><path
+            d="M6 8.5h1M6 11h1M9 8.5h1M9 11h1"
+          /></svg
+        >
+      </div>
+      <div class="binary-text">
+        <div class="binary-title">
+          <span>Binary file</span>
+          {#if binary.isLfs}<span class="tag">Git LFS</span>{/if}
+        </div>
+        <div class="sizes">
+          {#if binary.oldSize === null && binary.newSize !== null}
+            New file · {formatBytes(binary.newSize)}
+          {:else if binary.newSize === null && binary.oldSize !== null}
+            Deleted · was {formatBytes(binary.oldSize)}
+          {:else if binary.oldSize !== null && binary.newSize !== null}
+            {formatBytes(binary.oldSize)} → {formatBytes(binary.newSize)}
+          {:else}
+            Size unknown
+          {/if}
+        </div>
+        <div class="hint">Binary content can't be shown or merged line by line.</div>
+      </div>
+    </div>
+  {:else if text}
+    {#if text.truncated}
+      <div class="truncated" role="status">
+        <span>Large diff: only the first 5,000 lines are shown.</span>
+        <button type="button" onclick={() => onshowfull?.()} disabled={fullLoading}>
+          {fullLoading ? "Loading…" : "Show full diff"}
+        </button>
+      </div>
+    {/if}
+    {#if text.hunks.length === 0}
+      <p class="placeholder">No line changes (mode, rename or empty file).</p>
+    {:else}
+      <div class="lines">
+        {#if mode === "unified"}
+          <VirtualList
+            bind:this={list}
+            items={unified}
+            rowHeight={ROW}
+            overscan={20}
+            horizontal
+            tabindex={0}
+            label="Diff lines"
+          >
+            {#snippet row(r: UnifiedRow)}
+              {#if r.t === "hunk"}
+                <div class="hunk">{r.header}</div>
+              {:else}
+                <div class={["line", r.line.kind]}>
+                  <span class="num old">{r.line.oldNo ?? ""}</span>
+                  <span class="num new">{r.line.newNo ?? ""}</span>
+                  <span class="mark" aria-hidden="true">{marker(r.line.kind)}</span>
+                  <span class="code">{r.line.text}</span>
+                </div>
+              {/if}
+            {/snippet}
+          </VirtualList>
+        {:else}
+          <VirtualList
+            bind:this={list}
+            items={split}
+            rowHeight={ROW}
+            overscan={20}
+            tabindex={0}
+            label="Diff lines, side by side"
+          >
+            {#snippet row(r: SplitRow)}
+              {#if r.t === "hunk"}
+                <div class="hunk">{r.header}</div>
+              {:else if r.t === "note"}
+                <div class="line noNewline"><span class="code">{r.line.text}</span></div>
+              {:else}
+                <div class={["pair", r.changed && "changed"]}>
+                  <div class={["half", "left", r.left?.kind ?? "empty"]}>
+                    <span class="num old">{r.left?.oldNo ?? ""}</span>
+                    <span class="mark" aria-hidden="true">{r.left ? marker(r.left.kind) : ""}</span>
+                    <span class="code">{r.left?.text ?? ""}</span>
+                  </div>
+                  <div class={["half", "right", r.right?.kind ?? "empty"]}>
+                    <span class="num new">{r.right?.newNo ?? ""}</span>
+                    <span class="mark" aria-hidden="true">{r.right ? marker(r.right.kind) : ""}</span>
+                    <span class="code">{r.right?.text ?? ""}</span>
+                  </div>
+                </div>
+              {/if}
+            {/snippet}
+          </VirtualList>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .bar {
+    height: 48px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .path {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .path .name {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .grow {
+    flex: 1;
+  }
+  .toggle {
+    display: flex;
+    flex: none;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 2px;
+  }
+  .toggle button {
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-badge);
+    padding: 5px 10px;
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .toggle button[aria-pressed="true"] {
+    background: var(--toggle-active);
+    color: var(--text);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 0 0;
+    outline: none;
+  }
+  .notice-slot {
+    padding: 0 20px 12px;
+    flex: none;
+  }
+  .placeholder {
+    margin: 0;
+    padding: 8px 20px;
+    color: var(--text-3);
+  }
+  .lines {
+    flex: 1;
+    min-height: 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 22px;
+  }
+  .hunk {
+    color: var(--text-4);
+    padding: 0 20px;
+    white-space: pre;
+  }
+  .line {
+    display: flex;
+    padding: 0 20px;
+    white-space: pre;
+    color: var(--text-2);
+  }
+  .num {
+    width: 40px;
+    flex: none;
+    color: var(--text-4);
+    user-select: none;
+  }
+  .mark {
+    width: 16px;
+    flex: none;
+    user-select: none;
+  }
+  .line.added,
+  .half.added {
+    background: var(--diff-added-bg);
+    color: var(--diff-added-text);
+  }
+  .line.deleted,
+  .half.deleted {
+    background: var(--diff-deleted-bg);
+    color: var(--diff-deleted-text);
+  }
+  .line.added .num,
+  .half.added .num,
+  .line.deleted .num,
+  .half.deleted .num {
+    color: inherit;
+  }
+  .line.noNewline {
+    color: var(--text-4);
+    font-style: italic;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    height: 100%;
+  }
+  .half {
+    display: flex;
+    padding: 0 12px 0 20px;
+    white-space: pre;
+    overflow: hidden;
+    color: var(--text-2);
+  }
+  .half.right {
+    border-left: 1px solid var(--line);
+  }
+  .half .code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .binary-card,
+  .truncated {
+    margin: 0 20px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+    background: var(--rail);
+  }
+  .binary-card {
+    padding: 16px;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .tile {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    color: var(--text-2);
+    display: grid;
+    place-items: center;
+  }
+  .binary-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .binary-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .tag {
+    border-radius: var(--radius-badge);
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--lock-mine-bg);
+    color: var(--lock-mine-text);
+  }
+  .sizes {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .hint {
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .truncated {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px 10px 16px;
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  .truncated span {
+    flex: 1;
+  }
+  .truncated button {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 6px 12px;
+    color: var(--text);
+    font-size: 12px;
+  }
+</style>

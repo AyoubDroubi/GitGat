@@ -10,7 +10,13 @@
     | "chevron"
     | "shield"
     | "branch"
-    | "logo";
+    | "logo"
+    | "lock-open"
+    | "folder"
+    | "alert"
+    | "close"
+    | "file"
+    | "caret-down";
 </script>
 
 <script lang="ts">
@@ -71,5 +77,20 @@
     <circle cx="5.5" cy="12.5" r="1.5" />
     <circle cx="11" cy="6.5" r="1.5" />
     <path d="M5.5 5v6M11 8c0 2.2-3 2.6-5.5 3.2" />
+  {:else if name === "lock-open"}
+    <rect x="3.5" y="7" width="9" height="6" rx="1.5" />
+    <path d="M5.5 7V5.5a2.5 2.5 0 0 1 5 0" />
+  {:else if name === "folder"}
+    <path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+  {:else if name === "alert"}
+    <path d="M8 2.2 14.2 13H1.8z" />
+    <path d="M8 6.5v3M8 11.3v.2" />
+  {:else if name === "close"}
+    <path d="m4 4 8 8M12 4l-8 8" />
+  {:else if name === "file"}
+    <path d="M4 1.8h5.2L12.5 5v9.2H4z" />
+    <path d="M9 1.8V5h3.5" />
+  {:else if name === "caret-down"}
+    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
   {/if}
 </svg>

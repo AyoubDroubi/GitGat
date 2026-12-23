@@ -1,0 +1,136 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import { commitLabel } from "../format";
+
+  let {
+    stagedCount,
+    branch,
+    busy = false,
+    oncommit,
+    status,
+  }: {
+    stagedCount: number;
+    branch: string | null;
+    busy?: boolean;
+    /** Receives the full message; resolve `true` to clear the fields. */
+    oncommit: (message: string) => Promise<boolean> | boolean | void;
+    /** Optional line above the button (lock summary later). */
+    status?: Snippet;
+  } = $props();
+
+  let summary = $state("");
+  let description = $state("");
+  let summaryInput: HTMLInputElement | undefined = $state();
+
+  const canCommit = $derived(stagedCount > 0 && summary.trim().length > 0 && !busy);
+  const label = $derived(commitLabel(stagedCount, branch));
+
+  async function submit() {
+    if (stagedCount === 0 || busy) return;
+    if (!summary.trim()) {
+      summaryInput?.focus();
+      return;
+    }
+    const body = description.trim();
+    const message = body ? `${summary.trim()}\n\n${body}` : summary.trim();
+    const ok = await oncommit(message);
+    if (ok) {
+      summary = "";
+      description = "";
+    }
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      void submit();
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onWindowKeydown} />
+
+<form
+  class="box"
+  aria-label="Commit"
+  onsubmit={(e) => {
+    e.preventDefault();
+    void submit();
+  }}
+>
+  <label class="field">
+    <span class="field-label">Summary</span>
+    <input
+      bind:this={summaryInput}
+      bind:value={summary}
+      required
+      autocomplete="off"
+      spellcheck="true"
+      placeholder="Describe the change"
+    />
+  </label>
+  <label class="field">
+    <span class="field-label">Description</span>
+    <textarea bind:value={description} rows="2" placeholder="Optional"></textarea>
+  </label>
+  {@render status?.()}
+  <button type="submit" class="commit" disabled={!canCommit} title="Ctrl+Enter">
+    {busy ? "Committing…" : label}
+  </button>
+</form>
+
+<style>
+  .box {
+    margin: 12px;
+    padding: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: none;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .field-label {
+    font-size: 11px;
+    color: var(--text-3);
+    font-weight: 600;
+  }
+  input,
+  textarea {
+    background: var(--field);
+    border: 1px solid var(--field-line);
+    border-radius: var(--radius-control);
+    padding: 9px 10px;
+    color: var(--text);
+    resize: none;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-4);
+  }
+  .commit {
+    background: var(--signal);
+    border: 0;
+    border-radius: var(--radius-control);
+    padding: 10px;
+    color: var(--on-signal);
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .commit:hover:not(:disabled) {
+    background: var(--signal-hover);
+  }
+  .commit:disabled {
+    background: var(--surface-raised);
+    color: var(--text-4);
+    cursor: not-allowed;
+  }
+</style>

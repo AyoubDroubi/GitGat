@@ -1,0 +1,102 @@
+import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { beforeEach, describe, expect, it } from "vitest";
+import { MOCK_ROOT, resetMock } from "../lib/mock";
+import { changes } from "../lib/stores/changes.svelte";
+import { repo } from "../lib/stores/repo.svelte";
+import Changes from "./Changes.svelte";
+
+function section(container: HTMLElement, label: RegExp): string[] {
+  // Rows between this header and the next header.
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-row]")];
+  const out: string[] = [];
+  let inside = false;
+  for (const r of rows) {
+    if (r.dataset.row === "header") {
+      inside = label.test(r.textContent ?? "");
+      continue;
+    }
+    if (inside) out.push(r.querySelector("[data-name]")?.textContent ?? "");
+  }
+  return out;
+}
+
+describe("Changes screen", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("groups staged and unstaged files from the fixture", async () => {
+    const { container, getByText } = render(Changes);
+    await waitFor(() => expect(getByText("Staged · 2")).toBeTruthy());
+    expect(getByText("Changes · 5")).toBeTruthy();
+    expect(section(container, /^Staged/)).toEqual(["L_HeroLevel.umap", "BP_HeroDoor.uasset"]);
+    expect(section(container, /^Changes/)).toEqual([
+      "DefaultEngine.ini",
+      "M_Stone.uasset",
+      "BP_Enemy_Archer.uasset",
+      "OldIntro.txt",
+      "مستوى_الكهف.md",
+    ]);
+  });
+
+  it("Space on a focused row toggles stage", async () => {
+    const { getByRole, getByText } = render(Changes);
+    const row = getByRole("button", { name: /DefaultEngine\.ini/ });
+    row.focus();
+    await fireEvent.keyDown(row, { key: " " });
+    await waitFor(() => expect(getByText("Staged · 3")).toBeTruthy());
+    expect(getByText("Changes · 4")).toBeTruthy();
+  });
+
+  it("ArrowDown moves the selection to the next row", async () => {
+    const { getByRole } = render(Changes);
+    const first = getByRole("button", { name: /L_HeroLevel\.umap/ });
+    await fireEvent.click(first);
+    await fireEvent.keyDown(first, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(changes.selected).toEqual({
+        path: "Content/Blueprints/BP_HeroDoor.uasset",
+        side: "staged",
+      }),
+    );
+  });
+
+  it("the commit button names the staged count and branch", async () => {
+    const { getByRole } = render(Changes);
+    await waitFor(() =>
+      expect(getByRole("button", { name: "Commit 2 files to feature/hero-level" })).toBeTruthy(),
+    );
+  });
+
+  it("shows the Lockable chip and the theirs lock from the mock", async () => {
+    const { getAllByText, getByText } = render(Changes);
+    await waitFor(() => expect(getAllByText("Lockable").length).toBeGreaterThan(0));
+    expect(getByText(/Sara · 2h/)).toBeTruthy();
+  });
+
+  it("discard asks for confirmation naming the file, Cancel focused", async () => {
+    const { getByRole, container } = render(Changes);
+    await fireEvent.click(getByRole("button", { name: /DefaultEngine\.ini/ }));
+    await waitFor(() => expect(getByRole("button", { name: "Discard" })).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: "Discard" }));
+    const dialog = container.querySelector("dialog");
+    expect(dialog?.hasAttribute("open")).toBe(true);
+    expect(dialog?.textContent).toContain("Config/DefaultEngine.ini");
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+  });
+
+  it("shows a persistent banner when lockability is unavailable", async () => {
+    changes.accept({
+      ...changes.view!,
+      lockability: { state: "unavailable", kind: "no_default_branch", message: "origin/HEAD is not set" },
+    });
+    const { getByRole } = render(Changes);
+    const banner = getByRole("alert");
+    expect(banner.textContent).toContain(
+      "Protected-file rules unavailable: origin/HEAD is not set. Lockable files can't be detected; commits of binary assets are not protected.",
+    );
+  });
+});

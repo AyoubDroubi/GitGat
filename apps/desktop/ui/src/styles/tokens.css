@@ -23,6 +23,24 @@
   --modified: #e3b341;
   --row-selected: #1b2530;
 
+  /* Derived surfaces and states (design canvas values). */
+  --nav-active: #1f2a33;
+  --repo-tile: #263241;
+  --on-signal: #0e1116;
+  --field: #0e1116;
+  --field-line: #2c3644;
+  --toggle-active: #232c37;
+  --row-selected-line: #2c3a48;
+  --chip-dashed: #3a4554;
+  --danger-line: #3a2a2a;
+  --lock-mine-bg: rgba(110, 168, 254, 0.14);
+  --lock-theirs-bg: rgba(240, 163, 94, 0.14);
+  --stale-bg: #1e2630;
+  --diff-added-bg: rgba(63, 185, 80, 0.11);
+  --diff-deleted-bg: rgba(244, 112, 103, 0.1);
+  --diff-added-text: #8fdc9c;
+  --diff-deleted-text: #f8a49d;
+
   --radius-badge: 6px;
   --radius-control: 8px;
   --radius-panel: 12px;
@@ -42,4 +60,21 @@
   --lock-mine-text: #1f5fbf;
   --lock-theirs-text: #9a4a0b;
   --modified: #9a6700;
+
+  --nav-active: #e6ebf0;
+  --repo-tile: #e8eef5;
+  --on-signal: #ffffff;
+  --field: #ffffff;
+  --field-line: #c9d1da;
+  --toggle-active: #e6ebf0;
+  --row-selected-line: #b8c6d4;
+  --chip-dashed: #8792a1;
+  --danger-line: #f1c4c0;
+  --lock-mine-bg: #e3eeff;
+  --lock-theirs-bg: #fcebdc;
+  --stale-bg: #eef1f4;
+  --diff-added-bg: rgba(26, 127, 55, 0.1);
+  --diff-deleted-bg: rgba(207, 34, 46, 0.08);
+  --diff-added-text: #116329;
+  --diff-deleted-text: #a40e26;
 }

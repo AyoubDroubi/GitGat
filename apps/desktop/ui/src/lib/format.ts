@@ -1,0 +1,49 @@
+/** Human-readable size, 1024-based, one decimal from KB up. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+/** Splits a '/'-path into its folder (with trailing '/') and file name. */
+export function splitPath(path: string): { folder: string; name: string } {
+  const cut = path.lastIndexOf("/");
+  if (cut < 0) return { folder: "", name: path };
+  return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) };
+}
+
+/** "Commit 1 file to main", "Commit 2 files to feature/x". */
+export function commitLabel(count: number, branch: string | null): string {
+  const files = count === 1 ? "file" : "files";
+  return `Commit ${count} ${files} to ${branch ?? "detached HEAD"}`;
+}
+
+/** Short relative time for unix seconds. */
+export function relativeTime(unixSeconds: number, nowSeconds = Date.now() / 1000): string {
+  const d = Math.max(0, nowSeconds - unixSeconds);
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  if (d < 86400 * 30) return `${Math.floor(d / 86400)}d ago`;
+  return new Date(unixSeconds * 1000).toLocaleDateString();
+}
+
+/** "dev.azure.com · shafaq" from a remote URL; null when unknown. */
+export function remoteHost(remote: string | null): string | null {
+  if (!remote) return null;
+  try {
+    const url = new URL(remote);
+    const first = url.pathname.split("/").filter(Boolean)[0];
+    return first ? `${url.host} · ${first}` : url.host;
+  } catch {
+    // scp-like "git@host:org/repo"
+    const m = /^[^@]+@([^:]+):([^/]+)/.exec(remote);
+    return m ? `${m[1]} · ${m[2]}` : remote;
+  }
+}

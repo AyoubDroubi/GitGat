@@ -1,0 +1,634 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import CommitBox from "../lib/components/CommitBox.svelte";
+  import DiffView from "../lib/components/DiffView.svelte";
+  import type { DiffMode } from "../lib/components/DiffView.svelte";
+  import EmptyState from "../lib/components/EmptyState.svelte";
+  import FileRow from "../lib/components/FileRow.svelte";
+  import type { RowLock } from "../lib/components/FileRow.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import VirtualList from "../lib/components/VirtualList.svelte";
+  import { splitPath } from "../lib/format";
+  import { route } from "../lib/route.svelte";
+  import { changes } from "../lib/stores/changes.svelte";
+  import type { Selection } from "../lib/stores/changes.svelte";
+  import { repo } from "../lib/stores/repo.svelte";
+  import type { ChangeEntry, Side } from "../lib/types";
+
+  type Item =
+    | { t: "header"; side: Side; label: string; count: number }
+    | { t: "row"; side: Side; entry: ChangeEntry };
+
+  /** Row pitch: 44 px row + 2 px gap. */
+  const ROW = 46;
+
+  let filterInput: HTMLInputElement | undefined = $state();
+  let listEl: HTMLDivElement | undefined = $state();
+  let list: { scrollToIndex(i: number): void } | undefined = $state();
+  let diffView: { focusBody(): void } | undefined = $state();
+  let dialog: HTMLDialogElement | undefined = $state();
+  let cancelButton: HTMLButtonElement | undefined = $state();
+  let diffMode = $state<DiffMode>("unified");
+  let discardTargets = $state<string[]>([]);
+
+  const items = $derived.by<Item[]>(() => {
+    const out: Item[] = [];
+    if (changes.staged.length > 0) {
+      out.push({ t: "header", side: "staged", label: "Staged", count: changes.staged.length });
+      for (const entry of changes.staged) out.push({ t: "row", side: "staged", entry });
+    }
+    out.push({ t: "header", side: "unstaged", label: "Changes", count: changes.unstaged.length });
+    for (const entry of changes.unstaged) out.push({ t: "row", side: "unstaged", entry });
+    return out;
+  });
+
+  const selectedEntry = $derived(changes.entry(changes.selected));
+  const lockability = $derived(changes.view?.lockability);
+  const stagedLockable = $derived(
+    (changes.view?.entries ?? []).filter((e) => e.staged !== null && e.lockable).length,
+  );
+  const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
+
+  const bannerText = (message: string) =>
+    `Protected-file rules unavailable: ${message}. Lockable files can't be detected; commits of binary assets are not protected.`;
+  const owner = $derived(selectedEntry?.lockOwner ?? null);
+  const ownerFirst = $derived(owner?.name.split(" ")[0] ?? "");
+
+  function letter(e: ChangeEntry, side: Side): string {
+    if (e.conflicted && side === "unstaged") return "U";
+    return (side === "staged" ? e.staged : e.unstaged) ?? "";
+  }
+
+  function lockOf(e: ChangeEntry): RowLock | null {
+    if (e.lockOwner) return { state: "theirs", owner: e.lockOwner.name, age: e.lockOwner.age };
+    if (e.lockable) return { state: "lockable" };
+    return null;
+  }
+
+  function blocked(e: ChangeEntry, side: Side): string | null {
+    if (side === "unstaged" && e.lockOwner) {
+      return `Cannot stage — locked by ${e.lockOwner.name.split(" ")[0]}`;
+    }
+    return null;
+  }
+
+  const isSelected = (side: Side, path: string) =>
+    changes.selected?.side === side && changes.selected.path === path;
+
+  async function focusSelected(sel: Selection | null) {
+    if (!sel) return;
+    const index = items.findIndex((i) => i.t === "row" && i.side === sel.side && i.entry.path === sel.path);
+    if (index >= 0) list?.scrollToIndex(index);
+    await tick();
+    const rows = listEl?.querySelectorAll<HTMLElement>("[data-key]") ?? [];
+    for (const r of rows) {
+      if (r.dataset.key === `${sel.side}:${sel.path}`) {
+        r.querySelector<HTMLElement>("[data-row-button]")?.focus();
+        return;
+      }
+    }
+  }
+
+  function onListKeydown(e: KeyboardEvent) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    let delta = 0;
+    if (e.key === "ArrowDown") delta = 1;
+    else if (e.key === "ArrowUp") delta = -1;
+    else if (e.key === "Home") delta = -Infinity;
+    else if (e.key === "End") delta = Infinity;
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      diffView?.focusBody();
+      return;
+    } else return;
+    e.preventDefault();
+    const rows = changes.rows();
+    const next =
+      delta === -Infinity ? changes.move(-rows.length) : delta === Infinity ? changes.move(rows.length) : changes.move(delta);
+    void focusSelected(next);
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      filterInput?.focus();
+      filterInput?.select();
+    }
+  }
+
+  function stageAll(side: Side) {
+    if (side === "staged") {
+      void changes.unstage(changes.staged.map((e) => e.path));
+    } else {
+      void changes.stage(changes.unstaged.filter((e) => !blocked(e, "unstaged")).map((e) => e.path));
+    }
+  }
+
+  async function askDiscard(paths: string[]) {
+    discardTargets = paths;
+    await tick();
+    if (!dialog) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    cancelButton?.focus();
+  }
+
+  function closeDialog() {
+    if (!dialog) return;
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  }
+
+  async function confirmDiscard() {
+    const paths = discardTargets;
+    closeDialog();
+    await changes.discard(paths);
+  }
+</script>
+
+<svelte:window onkeydown={onWindowKeydown} />
+
+{#if !repo.summary}
+  <EmptyState
+    title="No repository open"
+    body="Open a local Git repository to see its changes, history and branches."
+    actionLabel="Open repository"
+    busy={repo.opening}
+    onaction={() => void repo.pickAndOpen()}
+  />
+{:else}
+  <div class="screen">
+    <header class="topbar">
+      <button
+        type="button"
+        class="branch"
+        title="Branches"
+        onclick={() => route.go("branches")}
+      >
+        <span class="branch-icon"><Icon name="branches" size={14} /></span>
+        <span class="mono">{repo.summary.branch ?? "detached HEAD"}</span>
+        <Icon name="caret-down" size={12} />
+      </button>
+      {#if repo.head}
+        <span class="sync">
+          {#if upstreamRemote}
+            {repo.head.ahead} ahead · {repo.head.behind} behind {upstreamRemote}
+          {:else}
+            Not published
+          {/if}
+        </span>
+      {/if}
+      <div class="grow"></div>
+      <label class="filter">
+        <Icon name="search" size={14} />
+        <input
+          bind:this={filterInput}
+          bind:value={changes.filter}
+          aria-label="Filter files"
+          placeholder="Filter files"
+          onkeydown={(e) => {
+            if (e.key === "Escape") changes.filter = "";
+          }}
+        />
+        <kbd>Ctrl K</kbd>
+      </label>
+    </header>
+
+    <div class="panes">
+      <section class="list-pane" aria-label="Changed files">
+        {#if lockability?.state === "unavailable"}
+          <div class="banner" role="alert">
+            <Icon name="alert" size={16} />
+            <span>{bannerText(lockability.message)}</span>
+          </div>
+        {/if}
+
+        {#if changes.total === 0 && changes.view}
+          <div class="clean">
+            <EmptyState icon="changes" title="No changes" body="The working tree matches the last commit." />
+          </div>
+        {:else}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
+            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={8} label="Changed files list">
+              {#snippet row(item: Item)}
+                {#if item.t === "header"}
+                  <div class="section" data-row="header">
+                    <span class="section-label">{item.label} · {item.count}</span>
+                    <div class="grow"></div>
+                    {#if item.count > 0}
+                      <button
+                        type="button"
+                        class="link"
+                        disabled={changes.busy}
+                        onclick={() => stageAll(item.side)}
+                      >
+                        {item.side === "staged" ? "Unstage all" : "Stage all"}
+                      </button>
+                    {/if}
+                  </div>
+                {:else}
+                  <div class="row-wrap" data-row="file" data-key="{item.side}:{item.entry.path}">
+                    <FileRow
+                      path={item.entry.path}
+                      status={letter(item.entry, item.side)}
+                      side={item.side}
+                      checked={item.side === "staged"}
+                      selected={isSelected(item.side, item.entry.path)}
+                      lock={lockOf(item.entry)}
+                      renamedFrom={item.entry.renamedFrom}
+                      disabledReason={blocked(item.entry, item.side)}
+                      onselect={() => changes.select({ path: item.entry.path, side: item.side })}
+                      ontoggle={() => {
+                        changes.select({ path: item.entry.path, side: item.side });
+                        void changes.toggle({ path: item.entry.path, side: item.side });
+                      }}
+                    />
+                  </div>
+                {/if}
+              {/snippet}
+            </VirtualList>
+          </div>
+        {/if}
+
+        <CommitBox
+          stagedCount={changes.stagedTotal}
+          branch={repo.summary.branch}
+          busy={changes.committing}
+          oncommit={(message) => changes.commit(message)}
+        >
+          {#snippet status()}
+            {#if stagedLockable > 0}
+              <div class="commit-status">
+                <Icon name="shield" size={14} />
+                <span>
+                  {stagedLockable} lockable {stagedLockable === 1 ? "file" : "files"} staged · lock service not
+                  connected
+                </span>
+              </div>
+            {/if}
+          {/snippet}
+        </CommitBox>
+      </section>
+
+      <section class="diff-pane" aria-label="Diff">
+        {#if changes.selected}
+          <DiffView
+            bind:this={diffView}
+            bind:mode={diffMode}
+            diff={changes.diff}
+            path={changes.selected.path}
+            loading={changes.diffLoading}
+            fullLoading={changes.diffLoading && changes.diffFull === false}
+            onshowfull={() => void changes.showFullDiff()}
+          >
+            {#snippet actions()}
+              {#if changes.selected?.side === "staged"}
+                <button
+                  type="button"
+                  class="action"
+                  disabled={changes.busy}
+                  onclick={() => changes.selected && void changes.unstage([changes.selected.path])}>Unstage file</button
+                >
+              {:else}
+                <button
+                  type="button"
+                  class="action"
+                  disabled={changes.busy || !!(selectedEntry && blocked(selectedEntry, "unstaged"))}
+                  onclick={() => changes.selected && void changes.stage([changes.selected.path])}>Stage file</button
+                >
+                <button
+                  type="button"
+                  class="action danger"
+                  disabled={changes.busy || selectedEntry?.unstaged === "?"}
+                  title={selectedEntry?.unstaged === "?" ? "Untracked files are never discarded" : undefined}
+                  onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard</button
+                >
+              {/if}
+            {/snippet}
+            {#snippet notice()}
+              {#if selectedEntry && owner}
+                <div class="lock-card">
+                  <div class="lock-tile" aria-hidden="true"><Icon name="lock" size={20} /></div>
+                  <div class="lock-text">
+                    <span class="lock-title">
+                      <bdi>{splitPath(selectedEntry.path).name}</bdi> is locked by {owner.name}
+                    </span>
+                    <span class="lock-body">
+                      You edited a read-only copy. It can't be committed until {ownerFirst} unlocks it — binary files
+                      can't be merged.
+                    </span>
+                  </div>
+                  <button type="button" class="action" disabled title="Available with the lock service"
+                    >Ask {ownerFirst} to unlock</button
+                  >
+                </div>
+              {/if}
+            {/snippet}
+          </DiffView>
+        {:else}
+          <EmptyState
+            icon="file"
+            title={changes.total === 0 ? "Working tree clean" : "No file selected"}
+            body={changes.total === 0 ? "Nothing to commit." : "Select a file to see its changes."}
+          />
+        {/if}
+      </section>
+    </div>
+  </div>
+
+  <dialog
+    bind:this={dialog}
+    class="confirm"
+    aria-labelledby="discard-title"
+    onclose={() => (discardTargets = [])}
+  >
+    <h2 id="discard-title">
+      Discard changes to {discardTargets.length}
+      {discardTargets.length === 1 ? "file" : "files"}?
+    </h2>
+    <p>Your edits are replaced by the last committed version. This can't be undone.</p>
+    <ul>
+      {#each discardTargets.slice(0, 10) as p (p)}
+        <li><bdi class="mono" dir="ltr">{p}</bdi></li>
+      {/each}
+      {#if discardTargets.length > 10}
+        <li class="more">and {discardTargets.length - 10} more</li>
+      {/if}
+    </ul>
+    <div class="dialog-actions">
+      <button type="button" class="action" bind:this={cancelButton} onclick={closeDialog}>Cancel</button>
+      <button type="button" class="action danger-solid" onclick={() => void confirmDiscard()}>
+        Discard {discardTargets.length === 1 ? "file" : `${discardTargets.length} files`}
+      </button>
+    </div>
+  </dialog>
+{/if}
+
+<style>
+  .screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+  }
+  .topbar {
+    height: 56px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--ground);
+  }
+  .branch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 7px 12px;
+    color: var(--text);
+    font-weight: 600;
+  }
+  .branch .mono {
+    font-size: 12px;
+  }
+  .branch-icon {
+    display: flex;
+    color: var(--signal);
+  }
+  .sync {
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 7px 10px;
+    width: 240px;
+    color: var(--text-3);
+  }
+  .filter:focus-within {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+  }
+  .filter input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    outline: none;
+    color: var(--text);
+    padding: 0;
+  }
+  .filter input::placeholder {
+    color: var(--text-3);
+  }
+  kbd {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    color: var(--text-4);
+  }
+  .panes {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .list-pane {
+    width: 440px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    min-height: 0;
+  }
+  .banner {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 12px 12px 0;
+    padding: 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+    background: var(--lock-theirs-bg);
+    color: var(--lock-theirs-text);
+    font-size: 12px;
+    flex: none;
+  }
+  .banner :global(svg) {
+    flex: none;
+    margin-top: 1px;
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    padding-top: 4px;
+  }
+  .clean {
+    flex: 1;
+    min-height: 0;
+  }
+  .section {
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 0 16px 8px;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+  .link {
+    background: transparent;
+    border: 0;
+    color: var(--text-3);
+    font-size: 12px;
+    padding: 2px 4px;
+    border-radius: var(--radius-badge);
+  }
+  .link:hover:not(:disabled) {
+    color: var(--text);
+  }
+  .row-wrap {
+    padding: 1px 8px;
+  }
+  .commit-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .commit-status :global(svg) {
+    color: var(--lock-mine-text);
+    flex: none;
+  }
+  .diff-pane {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--ground);
+  }
+  .action {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 6px 12px;
+    color: var(--text);
+    font-size: 12px;
+    white-space: nowrap;
+    flex: none;
+  }
+  .action:hover:not(:disabled) {
+    background: var(--surface-raised);
+  }
+  .action:disabled {
+    color: var(--text-4);
+    cursor: not-allowed;
+  }
+  .danger {
+    background: transparent;
+    border-color: var(--danger-line);
+    color: var(--deleted);
+  }
+  .danger-solid {
+    background: var(--deleted);
+    border-color: var(--deleted);
+    color: var(--on-signal);
+    font-weight: 700;
+  }
+  .danger-solid:hover {
+    background: var(--diff-deleted-text);
+  }
+  .lock-card {
+    padding: 16px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+    background: var(--rail);
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .lock-tile {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    background: var(--lock-theirs-bg);
+    color: var(--lock-theirs-text);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .lock-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .lock-title {
+    font-weight: 600;
+  }
+  .lock-body {
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .confirm {
+    width: min(480px, calc(100vw - 48px));
+    padding: 20px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+  }
+  .confirm::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+  }
+  .confirm h2 {
+    margin: 0 0 8px;
+    font-size: 15px;
+  }
+  .confirm p {
+    margin: 0 0 12px;
+    color: var(--text-3);
+  }
+  .confirm ul {
+    margin: 0 0 16px;
+    padding: 10px 12px;
+    list-style: none;
+    background: var(--field);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    max-height: 220px;
+    overflow: auto;
+    font-size: 12px;
+  }
+  .confirm li {
+    padding: 2px 0;
+    overflow-wrap: anywhere;
+  }
+  .more {
+    color: var(--text-4);
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+</style>
