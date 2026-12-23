@@ -44,7 +44,7 @@ async fn status_reports_untracked_and_modified_with_exact_paths() {
     repo.write("README.md", b"# changed\n");
 
     let cancel = CancellationToken::new();
-    let cli = GitCli::open(repo.work.path(), &cancel).await.unwrap();
+    let cli = repo.cli().await;
     let changes = cli.status(&cancel).await.unwrap();
 
     assert_eq!(changes.len(), 2, "{changes:?}");
@@ -64,7 +64,7 @@ async fn status_reports_staged_rename() {
     let repo = TestRepo::new();
     repo.git(&["mv", "README.md", "GUIDE.md"]);
     let cancel = CancellationToken::new();
-    let cli = GitCli::open(repo.work.path(), &cancel).await.unwrap();
+    let cli = repo.cli().await;
     let changes = cli.status(&cancel).await.unwrap();
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].path.as_str(), "GUIDE.md");

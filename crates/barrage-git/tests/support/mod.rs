@@ -4,7 +4,27 @@
 
 use std::{path::Path, process::Command};
 
+use barrage_git::GitCli;
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+/// The isolation `git_in_env` uses, applied to a `GitCli`, so a developer's
+/// system/global config (`commit.gpgsign`, `core.hooksPath`, credential
+/// helpers, fsmonitor) cannot affect the code under test.
+pub fn hermetic(cli: GitCli, home: &Path) -> GitCli {
+    cli.with_env("GIT_CONFIG_NOSYSTEM", "1")
+        .with_env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+        .with_env("HOME", home)
+        .with_env("USERPROFILE", home)
+        .with_env("XDG_CONFIG_HOME", home)
+}
+
+/// Opens `path` (no hermetic env is needed for `open`'s version and
+/// top-level probes) and returns a hermetic `GitCli`.
+pub async fn open_hermetic(path: &Path, home: &Path) -> GitCli {
+    let cli = GitCli::open(path, &CancellationToken::new()).await.unwrap();
+    hermetic(cli, home)
+}
 
 pub struct TestRepo {
     pub remote: TempDir,
@@ -57,6 +77,21 @@ impl TestRepo {
         repo.git(&["push", "-u", "origin", "main"]);
         repo.git(&["remote", "set-head", "origin", "--auto"]);
         repo
+    }
+
+    /// The isolated git home (holds the hermetic global `gitconfig`).
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// A hermetic `GitCli` on the work tree.
+    pub async fn cli(&self) -> GitCli {
+        open_hermetic(self.work.path(), self.home.path()).await
+    }
+
+    /// A hermetic `GitCli` on `path` (a subdirectory or a second clone).
+    pub async fn cli_at(&self, path: &Path) -> GitCli {
+        open_hermetic(path, self.home.path()).await
     }
 
     fn git_at(&self, dir: &Path, args: &[&str]) -> String {

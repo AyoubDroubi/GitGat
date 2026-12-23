@@ -1,13 +1,9 @@
 mod support;
 
 use barrage_core::graph::{CommitNode, layout};
-use barrage_git::{GitCli, GitError, history};
+use barrage_git::{GitError, history};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
-
-async fn open(path: &std::path::Path) -> GitCli {
-    GitCli::open(path, &CancellationToken::new()).await.unwrap()
-}
 
 fn rev_list(repo: &TestRepo) -> Vec<(String, Vec<String>)> {
     repo.git(&["rev-list", "--parents", "--topo-order", "HEAD"])
@@ -125,7 +121,7 @@ fn unknown_start_is_a_gix_error() {
 async fn default_branch_and_missing_origin_head() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     assert_eq!(cli.default_branch(&cancel).await.unwrap(), "origin/main");
 
     repo.git(&["remote", "set-head", "origin", "-d"]);
@@ -141,7 +137,7 @@ async fn default_branch_and_missing_origin_head() {
 async fn large_repo_settings_are_written_locally() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.apply_large_repo_settings(&cancel).await.unwrap();
 
     // core.fsmonitor starts a daemon on the next status; never leak it.
@@ -173,7 +169,7 @@ async fn large_repo_settings_are_written_locally() {
 async fn default_branch_ignores_a_local_branch_named_like_the_remote() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     // `--short` would print the ambiguous `remotes/origin/main` here.
     repo.git(&["branch", "origin/main", "main"]);
     assert_eq!(cli.default_branch(&cancel).await.unwrap(), "origin/main");

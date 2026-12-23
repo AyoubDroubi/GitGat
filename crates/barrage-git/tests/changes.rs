@@ -18,7 +18,7 @@ fn rp(s: &str) -> RepoPath {
 
 async fn open(repo: &TestRepo) -> (GitCli, CancellationToken) {
     let cancel = CancellationToken::new();
-    let cli = GitCli::open(repo.work.path(), &cancel).await.unwrap();
+    let cli = repo.cli().await;
     (cli, cancel)
 }
 
@@ -128,6 +128,39 @@ async fn cancelled_stage_reports_interrupted_and_the_index_lock_state() {
 }
 
 #[tokio::test]
+async fn with_env_applies_to_every_git_invocation() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a");
+    let cli = repo.cli().await.with_env("GIT_AUTHOR_NAME", "Env Author");
+    let cancel = CancellationToken::new();
+    cli.stage(&[rp("a.txt")], &cancel).await.unwrap();
+    cli.commit("feat: env", &cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%an"]).trim(),
+        "Env Author"
+    );
+}
+
+#[tokio::test]
+async fn test_cli_reads_only_the_isolated_global_config() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "--unset", "user.name"]);
+    std::fs::write(
+        repo.home().join("gitconfig"),
+        b"[user]\n\tname = Hermetic Global\n",
+    )
+    .unwrap();
+    repo.write("a.txt", b"a");
+    let (cli, cancel) = open(&repo).await;
+    cli.stage(&[rp("a.txt")], &cancel).await.unwrap();
+    cli.commit("feat: hermetic", &cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%an"]).trim(),
+        "Hermetic Global"
+    );
+}
+
+#[tokio::test]
 async fn commit_rejects_blank_message() {
     let repo = TestRepo::new();
     let (cli, cancel) = open(&repo).await;
@@ -212,7 +245,7 @@ async fn unstage_works_on_unborn_head() {
     std::fs::write(dir.path().join("first.txt"), b"1").unwrap();
 
     let cancel = CancellationToken::new();
-    let cli = GitCli::open(dir.path(), &cancel).await.unwrap();
+    let cli = support::open_hermetic(dir.path(), home.path()).await;
     cli.stage(&[rp("first.txt")], &cancel).await.unwrap();
     assert_eq!(
         cli.status(&cancel).await.unwrap()[0].staged,

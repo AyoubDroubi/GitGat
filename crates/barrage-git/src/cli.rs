@@ -1,6 +1,7 @@
 //! `GitCli`: a validated handle on one repository's top-level directory.
 
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -44,6 +45,8 @@ pub struct GitCli {
     /// Absolute git directory of this worktree (holds `index.lock`).
     git_dir: PathBuf,
     git: PathBuf,
+    /// Extra environment applied to every git invocation (see `with_env`).
+    env: Vec<(OsString, OsString)>,
 }
 
 /// Parses `git version 2.53.0.windows.1` / `git version 2.45.0` into
@@ -139,7 +142,12 @@ impl GitCli {
         // git prints forward slashes on Windows; rebuild with native separators.
         let root: PathBuf = Path::new(top_line).components().collect();
         let git_dir: PathBuf = Path::new(dir_line).components().collect();
-        Ok(GitCli { root, git_dir, git })
+        Ok(GitCli {
+            root,
+            git_dir,
+            git,
+            env: Vec::new(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -148,7 +156,21 @@ impl GitCli {
 
     /// Builds a command that runs in the repository root.
     pub(crate) fn command(&self) -> CommandSpec {
-        CommandSpec::new(&self.git, &self.root)
+        let mut spec = CommandSpec::new(&self.git, &self.root);
+        for (key, value) in &self.env {
+            spec = spec.env(key, value);
+        }
+        spec
+    }
+
+    /// Adds an environment variable to every later git invocation of this
+    /// handle (e.g. hermetic `GIT_CONFIG_GLOBAL`/`HOME` in tests). The
+    /// prompt-free variables forced by `barrage-process` still win.
+    #[must_use]
+    pub fn with_env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.env
+            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
     }
 
     pub(crate) async fn run_ok(

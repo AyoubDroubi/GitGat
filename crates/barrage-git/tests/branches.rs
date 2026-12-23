@@ -7,10 +7,6 @@ use barrage_process::ProcessError;
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
-async fn open(path: &std::path::Path) -> GitCli {
-    GitCli::open(path, &CancellationToken::new()).await.unwrap()
-}
-
 async fn branch(cli: &GitCli, name: &str) -> Branch {
     cli.branches(&CancellationToken::new())
         .await
@@ -24,7 +20,7 @@ async fn branch(cli: &GitCli, name: &str) -> Branch {
 async fn create_branch_does_not_switch() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("feature/hero", "main", &cancel)
         .await
         .unwrap();
@@ -41,7 +37,7 @@ async fn create_branch_does_not_switch() {
 async fn create_branch_rejects_bad_names_and_starts() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     for bad in ["bad..name", "-x", "", "a b", "@{-1}"] {
         match cli.create_branch(bad, "main", &cancel).await {
             Err(GitError::InvalidRefName(n)) => assert_eq!(n, bad),
@@ -61,7 +57,7 @@ async fn create_branch_rejects_bad_names_and_starts() {
 async fn switch_blocked_by_tracked_changes_but_not_untracked() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("feature/hero", "main", &cancel)
         .await
         .unwrap();
@@ -88,7 +84,7 @@ async fn switch_blocked_by_tracked_changes_but_not_untracked() {
 async fn delete_unmerged_branch_is_refused() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("wip", "main", &cancel).await.unwrap();
     repo.git(&["switch", "wip"]);
     repo.write("wip.txt", b"w");
@@ -113,9 +109,9 @@ async fn delete_unmerged_branch_is_refused() {
 async fn two_clones_fetch_behind_and_ff_pull() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let a = open(repo.work.path()).await;
+    let a = repo.cli().await;
     let second = repo.clone_second();
-    let b = open(second.work.path()).await;
+    let b = repo.cli_at(second.work.path()).await;
 
     repo.write("a.txt", b"from a");
     repo.git(&["add", "--", "a.txt"]);
@@ -136,9 +132,9 @@ async fn two_clones_fetch_behind_and_ff_pull() {
 async fn divergent_pull_fails_and_head_is_unchanged() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let a = open(repo.work.path()).await;
+    let a = repo.cli().await;
     let second = repo.clone_second();
-    let b = open(second.work.path()).await;
+    let b = repo.cli_at(second.work.path()).await;
 
     repo.write("a.txt", b"from a");
     repo.git(&["add", "--", "a.txt"]);
@@ -166,7 +162,7 @@ async fn divergent_pull_fails_and_head_is_unchanged() {
 async fn push_sets_upstream_and_gone_upstream_is_reported() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("topic", "main", &cancel).await.unwrap();
     cli.push("topic", true, &cancel).await.unwrap();
     let topic = branch(&cli, "topic").await;
@@ -184,7 +180,7 @@ async fn push_sets_upstream_and_gone_upstream_is_reported() {
 async fn push_to_unreachable_remote_errors_quickly() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     repo.git(&[
         "remote",
         "set-url",
@@ -206,7 +202,7 @@ async fn push_to_unreachable_remote_errors_quickly() {
 async fn branch_names_are_exact_when_a_tag_shares_the_name() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     repo.git(&["tag", "main"]);
 
     let names: Vec<String> = cli
@@ -234,7 +230,7 @@ async fn branch_names_are_exact_when_a_tag_shares_the_name() {
 async fn switch_and_delete_validate_names() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     for bad in ["@{-1}", "bad..name", "-x", ""] {
         assert!(
             matches!(cli.delete_branch(bad, &cancel).await, Err(GitError::InvalidRefName(ref n)) if n == bad),
@@ -251,7 +247,7 @@ async fn switch_and_delete_validate_names() {
 async fn pull_without_upstream_errors_and_head_is_unchanged() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("local-only", "main", &cancel)
         .await
         .unwrap();
@@ -265,7 +261,7 @@ async fn pull_without_upstream_errors_and_head_is_unchanged() {
 async fn delete_checked_out_branch_is_refused() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     assert!(cli.delete_branch("main", &cancel).await.is_err());
     assert!(branch(&cli, "main").await.is_head);
 }
@@ -274,7 +270,7 @@ async fn delete_checked_out_branch_is_refused() {
 async fn start_point_prefers_branch_over_same_named_tag() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     repo.write("c2.txt", b"2");
     repo.git(&["add", "--", "c2.txt"]);
     repo.git(&["commit", "-m", "c2"]);
@@ -298,7 +294,7 @@ async fn start_point_prefers_branch_over_same_named_tag() {
 async fn start_point_from_remote_branch_tracks_it() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     cli.create_branch("x", "origin/main", &cancel)
         .await
         .unwrap();
@@ -313,7 +309,7 @@ async fn start_point_from_remote_branch_tracks_it() {
 async fn non_exact_remote_start_creates_untracked_branch_atomically() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     repo.write("c2.txt", b"2");
     repo.git(&["add", "--", "c2.txt"]);
     repo.git(&["commit", "-m", "c2"]);
@@ -333,7 +329,7 @@ async fn non_exact_remote_start_creates_untracked_branch_atomically() {
 async fn exact_remote_start_tracks_even_with_same_named_tag() {
     let repo = TestRepo::new();
     let cancel = CancellationToken::new();
-    let cli = open(repo.work.path()).await;
+    let cli = repo.cli().await;
     repo.git(&["tag", "origin/main"]);
     cli.create_branch("z", "origin/main", &cancel)
         .await
