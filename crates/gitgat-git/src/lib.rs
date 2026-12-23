@@ -1,1 +1,12 @@
+//! Git adapter: reads and writes repository state through the `git` CLI.
+//!
+//! Every invocation goes through `gitgat-process`, so no shell is involved and
+//! git can never block on a credential prompt.
 
+mod cli;
+mod error;
+mod porcelain;
+
+pub use cli::GitCli;
+pub use error::GitError;
+pub use porcelain::parse_porcelain_v2_z;

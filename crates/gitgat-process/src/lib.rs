@@ -107,7 +107,8 @@ pub struct Output {
     pub stderr: String,
     /// `true` if stdout or stderr was cut off because a surviving descendant held
     /// the pipe open after the child exited and the pipe then went idle. The data
-    /// may be incomplete: callers that parse stdout must treat this as an error.
+    /// may be incomplete: callers parsing stdout must validate record completeness;
+    /// treat as an error only if the parsed data is incomplete.
     pub truncated: bool,
 }
 

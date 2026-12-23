@@ -158,6 +158,14 @@ dependencies = [
 [[package]]
 name = "gitgat-git"
 version = "0.1.0"
+dependencies = [
+ "gitgat-core",
+ "gitgat-process",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "gitgat-lfs"
