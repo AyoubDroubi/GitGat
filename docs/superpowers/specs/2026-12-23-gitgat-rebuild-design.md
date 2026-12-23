@@ -1,4 +1,4 @@
-# GitGat v2 — Rebuild Design
+# Barrage Gate — Rebuild Design
 
 Date: 2026-12-23
 Status: Draft for owner approval
@@ -6,7 +6,7 @@ Owner: Ayoub Aldroubi
 
 ## 1. Intent
 
-GitGat v2 is a native desktop version-control client, written in Rust, that
+Barrage Gate is a native desktop version-control client, written in Rust, that
 replaces day-to-day use of GitHub Desktop / VS Code's git panel / Visual Studio's
 Git UI for teams that work with **unmergeable binary files** (Unreal Engine 5
 `.uasset` / `.umap` / Blueprints, `.psd`, `.blend`, `.fbx`, unknown binaries).
@@ -15,14 +15,14 @@ Why it exists: two people editing the same binary file produce a conflict that
 cannot be merged — one person's work is lost. Mainstream Git clients either have
 no locking (GitHub Desktop, GitKraken, Sourcetree) or hide it (SmartGit). Azure
 DevOps, the first forge we target, offers no documented, enforced file locking.
-GitGat v2 makes **exclusive file locking a first-class, enforced workflow**, inside
+Barrage Gate makes **exclusive file locking a first-class, enforced workflow**, inside
 a client that is light, modern, and pleasant to use.
 
 Scope is version control only: Git operations, visualisation, locking, and the
 forge features needed to get a change merged (PRs, their status). It is not an
 IDE, not an asset browser, not a project-management tool.
 
-The existing GitGat (`main`, egui) is replaced, not refactored. A read-only review
+The existing Barrage Gate (`main`, egui) is replaced, not refactored. A read-only review
 found UI-thread blocking on every Git/forge call, client-only and partly
 fail-open lock enforcement, and a control plane disconnected from real locks.
 Selected pure logic is ported (section 12).
@@ -43,7 +43,7 @@ team; nothing in the design prevents a later public release.
    the lock on that file.
 3. Lock state is visible everywhere a file appears (file tree, changes list,
    history), with owner and age, and refreshes in near real time.
-4. Sign-in with Microsoft Entra; GitGat never asks for or stores a PAT.
+4. Sign-in with Microsoft Entra; Barrage Gate never asks for or stores a PAT.
 5. Provider-pluggable from day one: Azure DevOps first; GitHub, GitLab, Bitbucket
    later without changing the core.
 
@@ -66,7 +66,7 @@ team; nothing in the design prevents a later public release.
   user edited `.gitattributes` locally.
 - The lock service becomes a second, contradictory source of truth that does not
   match what the merge gate checks.
-- GitGat stores tokens/PATs in plain files, logs, or the repo.
+- Barrage Gate stores tokens/PATs in plain files, logs, or the repo.
 - Locking becomes so noisy (One-File-Per-Actor generating hundreds of locks) that
   people turn it off.
 
@@ -94,7 +94,7 @@ everywhere, rich features. Cost: every team must run the service even on forges
 that already lock; other tools (UE Git plugin, `git lfs locks`) can't see our locks.
 
 **C. Hybrid — chosen.** A `LockBackend` trait in the client. On Azure DevOps the
-backend is **GitGat Lock Service** (ours), which is also the merge gate. On
+backend is **Barrage Keeper** (ours), which is also the merge gate. On
 GitHub/GitLab (later) the backend can be native LFS locks, keeping compatibility
 with other tools. For v1 (Azure only) B and C are identical in what gets built;
 C only keeps the door open.
@@ -128,22 +128,22 @@ the exact version after the benchmark spike).
 
 ```
 crates/
-  gitgat-core      domain types + rules, no I/O (paths, lock model, status model)
-  gitgat-process   async process runner: no shell, timeouts, cancellation,
+  barrage-core      domain types + rules, no I/O (paths, lock model, status model)
+  barrage-process   async process runner: no shell, timeouts, cancellation,
                    GIT_TERMINAL_PROMPT=0, output redaction
-  gitgat-git       gix reads + git CLI writes; parsers (porcelain v2 -z, worktrees)
-  gitgat-lfs       git-lfs CLI wrapper, lockable-attribute resolution
-  gitgat-locks     LockBackend trait + ServiceLockBackend (+ LfsLockBackend later)
-  gitgat-forge     ForgeProvider trait + Azure DevOps REST implementation
-  gitgat-auth      Entra OAuth (auth code + PKCE, loopback; device-code fallback),
+  barrage-git       gix reads + git CLI writes; parsers (porcelain v2 -z, worktrees)
+  barrage-lfs       git-lfs CLI wrapper, lockable-attribute resolution
+  barrage-locks     LockBackend trait + ServiceLockBackend (+ LfsLockBackend later)
+  barrage-forge     ForgeProvider trait + Azure DevOps REST implementation
+  barrage-auth      Entra OAuth (auth code + PKCE, loopback; device-code fallback),
                    token refresh, keychain storage, git credential helper
-  gitgat-store     SQLite: recents, settings, lock cache, operation journal
-  gitgat-app       Tauri commands/events, app state, background job scheduler
+  barrage-store     SQLite: recents, settings, lock cache, operation journal
+  barrage-app       Tauri commands/events, app state, background job scheduler
 ui/                Svelte app
 lock-service/      axum + Postgres (section 9)
 ```
 
-Rule: `gitgat-core` depends on nothing; UI talks only to `gitgat-app`; every Git,
+Rule: `barrage-core` depends on nothing; UI talks only to `barrage-app`; every Git,
 LFS, HTTP call runs off the UI thread as a cancellable job that reports progress
 through Tauri events.
 
@@ -159,7 +159,7 @@ through Tauri events.
    fetch / pull (ff-only) / push.
 5. **Locks** — all locks in the repo (mine / others), filter by folder and owner,
    batch lock/unlock, request-unlock note, admin force-unlock with reason.
-6. **Pull requests** — list, create, view status checks (including GitGat's lock
+6. **Pull requests** — list, create, view status checks (including Barrage Gate's lock
    check), open in browser. Review/approve/complete stay in the browser in v1.
 7. **Settings / Accounts** — Entra account, Git/LFS versions, performance flags
    applied to the repo.
@@ -170,7 +170,7 @@ need typed confirmation; risky operations go to the journal.
 
 ### 8.4 Large-repo performance
 
-On open, GitGat offers to apply: `feature.manyFiles=true`, `core.fsmonitor=true`,
+On open, Barrage Gate offers to apply: `feature.manyFiles=true`, `core.fsmonitor=true`,
 `core.untrackedCache=true`, index v4. Status uses `git status --porcelain=v2 -z`
 with fsmonitor; gix status is benchmarked as an alternative in the spike and the
 faster wins.
@@ -187,12 +187,12 @@ never from the working tree, so a local edit to `.gitattributes` cannot remove
 protection.
 
 Because git-lfs's own `lfs.setlockablereadonly` follows the working tree's
-`.gitattributes`, GitGat sets `lfs.setlockablereadonly=false` and manages the
+`.gitattributes`, Barrage Gate sets `lfs.setlockablereadonly=false` and manages the
 read-only flag itself from the default-branch rules and the lock list. A PR
 that changes `.gitattributes` lock rules is flagged and requires a repo admin's
 approval (status check fails with a reason until an admin overrides it).
 
-GitGat offers a "Protect file types" action that writes the patterns via a normal
+Barrage Gate offers a "Protect file types" action that writes the patterns via a normal
 commit/PR.
 
 ### 9.2 Lock model
@@ -209,18 +209,18 @@ commit/PR.
 ### 9.3 Workflow (Perforce-style explicit checkout)
 
 1. Lockable files are read-only on disk unless I hold the lock
-   (`lfs.setlockablereadonly` semantics, applied by GitGat).
+   (`lfs.setlockablereadonly` semantics, applied by Barrage Gate).
 2. I press **Lock** (single or batch, e.g. a folder or all of a level's
-   `__ExternalActors__`). Before locking, GitGat checks my copy of the file is at the
+   `__ExternalActors__`). Before locking, Barrage Gate checks my copy of the file is at the
    remote default-branch version; if not, it refuses and offers to pull first
    (prevents locking a stale file).
    - **New files** (not on the default branch) can be locked by path; the staleness
-     check is skipped. GitGat offers to lock a new lockable file the moment it
+     check is skipped. Barrage Gate offers to lock a new lockable file the moment it
      appears in Changes.
    - **Deletes** need the lock on the deleted path.
    - **Renames/moves** need locks on both the old and the new path.
 3. File becomes writable; I edit, stage, commit, push, open a PR.
-4. GitGat's lock check on the PR passes because I hold every lock touched.
+4. Barrage Gate's lock check on the PR passes because I hold every lock touched.
 5. When the PR is **completed into the default branch**, the service releases the
    locks on the files that PR changed. PRs completed into any other branch release
    nothing (the change has not reached the default branch yet). I can also unlock
@@ -237,14 +237,14 @@ Unreal plugin (later) will prompt to lock when an asset is first dirtied.
 |---|---|---|
 | 1. Read-only files | Client | Accidental edits in any tool |
 | 2. Stage/commit gate | Client | Committing a lockable file without holding its lock (fail-closed if the service is unreachable) |
-| 3. PR status check | Lock Service + Azure branch policy | **Merging** a lockable change whose author does not hold the lock — works no matter which client made the commit |
+| 3. PR status check | Barrage Keeper + Azure branch policy | **Merging** a lockable change whose author does not hold the lock — works no matter which client made the commit |
 | 4. Required status policy on the default branch, pinned to the service principal as the only authorised poster | Azure (configured once per repo) | Direct pushes (any required policy forces PRs) and spoofed statuses posted by anyone else |
 
 Layers 3 and 4 are the guarantee. Layers 1–2 are early, friendly feedback.
 
 Known gap: identities with Azure's "Bypass policies when pushing / completing
 pull requests" permission can skip layers 3–4. Enrollment (10.4) lists every
-identity holding those permissions on the repo and warns the admin; GitGat does
+identity holding those permissions on the repo and warns the admin; Barrage Gate does
 not change Azure permissions itself.
 
 ### 9.5 Lock check rule (layer 3)
@@ -262,17 +262,17 @@ relevant lock changes.
 ### 9.6 Force unlock
 
 Repository admins can force-unlock with
-a mandatory reason. The previous owner is shown the event in GitGat. Every
+a mandatory reason. The previous owner is shown the event in Barrage Gate. Every
 lock/unlock/force-unlock is appended to an audit table.
 
-## 10. GitGat Lock Service
+## 10. Barrage Keeper
 
 ### 10.1 Responsibilities (and nothing else)
 
 1. Store locks and audit events.
 2. Lock API for the desktop client.
 3. Receive Azure DevOps service-hook events (PR created, updated, completed) and
-   post the `gitgat/lock-check` PR status.
+   post the `barrage/lock-check` PR status.
 4. Release locks on PR completion (9.3 step 5).
 5. Push lock-change events to connected clients (Server-Sent Events) so badges
    update without polling; clients also poll every 60 s as a fallback.
@@ -315,12 +315,12 @@ paths lock or none, and the response names the conflicts.
 
 ### 10.4 Repository enrollment
 
-A repo admin enables locking from GitGat (Repository → Settings → "Enable GitGat
-locking"). GitGat calls the service, which:
+A repo admin enables locking from Barrage Gate (Repository → Settings → "Enable Barrage Gate
+locking"). Barrage Gate calls the service, which:
 1. records the repository,
 2. creates the Azure service-hook subscriptions,
 3. creates (or tells the admin how to create, if permissions are missing) one branch
-   policy on the default branch: status check `gitgat/lock-check` required, with the
+   policy on the default branch: status check `barrage/lock-check` required, with the
    service principal as the only authorised identity and "reset on new changes" on.
    No reviewer policy is added — the team's existing review rules are untouched.
 4. reports identities holding bypass-policy permissions (see 9.4).
@@ -346,26 +346,26 @@ start-up. Daily Postgres backups (Railway).
 
 0. **Spikes (before code is kept):**
    a) Azure Repos LFS: confirm push/pull of LFS over HTTPS with an Entra token
-      through GitGat's credential helper.
+      through Barrage Gate's credential helper.
    b) Large-repo benchmark on a real UE5 project: `git status` (+fsmonitor) vs gix
       status, history walk, initial tree load. Sets the performance budget.
    c) Tauri list of 500k rows with Rust-side windowing at 60 fps.
 1. **Core client:** workspace, process runner, auth, repos, changes, commit,
    branches, sync, history graph, diffs. Usable without locking.
-2. **Lock Service + locking in the client:** API, enrollment, read-only, badges,
+2. **Barrage Keeper + locking in the client:** API, enrollment, read-only, badges,
    Locks screen, stage/commit gate, PR status check, release on merge, force unlock.
 3. **Azure PRs:** list/create/status in the client.
 4. **Ship:** Windows installer, auto-update, crash reporting, docs.
 Later: Unreal Editor plugin (lock prompt on dirty, badges in Content Browser via the
-Lock Service API), GitHub/GitLab providers with `LfsLockBackend`, branch-aware locks,
+Barrage Keeper API), GitHub/GitLab providers with `LfsLockBackend`, branch-aware locks,
 soft locks.
 
-## 12. Ported from GitGat v1
+## 12. Ported from Barrage Gate v1
 
 Pure logic with its tests, adapted: Azure/GitHub remote URL parsers (add
 `%`-decoding), porcelain v2 parser (switch to `-z`), worktree parser, conflict-marker
 detection, credential redaction, the safety invariants in 8.3, and the reasoning in
-`docs/LOCKING-ARCHITECTURE.md` (with the lock authority changed to the Lock Service).
+`docs/LOCKING-ARCHITECTURE.md` (with the lock authority changed to the Barrage Keeper).
 Everything else — `ui.rs`, `ProcessRunner`, the match-per-method forge, the
 control-plane and its migrations, the CI YAML, the certification docs — is discarded.
 
@@ -385,22 +385,22 @@ owner approves replacing it. Layout: Cargo workspace at the root, `ui/`,
 - Force unlock by Azure project administrators, with reason and audit.
 - PR review/approve/complete stays in the browser in v1.
 - Tauri + Svelte for UI (GPUI was the runner-up).
-- Lock Service on Railway with Postgres; staging deploys from `v2`.
+- Barrage Keeper on Railway with Postgres; staging deploys from `v2`.
 - Single tenant / single Azure DevOps org in v1 (schema ready for more).
 - New files lockable by path; renames need both paths locked.
 - Lock rules always read from the default branch; locks release only on PRs
   completed into the default branch.
-- No reviewer policy added; only the `gitgat/lock-check` status policy.
+- No reviewer policy added; only the `barrage/lock-check` status policy.
 - Repo admin = Azure DevOps "Manage permissions" on the repo.
 - Team workflow unknown → assume artists may commit straight to `main` today, so
   phase 2 includes a one-click **Submit** (create branch → push → open PR with
   auto-complete) for lockable changes.
 - Assume the Azure DevOps org is backed by an Entra (work) tenant and the owner can
   register apps and grant admin consent; spike 0a verifies this first.
-- Assume some users may already run Unreal's Git/LFS plugin; GitGat detects it in
+- Assume some users may already run Unreal's Git/LFS plugin; Barrage Gate detects it in
   the project's `.uproject`/plugin config and warns that both must not manage
   read-only flags/locks at the same time.
-- Owner confirmed (2026-12-23): Lock Service and its Postgres run on Railway
+- Owner confirmed (2026-12-23): Barrage Keeper and its Postgres run on Railway
   (Railway-managed Postgres). Full roadmap (all phases in 11), not only the MVP.
 
 ## 15. Left to the builder

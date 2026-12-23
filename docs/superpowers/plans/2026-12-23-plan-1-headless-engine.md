@@ -1,10 +1,10 @@
-# GitGat v2 — Plan 1: Headless Engine Implementation Plan
+# Barrage Gate — Plan 1: Headless Engine Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Cargo workspace on branch `v2` containing the UI-free engine of GitGat v2 — domain types, a safe async process runner, a Git adapter (gix reads + git CLI writes), LFS lockability/read-only handling, and the local SQLite store — fully covered by unit and temp-repo integration tests.
+**Goal:** A Cargo workspace on branch `v2` containing the UI-free engine of Barrage Gate — domain types, a safe async process runner, a Git adapter (gix reads + git CLI writes), LFS lockability/read-only handling, and the local SQLite store — fully covered by unit and temp-repo integration tests.
 
-**Architecture:** Pure rules live in `gitgat-core` (no I/O). `gitgat-process` is the only place that spawns processes. `gitgat-git` and `gitgat-lfs` build on it; `gitgat-store` is independent. Nothing here knows about Tauri, HTTP, or Azure — later plans add those crates on top.
+**Architecture:** Pure rules live in `barrage-core` (no I/O). `barrage-process` is the only place that spawns processes. `barrage-git` and `barrage-lfs` build on it; `barrage-store` is independent. Nothing here knows about Tauri, HTTP, or Azure — later plans add those crates on top.
 
 **Tech Stack:** Rust 1.98.1 (edition 2024), tokio, tokio-util (`CancellationToken`), process-wrap (job objects / process groups), gix, rusqlite (bundled), thiserror, tempfile (dev).
 
@@ -18,7 +18,7 @@
 - Every git invocation runs with `GIT_TERMINAL_PROMPT=0` and never blocks on input.
 - Pull is fast-forward only. No force push exists anywhere. Branch delete uses `-d` only.
 - Discard never deletes untracked files. Dirty worktree (tracked changes) blocks branch switching.
-- Lockability is resolved from the default branch tree, never from the working tree. `lfs.setlockablereadonly` is set to `false`; GitGat manages read-only flags itself.
+- Lockability is resolved from the default branch tree, never from the working tree. `lfs.setlockablereadonly` is set to `false`; Barrage Gate manages read-only flags itself.
 - Lock path comparison is case-insensitive; original case is kept for display.
 - No tokens, PATs, or secrets in code, config, tests, or SQLite.
 - No GitHub Actions; nothing under `.github/workflows/`.
@@ -30,7 +30,7 @@
 1. **Paths with spaces, Unicode (Arabic), quotes, and leading dashes** — status/stage/discard must handle them exactly; `-z` parsing and `--` separators. Test: Task 6 and Task 7 integration tests use `Content/مستوى 1/-Hero "v2".uasset`.
 2. **A remote that wants credentials** — fetch/push must fail fast with a clear error, never hang. Test: Task 5 (timeout + prompt-free env) and Task 8 (push to an `https://127.0.0.1:9/` remote returns an error within the timeout).
 3. **Case-only differences on Windows** (`content/hero.uasset` vs `Content/Hero.uasset`) — same lock key. Test: Task 2.
-4. **Discarding a read-only lockable file** — must restore content and leave the file read-only state managed by GitGat, not crash. Test: Task 10.
+4. **Discarding a read-only lockable file** — must restore content and leave the file read-only state managed by Barrage Gate, not crash. Test: Task 10.
 5. **Empty repository / unborn HEAD and missing `origin/HEAD`** — history returns empty, default-branch lookup returns a typed error with the fix hint. Test: Task 9.
 
 ---
@@ -38,11 +38,11 @@
 ### Task 1: Branch, toolchain, and workspace skeleton
 
 **Files:**
-- Create: `Cargo.toml` (workspace), `rust-toolchain.toml`, `.gitignore`, `crates/gitgat-core/Cargo.toml`, `crates/gitgat-core/src/lib.rs`, same pair for `gitgat-process`, `gitgat-git`, `gitgat-lfs`, `gitgat-store`
+- Create: `Cargo.toml` (workspace), `rust-toolchain.toml`, `.gitignore`, `crates/barrage-core/Cargo.toml`, `crates/barrage-core/src/lib.rs`, same pair for `barrage-process`, `barrage-git`, `barrage-lfs`, `barrage-store`
 - Modify: `README.md`, `AGENTS.md` (v2 rules)
 
 **Interfaces:**
-- Produces: crate names `gitgat-core`, `gitgat-process`, `gitgat-git`, `gitgat-lfs`, `gitgat-store`; workspace-level `[workspace.dependencies]` for all shared deps.
+- Produces: crate names `barrage-core`, `barrage-process`, `barrage-git`, `barrage-lfs`, `barrage-store`; workspace-level `[workspace.dependencies]` for all shared deps.
 
 - [ ] **Step 1: Install Rust if missing** — `cargo` is not on PATH on the owner's machine. Run `winget install Rustlang.Rustup`, then `rustup toolchain install 1.98.1 --component clippy rustfmt`. Ensure MSVC Build Tools (C++ workload) exist; install with `winget install Microsoft.VisualStudio.2022.BuildTools` plus the "Desktop development with C++" workload if `cargo build` reports `link.exe` missing.
 - [ ] **Step 2: Create branch** — `git status` on `main` must be clean apart from the untracked `docs/superpowers/`. Run `git switch --orphan v2` (on Git 2.53 this starts with an empty index and removes tracked files from the working tree; untracked `docs/superpowers/` survives), then `git checkout main -- docs/LOCKING-ARCHITECTURE.md docs/SECURITY-THREAT-MODEL.md`. Expected: `git ls-files` lists only those two docs; `docs/superpowers/` is present untracked. `main` is untouched.
@@ -54,8 +54,8 @@
 ### Task 2: `RepoPath` — normalised repository paths
 
 **Files:**
-- Create: `crates/gitgat-core/src/path.rs`
-- Modify: `crates/gitgat-core/src/lib.rs`
+- Create: `crates/barrage-core/src/path.rs`
+- Modify: `crates/barrage-core/src/lib.rs`
 
 **Interfaces:**
 - Produces: `pub struct RepoPath` (`Clone, Debug`; `PartialEq/Eq/Hash/Ord` by `key`); `RepoPath::parse(raw: &str) -> Result<RepoPath, PathError>`; `fn as_str(&self) -> &str` (display form, `/`-separated, original case); `fn key(&self) -> &str` (lower-cased form); `impl Display`. `pub enum PathError { Empty, Absolute, ParentTraversal, Nul }` (thiserror).
@@ -66,15 +66,15 @@
   - `parse("Content/Hero.uasset") == parse("content/hero.UASSET")` and both `key() == "content/hero.uasset"`
   - `parse("Content/مستوى 1/Hero.uasset").as_str()` round-trips unchanged
   - `parse("")` → `Empty`; `parse("/etc/x")` and `parse("C:/x")` and `parse("C:\\x")` → `Absolute`; `parse("a/../b")` → `ParentTraversal`; `parse("a\0b")` → `Nul`
-- [ ] **Step 2: Run** `cargo test -p gitgat-core path` — Expected: FAIL (not defined).
+- [ ] **Step 2: Run** `cargo test -p barrage-core path` — Expected: FAIL (not defined).
 - [ ] **Step 3: Implement** — replace `\` with `/`, strip leading `./`, drop empty and `.` segments, reject per tests, `key = display.to_lowercase()`.
-- [ ] **Step 4: Run** `cargo test -p gitgat-core path` — Expected: PASS.
+- [ ] **Step 4: Run** `cargo test -p barrage-core path` — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(core): add normalised RepoPath`
 
 ### Task 3: Remote URL parsing (ported from v1 with fixes)
 
 **Files:**
-- Create: `crates/gitgat-core/src/remote.rs`
+- Create: `crates/barrage-core/src/remote.rs`
 - Reference (read only, on `main`): `src/forge.rs:817-948` and its tests `src/forge.rs:1011-1068`
 
 **Interfaces:**
@@ -87,7 +87,7 @@
   - `git@ssh.dev.azure.com:v3/shafaq/Proj/Repo` → Azure, and `lfs_capable_transport` is `false`
   - `https://github.com/owner/repo.git` and `git@github.com:owner/repo.git` → GitHub
   - `https://gitlab.com/a/b` → `Other`
-- [ ] **Step 2: Run** `cargo test -p gitgat-core remote` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p barrage-core remote` — Expected: FAIL.
 - [ ] **Step 3: Implement** — port parsing; percent-decode project and repository segments (`percent-encoding` crate); trailing `.git` and `/` stripped.
 - [ ] **Step 4: Run** — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(core): parse Azure DevOps and GitHub remotes`
@@ -95,7 +95,7 @@
 ### Task 4: Status, lock and commit-graph models
 
 **Files:**
-- Create: `crates/gitgat-core/src/status.rs`, `crates/gitgat-core/src/lock.rs`, `crates/gitgat-core/src/graph.rs`
+- Create: `crates/barrage-core/src/status.rs`, `crates/barrage-core/src/lock.rs`, `crates/barrage-core/src/graph.rs`
 
 **Interfaces:**
 - Produces:
@@ -110,7 +110,7 @@
   - `layout` linear history `c3→c2→c1` → columns `[0,0,0]`, widths `[1,1,1]`.
   - Branch + merge: commits newest-first `m(p: a,b)`, `a(p: base)`, `b(p: base)`, `base()` → `m.column=0, m.parent_columns=[0,1]`, `a.column=0`, `b.column=1, b.parent_columns=[0]`, `base.column=0, base.width=1`.
   - Two branch tips with no merge `x(p: base)`, `y(p: base)`, `base` → `x.column=0`, `y.column=1`, `base.column=0`.
-- [ ] **Step 2: Run** `cargo test -p gitgat-core` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p barrage-core` — Expected: FAIL.
 - [ ] **Step 3: Implement `layout`** with this algorithm:
   ```text
   lanes: Vec<Option<id>> = []
@@ -129,7 +129,7 @@
 ### Task 5: Safe async process runner
 
 **Files:**
-- Create: `crates/gitgat-process/src/lib.rs`, `crates/gitgat-process/src/redact.rs`
+- Create: `crates/barrage-process/src/lib.rs`, `crates/barrage-process/src/redact.rs`
 - Reference: v1 `src/process.rs:74+` (`sanitize`)
 
 **Interfaces:**
@@ -147,7 +147,7 @@
   - cancel: `run(helper sleep 10000)`, token cancelled after 100 ms → `Err(Cancelled)` within 2 s, and the helper's PID no longer exists.
   - stdin: `run(git hash-object --stdin)` with `stdin(b"hello\n")` → stdout `ce013625030ba8dba906f756967f9e9ca394464a`.
   - `redact("https://user:ghp_abc123@github.com x")` → contains no `ghp_abc123`; `redact("Authorization: Bearer eyJ...")` → bearer value replaced with `***`.
-- [ ] **Step 2: Run** `cargo test -p gitgat-process` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p barrage-process` — Expected: FAIL.
 - [ ] **Step 3: Implement** with `tokio::process::Command` wrapped by `process-wrap` (`JobObject` on Windows, `ProcessGroup` on Unix) so timeout/cancel kill the whole tree (git spawns `git-remote-https`, `git-lfs`). Always set env `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `LC_ALL=C`; on Windows set `CREATE_NO_WINDOW`. Read stdout/stderr concurrently; stderr passed through `redact` before it is stored.
 - [ ] **Step 4: Run** — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(process): add cancellable, prompt-free process runner`
@@ -155,11 +155,11 @@
 ### Task 6: `GitCli::open` and status
 
 **Files:**
-- Create: `crates/gitgat-git/src/lib.rs`, `crates/gitgat-git/src/cli.rs`, `crates/gitgat-git/src/porcelain.rs`, `crates/gitgat-git/src/error.rs`, `crates/gitgat-git/tests/support/mod.rs`, `crates/gitgat-git/tests/status.rs`
+- Create: `crates/barrage-git/src/lib.rs`, `crates/barrage-git/src/cli.rs`, `crates/barrage-git/src/porcelain.rs`, `crates/barrage-git/src/error.rs`, `crates/barrage-git/tests/support/mod.rs`, `crates/barrage-git/tests/status.rs`
 - Reference: v1 `src/git.rs:804-871` (`parse_porcelain_v2`, line-based — replace with `-z`)
 
 **Interfaces:**
-- Consumes: `gitgat_process::{run, CommandSpec, ProcessError}`, `gitgat_core::{RepoPath, FileChange, ChangeKind}`
+- Consumes: `barrage_process::{run, CommandSpec, ProcessError}`, `barrage_core::{RepoPath, FileChange, ChangeKind}`
 - Produces:
   - `pub enum GitError { Process(ProcessError), NotARepository(PathBuf), GitTooOld { found: String, required: &'static str }, DirtyWorktree, UntrackedDiscard(Vec<RepoPath>), InvalidRefName(String), NoDefaultBranch { hint: &'static str }, Parse(String), Gix(String) }`
   - `pub struct GitCli { root: PathBuf, git: PathBuf }`; `pub async fn open(path: &Path, cancel: &CancellationToken) -> Result<GitCli, GitError>`; `pub fn root(&self) -> &Path`
@@ -171,7 +171,7 @@
   - parser unit tests on literal byte strings for: ordinary change `1 .M ...`, staged add `1 A. ...`, rename `2 R. ... R100 ... new\0old`, unmerged `u ...`, untracked `? path`, and a path containing a newline.
   - `open` on a non-repo dir → `NotARepository`; git version parse rejects `2.44.0` → `GitTooOld`.
   - integration: in `TestRepo`, write `Content/مستوى 1/-Hero "v2".uasset` and modify `README.md`; `status()` returns exactly those two entries with `unstaged == Some(Untracked)` / `Some(Modified)` and the exact `as_str()` paths.
-- [ ] **Step 2: Run** `cargo test -p gitgat-git` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p barrage-git` — Expected: FAIL.
 - [ ] **Step 3: Implement** — `open`: `git --version` (≥ 2.45) then `git -C <path> rev-parse --show-toplevel`. `status`: `git status --porcelain=v2 -z --untracked-files=all --no-renames=false`. Every path-taking command puts `--` before paths.
 - [ ] **Step 4: Run** — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(git): open repositories and read status`
@@ -179,8 +179,8 @@
 ### Task 7: Stage, unstage, commit, discard
 
 **Files:**
-- Modify: `crates/gitgat-git/src/cli.rs`
-- Create: `crates/gitgat-git/tests/changes.rs`
+- Modify: `crates/barrage-git/src/cli.rs`
+- Create: `crates/barrage-git/tests/changes.rs`
 
 **Interfaces:**
 - Produces: on `GitCli` — `stage(&self, paths: &[RepoPath], cancel) -> Result<(), GitError>`; `unstage(...)`; `commit(&self, message: &str, cancel) -> Result<String /* full sha */, GitError>`; `discard(&self, paths: &[RepoPath], cancel) -> Result<(), GitError>`
@@ -198,8 +198,8 @@
 ### Task 8: Branches and sync
 
 **Files:**
-- Modify: `crates/gitgat-git/src/cli.rs`
-- Create: `crates/gitgat-git/tests/branches.rs`
+- Modify: `crates/barrage-git/src/cli.rs`
+- Create: `crates/barrage-git/tests/branches.rs`
 
 **Interfaces:**
 - Produces: `pub struct Branch { pub name: String, pub upstream: Option<String>, pub ahead: u32, pub behind: u32, pub is_head: bool }`; on `GitCli`: `branches(cancel) -> Result<Vec<Branch>, GitError>`, `create_branch(name: &str, start: &str, cancel)`, `switch(name: &str, cancel)`, `delete_branch(name: &str, cancel)`, `fetch(cancel)`, `pull(cancel)`, `push(branch: &str, set_upstream: bool, cancel)`
@@ -219,7 +219,7 @@
 ### Task 9: History (gix), default branch, large-repo settings
 
 **Files:**
-- Create: `crates/gitgat-git/src/history.rs`, `crates/gitgat-git/src/config.rs`, `crates/gitgat-git/tests/history.rs`
+- Create: `crates/barrage-git/src/history.rs`, `crates/barrage-git/src/config.rs`, `crates/barrage-git/tests/history.rs`
 
 **Interfaces:**
 - Produces:
@@ -230,7 +230,7 @@
 
 - [ ] **Step 1: Write failing tests:**
   - 3 commits → `history(root, "HEAD", 0, 10)` returns 3 newest-first; `skip=1, limit=1` returns the middle one; `parents` match `git rev-list --parents`.
-  - merge commit has two parents and feeds `gitgat_core::graph::layout` without panic.
+  - merge commit has two parents and feeds `barrage_core::graph::layout` without panic.
   - freshly `git init` repo (unborn HEAD) → `Ok(vec![])`.
   - `default_branch` returns `origin/main` in `TestRepo`; after `git remote set-head origin -d` → `NoDefaultBranch { hint: "git remote set-head origin --auto" }`.
   - `apply_large_repo_settings` → local config has `feature.manyFiles=true`, `core.fsmonitor=true`, `core.untrackedCache=true`, `index.version=4`.
@@ -242,7 +242,7 @@
 ### Task 10: LFS lockability and read-only management
 
 **Files:**
-- Create: `crates/gitgat-lfs/src/lib.rs`, `crates/gitgat-lfs/tests/lockable.rs`
+- Create: `crates/barrage-lfs/src/lib.rs`, `crates/barrage-lfs/tests/lockable.rs`
 
 **Interfaces:**
 - Consumes: `GitCli`, `GitCli::default_branch`, `RepoPath`
@@ -265,10 +265,10 @@
 ### Task 11: Local SQLite store
 
 **Files:**
-- Create: `crates/gitgat-store/src/lib.rs`, `crates/gitgat-store/src/migrations.rs`
+- Create: `crates/barrage-store/src/lib.rs`, `crates/barrage-store/src/migrations.rs`
 
 **Interfaces:**
-- Consumes: `gitgat_core::{Lock, RepoPath}`
+- Consumes: `barrage_core::{Lock, RepoPath}`
 - Produces: `pub struct Store`; `Store::open(path: &Path) -> Result<Store, StoreError>`; `Store::open_in_memory()`; `touch_recent(&self, path: &Path)`; `recents(&self, limit: usize) -> Vec<RecentRepo { path: PathBuf, last_opened: i64 }>`; `get_setting(&self, key: &str) -> Option<String>`; `set_setting(&self, key: &str, value: &str)`; `journal_append(&self, e: &JournalEntry) -> i64` with `JournalEntry { repo: PathBuf, operation: String, detail: String, outcome: String }`; `replace_lock_cache(&self, repo_id: &str, locks: &[Lock], fetched_at: i64)`; `cached_locks(&self, repo_id: &str) -> (Vec<Lock>, Option<i64> /* fetched_at */)`. All fallible methods return `Result<_, StoreError>`.
 
 - [ ] **Step 1: Write failing tests** — migrations from empty DB set `PRAGMA user_version = 1`; reopening does not re-run them; `recents` ordered by last_opened desc and limited; settings round-trip; journal ids increase; `replace_lock_cache` replaces (not appends) and `cached_locks` returns case-insensitive-unique paths with `fetched_at`; a store file containing anything token-like is impossible by construction (no token column) — assert schema has no column named like `%token%`/`%secret%`/`%pat%`.
