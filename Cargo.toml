@@ -22,3 +22,4 @@ gix = { version = "0.72", default-features = false, features = ["max-performance
 rusqlite = { version = "0.35", features = ["bundled"] }
 thiserror = "2"
 tempfile = "3"
+percent-encoding = "2.3"

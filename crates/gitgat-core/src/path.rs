@@ -60,7 +60,9 @@ impl RepoPath {
         &self.display
     }
 
-    /// Lock-key form: lower-cased display form.
+    /// Lock-key form: the display form lower-cased with Unicode
+    /// `str::to_lowercase`. This is not full case folding (e.g. `ß` is not
+    /// folded to `ss`) and applies no NFC/NFD normalisation.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -162,5 +164,23 @@ mod tests {
         );
         assert_eq!(RepoPath::parse("a/../b"), Err(PathError::ParentTraversal));
         assert_eq!(RepoPath::parse("a\0b"), Err(PathError::Nul));
+    }
+
+    #[test]
+    fn double_dot_inside_a_segment_is_allowed() {
+        let p = RepoPath::parse("a..b").unwrap();
+        assert_eq!(p.as_str(), "a..b");
+    }
+
+    #[test]
+    fn drive_relative_paths_are_absolute() {
+        assert_eq!(RepoPath::parse("C:foo"), Err(PathError::Absolute));
+        assert_eq!(RepoPath::parse("C:"), Err(PathError::Absolute));
+    }
+
+    #[test]
+    fn bare_parent_segments_are_rejected() {
+        assert_eq!(RepoPath::parse(".."), Err(PathError::ParentTraversal));
+        assert_eq!(RepoPath::parse("a/.."), Err(PathError::ParentTraversal));
     }
 }
