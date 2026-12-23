@@ -23,6 +23,22 @@ fn gix_err(e: impl std::fmt::Display) -> GitError {
     GitError::Gix(e.to_string())
 }
 
+fn open(root: &Path) -> Result<gix::Repository, GitError> {
+    // Refuse repositories owned by someone else, like the git CLI does.
+    gix::open_opts(root, gix::open::Options::default().bail_if_untrusted(true)).map_err(gix_err)
+}
+
+/// The commit `HEAD` points at, without walking any history. `None` for an
+/// unborn `HEAD`.
+pub fn head_oid(root: &Path) -> Result<Option<String>, GitError> {
+    let repo = open(root)?;
+    let mut head = repo.head().map_err(gix_err)?;
+    if head.is_unborn() {
+        return Ok(None);
+    }
+    Ok(Some(head.peel_to_commit().map_err(gix_err)?.id.to_string()))
+}
+
 /// Up to `limit` commits reachable from `start`, after skipping `skip`.
 ///
 /// Topological order, newest first: every commit appears before all of its
@@ -35,9 +51,7 @@ pub fn history(
     skip: usize,
     limit: usize,
 ) -> Result<Vec<CommitSummary>, GitError> {
-    // Refuse repositories owned by someone else, like the git CLI does.
-    let repo = gix::open_opts(root, gix::open::Options::default().bail_if_untrusted(true))
-        .map_err(gix_err)?;
+    let repo = open(root)?;
     if start == "HEAD" && repo.head().map_err(gix_err)?.is_unborn() {
         return Ok(Vec::new());
     }
@@ -49,9 +63,40 @@ pub fn history(
         .peel_to_commit()
         .map_err(gix_err)?
         .id;
+    walk(&repo, vec![tip], skip, limit)
+}
 
+/// Like [`history`], from several tips at once (commit ids): the union of
+/// their histories as one topological list without duplicates. Tips are
+/// de-duplicated; an empty list yields an empty result.
+pub fn history_from(
+    root: &Path,
+    tips: &[String],
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<CommitSummary>, GitError> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo = open(root)?;
+    let mut ids: Vec<gix::ObjectId> = Vec::new();
+    for tip in tips {
+        let id = gix::ObjectId::from_hex(tip.as_bytes()).map_err(gix_err)?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    walk(&repo, ids, skip, limit)
+}
+
+fn walk(
+    repo: &gix::Repository,
+    tips: Vec<gix::ObjectId>,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<CommitSummary>, GitError> {
     let walk = repo
-        .rev_walk([tip])
+        .rev_walk(tips)
         .sorting(Sorting::TopoOrder)
         .all()
         .map_err(gix_err)?;

@@ -174,3 +174,64 @@ async fn default_branch_ignores_a_local_branch_named_like_the_remote() {
     repo.git(&["branch", "origin/main", "main"]);
     assert_eq!(cli.default_branch(&cancel).await.unwrap(), "origin/main");
 }
+
+#[test]
+fn history_from_several_tips_is_one_topological_list_without_duplicates() {
+    let repo = TestRepo::new();
+    repo.commit_at("main 2", 1_700_000_100);
+    repo.git(&["switch", "-c", "feature"]);
+    repo.commit_at("feature 1", 1_700_000_200);
+    let feature = repo.commit_at("feature 2", 1_700_000_300);
+    repo.git(&["switch", "main"]);
+    let main = repo.commit_at("main 3", 1_700_000_400);
+
+    let tips = [main.clone(), feature.clone(), main.clone()];
+    let all = barrage_git::history_from(repo.work.path(), &tips, 0, 100).unwrap();
+    let ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "no duplicates: {ids:?}");
+    assert_eq!(
+        ids.len(),
+        5,
+        "initial, main 2, main 3, feature 1, feature 2"
+    );
+    assert!(ids.contains(&feature.as_str()) && ids.contains(&main.as_str()));
+    for (i, c) in all.iter().enumerate() {
+        for p in &c.parents {
+            let at = ids.iter().position(|x| x == p).unwrap();
+            assert!(at > i, "parent {p} must come after its child");
+        }
+    }
+    // Paging is a window over the same order.
+    let page = barrage_git::history_from(repo.work.path(), &tips, 2, 2).unwrap();
+    assert_eq!(page, all[2..4]);
+    assert!(
+        barrage_git::history_from(repo.work.path(), &[], 0, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn head_oid_resolves_without_walking_and_is_none_when_unborn() {
+    let repo = TestRepo::new();
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    assert_eq!(
+        barrage_git::head_oid(repo.work.path()).unwrap().as_deref(),
+        Some(head.as_str())
+    );
+    repo.git(&["checkout", "--detach"]);
+    assert_eq!(
+        barrage_git::head_oid(repo.work.path()).unwrap().as_deref(),
+        Some(head.as_str())
+    );
+    let empty = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(empty.path())
+        .output()
+        .unwrap();
+    assert_eq!(barrage_git::head_oid(empty.path()).unwrap(), None);
+}

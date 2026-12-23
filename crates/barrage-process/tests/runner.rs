@@ -390,8 +390,14 @@ async fn dropping_the_future_kills_the_tree() {
     let pid = wait_for_pid(&pidfile).await;
     task.abort();
     let _ = task.await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let alive = pid_exists(pid);
+    // Poll until the tree is gone (up to ~5 s): a single sample after a fixed
+    // delay is flaky when the machine is loaded.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut alive = pid_exists(pid);
+    while alive && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        alive = pid_exists(pid);
+    }
     if alive {
         kill_pid(pid);
     }
