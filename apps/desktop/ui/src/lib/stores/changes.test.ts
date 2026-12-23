@@ -4,6 +4,8 @@ import type { StatusView } from "../types";
 import { changes } from "./changes.svelte";
 import { repo } from "./repo.svelte";
 
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
 function view(root: string, generation: number, n: number): StatusView {
   return {
     root,
@@ -107,5 +109,78 @@ describe("repo store listeners", () => {
     off();
     await repo.open(MOCK_ROOT);
     expect(calls).toBe(1);
+  });
+});
+
+describe("changes store under watcher churn", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("a slow status still lands while newer refreshes keep arriving", async () => {
+    const { holdMock, mockClean } = await import("../mock");
+    expect(changes.total).toBe(7);
+    mockClean();
+    const releaseFirst = holdMock("get_status");
+    const first = changes.refresh();
+    await tick();
+    // The watcher fires again before the slow status returns.
+    const releaseSecond = holdMock("get_status");
+    const second = changes.refresh();
+    releaseFirst();
+    await first;
+    expect(changes.total).toBe(0);
+    releaseSecond();
+    await second;
+    expect(changes.total).toBe(0);
+    expect(changes.loading).toBe(false);
+  });
+
+  it("keeps at most one follow-up status queued behind the running one", async () => {
+    const { holdMock } = await import("../mock");
+    mockCalls.length = 0;
+    const release = holdMock("get_status");
+    const runs = [changes.refresh(), changes.refresh(), changes.refresh(), changes.refresh()];
+    await tick();
+    expect(mockCalls.filter((c) => c.command === "get_status")).toHaveLength(1);
+    release();
+    await Promise.all(runs);
+    expect(mockCalls.filter((c) => c.command === "get_status")).toHaveLength(2);
+    expect(changes.view?.entries).toHaveLength(7);
+  });
+
+  it("runs stage and unstage one at a time, in the order they were asked", async () => {
+    const { holdMock } = await import("../mock");
+    mockCalls.length = 0;
+    const release = holdMock("stage_paths");
+    const ops = [
+      changes.stage(["Config/DefaultEngine.ini"]),
+      changes.unstage(["Content/Maps/L_HeroLevel.umap"]),
+      changes.stage(["Docs/OldIntro.txt"]),
+    ];
+    await tick();
+    const index = () => mockCalls.filter((c) => c.command === "stage_paths" || c.command === "unstage_paths");
+    expect(index()).toHaveLength(1);
+    expect(changes.busy).toBe(true);
+    release();
+    await Promise.all(ops);
+    expect(index().map((c) => [c.command, c.args.paths])).toEqual([
+      ["stage_paths", ["Config/DefaultEngine.ini"]],
+      ["unstage_paths", ["Content/Maps/L_HeroLevel.umap"]],
+      ["stage_paths", ["Docs/OldIntro.txt"]],
+    ]);
+    expect(changes.busy).toBe(false);
+  });
+
+  it("does not reload the diff when the selected entry is unchanged", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await vi.waitFor(() => expect(changes.diff).not.toBeNull());
+    mockCalls.length = 0;
+    await changes.refresh();
+    await tick();
+    expect(mockCalls.filter((c) => c.command === "file_diff")).toHaveLength(0);
   });
 });

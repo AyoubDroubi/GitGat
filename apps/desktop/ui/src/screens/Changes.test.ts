@@ -154,3 +154,33 @@ describe("Changes screen when the first status fails", () => {
     expect(changes.error).toBeNull();
   });
 });
+
+describe("Changes screen under watcher churn", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("renders a slow status even while refreshes keep being requested", async () => {
+    const { mockClean } = await import("../lib/mock");
+    const { getByText, queryByText } = render(Changes);
+    await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
+    mockClean();
+    const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+    // Each status takes longer than the watcher cadence.
+    let release = holdMock("get_status");
+    void changes.refresh();
+    for (let i = 0; i < 4; i++) {
+      await tick();
+      const next = holdMock("get_status");
+      void changes.refresh();
+      release();
+      release = next;
+    }
+    await waitFor(() => expect(getByText("No changes")).toBeTruthy());
+    expect(queryByText("Changes · 5")).toBeNull();
+    release();
+  });
+});

@@ -813,15 +813,14 @@ const failures = new Map<string, { kind: string; message: string }>();
 /** Makes `command` wait until the returned release is called (tests). */
 export function holdMock(command: string): () => void {
   let release!: () => void;
-  holds.set(
-    command,
-    new Promise<void>((r) => {
-      release = () => {
-        holds.delete(command);
-        r();
-      };
-    }),
-  );
+  const held = new Promise<void>((r) => {
+    release = () => {
+      // A newer hold of the same command stays in place.
+      if (holds.get(command) === held) holds.delete(command);
+      r();
+    };
+  });
+  holds.set(command, held);
   return release;
 }
 

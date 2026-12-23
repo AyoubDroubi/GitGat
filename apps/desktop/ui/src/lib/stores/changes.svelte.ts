@@ -48,12 +48,24 @@ class ChangesStore {
 
   /** Highest generation accepted for the current root. */
   private generation = 0;
-  private statusSeq = 0;
+  /** Bumped by `reset`: status results of an earlier repository are dropped. */
+  private epoch = 0;
+  /** Stamp of the latest status request ("requested-at"; grows per request). */
+  private requested = 0;
+  /** Stamp of the newest status result shown; an older one finishing later is dropped. */
+  private acceptedAt = 0;
+  /** The status request in flight, and the one follow-up queued behind it. */
+  private running: Promise<void> | null = null;
+  private queued: Promise<void> | null = null;
+  /** Stage/unstage/discard run one after another, in the order asked. */
+  private mutations: Promise<void> = Promise.resolve();
+  private pendingMutations = 0;
   private diffSeq = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private unlisten: (() => void) | null = null;
-  /** Entry state when the user asked for the full diff of the selection. */
-  private fullFor: { key: string; sig: string } | null = null;
+  private changeListeners: (() => void)[] = [];
+  /** Selection and entry state the shown diff was loaded for. */
+  private diffFor: { key: string; sig: string } | null = null;
 
   constructor() {
     repo.onOpen((summary) => {
@@ -80,12 +92,15 @@ class ChangesStore {
   reset(): void {
     this.view = null;
     this.generation = 0;
-    this.statusSeq++;
+    this.epoch++;
+    this.acceptedAt = 0;
+    this.running = null;
+    this.queued = null;
     this.diffSeq++;
     this.selected = null;
     this.diff = null;
     this.diffFull = false;
-    this.fullFor = null;
+    this.diffFor = null;
     this.loading = false;
     this.error = null;
   }
@@ -103,23 +118,58 @@ class ChangesStore {
     return true;
   }
 
-  async refresh(): Promise<void> {
-    if (!repo.summary) return;
-    const seq = ++this.statusSeq;
+  /**
+   * Reloads the status. Single-flight like the backend: while one request
+   * runs, every further call shares ONE follow-up request that starts after
+   * it, so continuous watcher events can never starve the list (a slow
+   * status is still shown when it returns), and two status requests of this
+   * store never overlap. Resolves once a status requested after this call
+   * has been handled.
+   */
+  refresh(): Promise<void> {
+    if (!repo.summary) return Promise.resolve();
+    if (!this.running) return this.startStatus();
+    if (!this.queued) {
+      const epoch = this.epoch;
+      const queued = this.running.then(() => {
+        if (this.queued === queued) this.queued = null;
+        if (epoch !== this.epoch || !repo.summary) return;
+        return this.startStatus();
+      });
+      this.queued = queued;
+    }
+    return this.queued;
+  }
+
+  private startStatus(): Promise<void> {
+    const run: Promise<void> = this.fetchStatus().finally(() => {
+      if (this.running === run) this.running = null;
+      if (!this.running && !this.queued) this.loading = false;
+    });
+    this.running = run;
+    return run;
+  }
+
+  /**
+   * One `get_status`. A result is dropped only when it belongs to an earlier
+   * repository or a result requested after it was already shown.
+   */
+  private async fetchStatus(): Promise<void> {
+    const epoch = this.epoch;
+    const at = ++this.requested;
     this.loading = true;
+    const stale = () => epoch !== this.epoch || at < this.acceptedAt;
     try {
       const view = await api.getStatus();
-      if (seq !== this.statusSeq) return;
-      if (!this.accept(view)) return;
+      if (stale() || !this.accept(view)) return;
+      this.acceptedAt = at;
       this.error = null;
       this.reconcileSelection();
       this.reloadDiffAfterRefresh();
     } catch (e) {
-      if (seq !== this.statusSeq) return;
+      if (stale()) return;
       if (this.view) toasts.error(e);
       else this.error = (e as { message?: string }).message ?? String(e);
-    } finally {
-      if (seq === this.statusSeq) this.loading = false;
     }
   }
 
@@ -144,11 +194,24 @@ class ChangesStore {
     off?.();
   }
 
+  /**
+   * Also called after each debounced `repo-changed` (a commit or switch made
+   * outside the app moves the head, branches and history too). Returns an
+   * unsubscribe.
+   */
+  onExternalChange(listener: () => void): () => void {
+    this.changeListeners.push(listener);
+    return () => {
+      this.changeListeners = this.changeListeners.filter((l) => l !== listener);
+    };
+  }
+
   scheduleRefresh(): void {
     if (this.debounce) clearTimeout(this.debounce);
     this.debounce = setTimeout(() => {
       this.debounce = null;
       void this.refresh();
+      for (const l of this.changeListeners) l();
     }, REPO_CHANGED_DEBOUNCE_MS);
   }
 
@@ -179,18 +242,23 @@ class ChangesStore {
     const seq = ++this.diffSeq;
     if (!sel) {
       this.diff = null;
+      this.diffFor = null;
       this.diffLoading = false;
       return;
     }
+    const e = this.entry(sel);
+    const loadedFor = e ? { key: keyOf(sel), sig: signature(e) } : null;
     this.diffLoading = true;
     try {
       const diff = await api.fileDiff(sel.path, sel.side === "staged", full);
       if (seq !== this.diffSeq) return;
       this.diff = diff;
       this.diffFull = full;
+      this.diffFor = loadedFor;
     } catch (e) {
       if (seq !== this.diffSeq) return;
       this.diff = null;
+      this.diffFor = null;
       toasts.error(e);
     } finally {
       if (seq === this.diffSeq) this.diffLoading = false;
@@ -198,24 +266,22 @@ class ChangesStore {
   }
 
   showFullDiff(): Promise<void> {
-    const sel = this.selected;
-    const e = this.entry(sel);
-    this.fullFor = sel && e ? { key: keyOf(sel), sig: signature(e) } : null;
     return this.loadDiff(true);
   }
 
   /**
-   * After a status refresh: an unlimited diff the user asked for is kept
-   * while its entry is unchanged (no re-fetch of a huge diff on every
-   * repo-changed); otherwise the diff reloads capped.
+   * After a status refresh: the shown diff (capped or the full one the user
+   * asked for) is kept while the selected entry's status is unchanged, so a
+   * watcher refresh never re-fetches it; otherwise it reloads capped.
+   * Trade-off: a file edited again without its status letters changing keeps
+   * its old diff until it is selected again.
    */
   private reloadDiffAfterRefresh(): void {
     const sel = this.selected;
     const e = this.entry(sel);
-    const keepFull =
-      !!sel && !!e && this.diffFull && this.fullFor?.key === keyOf(sel) && this.fullFor.sig === signature(e);
-    if (keepFull) return;
-    this.fullFor = null;
+    const unchanged =
+      !!sel && !!e && !!this.diff && this.diffFor?.key === keyOf(sel) && this.diffFor.sig === signature(e);
+    if (unchanged) return;
     void this.loadDiff(false);
   }
 
@@ -254,16 +320,27 @@ class ChangesStore {
     }
   }
 
+  /**
+   * Runs index operations strictly one after another, in the order they were
+   * asked (a quick Space-Space never sends two concurrent `git add`/`reset`),
+   * then refreshes. `busy` stays true until the queue is empty.
+   */
   private async mutate(action: () => Promise<unknown>): Promise<void> {
+    this.pendingMutations++;
     this.busy = true;
+    const previous = this.mutations;
+    let done!: () => void;
+    this.mutations = new Promise<void>((r) => (done = r));
     try {
+      await previous;
       await action();
     } catch (e) {
       toasts.error(e);
     } finally {
-      this.busy = false;
-      await this.refresh();
+      done();
+      if (--this.pendingMutations === 0) this.busy = false;
     }
+    await this.refresh();
   }
 
   /** Keeps the selection on the same file (following it across sections). */
