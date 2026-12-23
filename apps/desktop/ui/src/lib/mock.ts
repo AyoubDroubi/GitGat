@@ -65,6 +65,7 @@ function entry(
     conflicted: false,
     renamedFrom: null,
     lockable,
+    headOid: unstaged === "?" || staged === "A" ? null : mockOid(),
     indexOid: unstaged === "?" ? null : mockOid(),
     worktreeStamp: unstaged === "D" ? null : mockStamp(),
     ...extra,
@@ -885,12 +886,14 @@ export function failMock(command: string, error: { kind: string; message: string
 
 /**
  * Edits a changed file again without changing its status letters, as a save
- * in an editor does (tests). `index: true` stages new content instead.
+ * in an editor does (tests). `index: true` stages new content instead;
+ * `head: true` moves HEAD's blob (a commit made elsewhere) and nothing else.
  */
-export function mockEditFile(path: string, opts: { index?: boolean } = {}): void {
+export function mockEditFile(path: string, opts: { index?: boolean; head?: boolean } = {}): void {
   const e = state.current?.entries.find((x) => x.path === path);
   if (!e) throw new Error(`no mock change ${path}`);
-  if (opts.index) e.indexOid = mockOid();
+  if (opts.head) e.headOid = mockOid();
+  else if (opts.index) e.indexOid = mockOid();
   else e.worktreeStamp = mockStamp();
 }
 

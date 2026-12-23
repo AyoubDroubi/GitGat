@@ -39,11 +39,13 @@
 
   const count = $derived(Math.max(0, end - start));
 
-  function palette(el: HTMLCanvasElement): { lanes: string[]; ground: string } {
+  function palette(el: HTMLCanvasElement): { lanes: string[]; ground: string; font: string } {
     const css = getComputedStyle(el);
     const fallback = css.color || "gray";
     const read = (token: string) => css.getPropertyValue(token).trim() || fallback;
-    return { lanes: LANE_TOKENS.map(read), ground: read("--graph-ground") };
+    const family = css.getPropertyValue("--font-ui").trim() || "sans-serif";
+    const size = css.getPropertyValue("--fs-xs").trim() || "11px";
+    return { lanes: LANE_TOKENS.map(read), ground: read("--graph-ground"), font: `600 ${size} ${family}` };
   }
 
   function draw(el: HTMLCanvasElement): void {
@@ -57,7 +59,7 @@
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, cssHeight);
-    const { lanes, ground } = palette(el);
+    const { lanes, ground, font } = palette(el);
     const colour = (lane: number) => lanes[lane % lanes.length];
     const mid = (i: number) => (i - start) * rowHeight + rowHeight / 2;
     const lastLane = Math.max(0, maxLanes - 1);
@@ -105,7 +107,7 @@
       if (overflow) {
         // The commit sits in a lane past the drawn ones.
         ctx.fillStyle = c;
-        ctx.font = "600 11px Inter, sans-serif";
+        ctx.font = font;
         ctx.fillText("+", x + 8, y + 4);
       }
     }

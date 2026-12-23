@@ -12,9 +12,9 @@ export interface Selection {
 export const REPO_CHANGED_DEBOUNCE_MS = 250;
 
 const keyOf = (s: Selection) => `${s.side}:${s.path}`;
-/** Changes whenever the diff could: letters, the index blob, or a stat of the worktree file. */
+/** Changes whenever the diff could: letters, the HEAD and index blobs, or a stat of the worktree file. */
 const signature = (e: ChangeEntry) =>
-  `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}|${e.indexOid}|${e.worktreeStamp}`;
+  `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}|${e.headOid}|${e.indexOid}|${e.worktreeStamp}`;
 
 function matches(e: ChangeEntry, filter: string): boolean {
   return !filter || e.path.toLowerCase().includes(filter.toLowerCase());
@@ -66,8 +66,12 @@ class ChangesStore {
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private unlisten: (() => void) | null = null;
   private changeListeners: (() => void)[] = [];
-  /** Selection and entry state the shown diff was loaded for. */
-  private diffFor: { key: string; sig: string } | null = null;
+  /**
+   * The latest diff requested (in flight or shown): which entry, its
+   * signature then, and whether it was the full diff. A refresh keeps a full
+   * request for an unchanged entry even before it has arrived.
+   */
+  private diffWanted: { key: string; sig: string; full: boolean } | null = null;
 
   constructor() {
     repo.onOpen((summary) => {
@@ -102,7 +106,7 @@ class ChangesStore {
     this.selected = null;
     this.diff = null;
     this.diffFull = false;
-    this.diffFor = null;
+    this.diffWanted = null;
     this.loading = false;
     this.error = null;
   }
@@ -246,23 +250,24 @@ class ChangesStore {
     const seq = ++this.diffSeq;
     if (!sel) {
       this.diff = null;
-      this.diffFor = null;
+      this.diffWanted = null;
       this.diffLoading = false;
       return;
     }
     const e = this.entry(sel);
     const loadedFor = e ? { key: keyOf(sel), sig: signature(e) } : null;
-    this.diffLoading = true;
+    this.diffWanted = loadedFor ? { ...loadedFor, full } : null;
+    // A background reload swaps the content in place: no busy flicker.
+    if (!background) this.diffLoading = true;
     try {
       const diff = await api.fileDiff(sel.path, sel.side === "staged", full);
       if (seq !== this.diffSeq) return;
       this.diff = diff;
       this.diffFull = full;
-      this.diffFor = loadedFor;
     } catch (e) {
       if (seq !== this.diffSeq) return;
       this.diff = null;
-      this.diffFor = null;
+      this.diffWanted = null;
       toasts.error(e, { background });
     } finally {
       if (seq === this.diffSeq) this.diffLoading = false;
@@ -275,20 +280,17 @@ class ChangesStore {
 
   /**
    * After a status refresh (R12): the capped diff is cheap, so it always
-   * reloads and is never stale. A full diff the user asked for is kept only
-   * while the entry's signature (letters, index oid, worktree mtime+size) is
-   * unchanged; any edit, even one that keeps the letter `M`, reloads capped.
+   * reloads and is never stale. A full diff the user asked for (shown or
+   * still loading) is kept only while the entry's signature (letters, HEAD
+   * and index oids, worktree mtime+size) is unchanged; any edit, even one
+   * that keeps the letter `M`, reloads capped.
    */
   private reloadDiffAfterRefresh(): void {
     const sel = this.selected;
     const e = this.entry(sel);
-    const keepFull =
-      !!sel &&
-      !!e &&
-      !!this.diff &&
-      this.diffFull &&
-      this.diffFor?.key === keyOf(sel) &&
-      this.diffFor.sig === signature(e);
+    const wanted = this.diffWanted;
+    // The full diff shown, or still loading, for this unchanged entry.
+    const keepFull = !!sel && !!e && !!wanted?.full && wanted.key === keyOf(sel) && wanted.sig === signature(e);
     if (keepFull) return;
     void this.loadDiff(false, true);
   }

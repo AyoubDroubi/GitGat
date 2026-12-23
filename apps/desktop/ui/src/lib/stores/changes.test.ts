@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MOCK_ROOT, failMock, mockCalls, mockEditFile, resetMock } from "../mock";
+import { MOCK_ROOT, failMock, holdMock, mockCalls, mockEditFile, resetMock } from "../mock";
 import { toasts } from "./toast.svelte";
 import type { StatusView } from "../types";
 import { changes } from "./changes.svelte";
@@ -19,6 +19,7 @@ function view(root: string, generation: number, n: number): StatusView {
       conflicted: false,
       renamedFrom: null,
       lockable: false,
+      headOid: null,
       indexOid: null,
       worktreeStamp: null,
     })),
@@ -112,6 +113,65 @@ describe("changes store diff reloads", () => {
     await vi.waitFor(() =>
       expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === false)).toBe(true),
     );
+  });
+
+  it("a refresh while a full diff is loading keeps that full load (review fix)", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await vi.waitFor(() => expect(changes.diff?.path).toBe("Config/DefaultEngine.ini"));
+    await vi.waitFor(() => expect(changes.diffLoading).toBe(false));
+    await tick();
+    const release = holdMock("file_diff");
+    mockCalls.length = 0;
+    const full = changes.showFullDiff();
+    await changes.refresh();
+    await changes.refresh();
+    release();
+    await full;
+    await tick();
+    expect(changes.diffFull).toBe(true);
+    expect(changes.diff).not.toBeNull();
+    expect(mockCalls.filter((c) => c.command === "file_diff").map((c) => c.args.full)).toEqual([true]);
+  });
+
+  it("a refresh during a full load reloads capped when the entry changed", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await vi.waitFor(() => expect(changes.diff?.path).toBe("Config/DefaultEngine.ini"));
+    await vi.waitFor(() => expect(changes.diffLoading).toBe(false));
+    await tick();
+    const release = holdMock("file_diff");
+    mockCalls.length = 0;
+    const full = changes.showFullDiff();
+    mockEditFile("Config/DefaultEngine.ini");
+    await changes.refresh();
+    release();
+    await full;
+    await vi.waitFor(() => expect(changes.diffLoading).toBe(false));
+    const calls = mockCalls.filter((c) => c.command === "file_diff").map((c) => c.args.full);
+    expect(calls).toContain(true);
+    expect(calls.at(-1)).toBe(false);
+    expect(changes.diffFull).toBe(false);
+  });
+
+  it("a background capped reload does not flag diffLoading (no button flicker)", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await vi.waitFor(() => expect(changes.diff).not.toBeNull());
+    const release = holdMock("file_diff");
+    await changes.refresh();
+    expect(mockCalls.some((c) => c.command === "file_diff")).toBe(true);
+    expect(changes.diffLoading).toBe(false);
+    release();
+  });
+
+  it("a new HEAD blob (letters unchanged) reloads a full diff capped", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await changes.showFullDiff();
+    mockCalls.length = 0;
+    mockEditFile("Config/DefaultEngine.ini", { head: true });
+    await changes.refresh();
+    await vi.waitFor(() =>
+      expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === false)).toBe(true),
+    );
+    expect(changes.diffFull).toBe(false);
   });
 
   it("a changed entry reloads the diff capped", async () => {

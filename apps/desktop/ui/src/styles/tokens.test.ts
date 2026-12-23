@@ -141,10 +141,16 @@ describe("tokens.css", () => {
     expect(missing).toEqual([]);
   });
 
-  it("the graph reads only Gate lane tokens", () => {
+  it("the graph reads only Gate lane tokens (plus the UI type tokens for its overflow mark)", () => {
     const graph = readFileSync(resolve(__dirname, "../lib/components/GraphCanvas.svelte"), "utf8");
     const names = [...graph.matchAll(/"(--[\w-]+)"/g)].map((m) => m[1]);
-    expect(names).toEqual(["--graph-lane-1", "--graph-lane-2", "--graph-lane-3", "--graph-lane-4", "--graph-ground"]);
+    expect(names.filter((n) => n !== "--font-ui" && n !== "--fs-xs")).toEqual([
+      "--graph-lane-1",
+      "--graph-lane-2",
+      "--graph-lane-3",
+      "--graph-lane-4",
+      "--graph-ground",
+    ]);
   });
 });
 

@@ -34,6 +34,9 @@ pub struct ChangeEntry {
     pub renamed_from: Option<String>,
     /// Always `false` while lockability is unavailable.
     pub lockable: bool,
+    /// Blob id in HEAD (porcelain v2 `hH`); `None` for untracked, conflicted
+    /// and index-new entries.
+    pub head_oid: Option<String>,
     /// Blob id of the index entry (porcelain v2 `hI`); `None` for untracked
     /// and conflicted entries.
     pub index_oid: Option<String>,
@@ -202,6 +205,7 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
         .zip(stamps)
         .map(|(c, worktree_stamp)| ChangeEntry {
             worktree_stamp,
+            head_oid: c.head_oid.clone(),
             index_oid: c.index_oid.clone(),
             staged: c.staged.as_ref().map(|k| letter(k).to_owned()),
             unstaged: c.unstaged.as_ref().map(|k| letter(k).to_owned()),

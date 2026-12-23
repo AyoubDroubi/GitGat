@@ -21,6 +21,9 @@ pub struct FileChange {
     pub staged: Option<ChangeKind>,
     pub unstaged: Option<ChangeKind>,
     pub conflicted: bool,
+    /// Blob id in HEAD (porcelain v2 `hH`); `None` for untracked, unmerged
+    /// and index-new entries. Changes when HEAD moves to another version.
+    pub head_oid: Option<String>,
     /// Blob id of the index entry (porcelain v2 `hI`); `None` for untracked
     /// and unmerged entries. Changes when the staged content changes.
     pub index_oid: Option<String>,
@@ -40,6 +43,7 @@ mod tests {
             }),
             unstaged: Some(ChangeKind::Modified),
             conflicted: false,
+            head_oid: None,
             index_oid: None,
         };
         assert_eq!(change.clone(), change);

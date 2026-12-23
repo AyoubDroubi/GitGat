@@ -173,34 +173,26 @@ async fn status_flags_lockable_files_from_the_default_branch() {
 #[tokio::test]
 async fn status_signature_changes_when_a_modified_file_is_edited_again() {
     let repo = TestRepo::new();
-    repo.write(
-        "notes.txt",
-        b"one
-",
-    );
+    repo.write("notes.txt", b"one\n");
     repo.git(&["add", "--", "notes.txt"]);
     repo.git(&["commit", "-m", "notes"]);
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    repo.write(
-        "notes.txt",
-        b"two
-",
-    );
+    repo.write("notes.txt", b"two\n");
     let first = changes::status(&state).await.unwrap();
     let a = entry(&first, "notes.txt").clone();
     assert_eq!(a.unstaged.as_deref(), Some("M"));
     assert!(a.worktree_stamp.is_some());
     assert_eq!(a.index_oid.as_deref().map(str::len), Some(40));
+    assert_eq!(
+        a.head_oid, a.index_oid,
+        "unstaged edit: HEAD and index hold the same blob"
+    );
 
     // Same status letter, different content and size.
     std::thread::sleep(Duration::from_millis(20));
-    repo.write(
-        "notes.txt",
-        b"three, longer
-",
-    );
+    repo.write("notes.txt", b"three, longer\n");
     let second = changes::status(&state).await.unwrap();
     let b = entry(&second, "notes.txt").clone();
     assert_eq!(b.unstaged.as_deref(), Some("M"));
@@ -222,19 +214,13 @@ async fn status_signature_changes_when_a_modified_file_is_edited_again() {
 #[tokio::test]
 async fn deleted_and_untracked_entries_have_the_expected_signature() {
     let repo = TestRepo::new();
-    repo.write(
-        "gone.txt", b"x
-",
-    );
+    repo.write("gone.txt", b"x\n");
     repo.git(&["add", "--", "gone.txt"]);
     repo.git(&["commit", "-m", "gone"]);
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
     std::fs::remove_file(repo.work.path().join("gone.txt")).unwrap();
-    repo.write(
-        "new.txt", b"new
-",
-    );
+    repo.write("new.txt", b"new\n");
     let view = changes::status(&state).await.unwrap();
     assert_eq!(entry(&view, "gone.txt").worktree_stamp, None);
     assert_eq!(entry(&view, "new.txt").index_oid, None);
@@ -470,6 +456,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             conflicted: false,
             renamed_from: None,
             lockable: false,
+            head_oid: None,
             index_oid: Some("abc".into()),
             worktree_stamp: Some("1:2".into()),
         }],
@@ -483,7 +470,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             "entries": [{
                 "path": "a.txt", "staged": "A", "unstaged": null,
                 "conflicted": false, "renamedFrom": null, "lockable": false,
-                "indexOid": "abc", "worktreeStamp": "1:2"
+                "headOid": null, "indexOid": "abc", "worktreeStamp": "1:2"
             }],
             "lockability": {"state": "ok"}
         })

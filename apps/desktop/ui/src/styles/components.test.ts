@@ -36,3 +36,17 @@ describe("Locks force unlock", () => {
     expect(rule).toMatch(/color:\s*var\(--fg-2\)/);
   });
 });
+
+describe("Gate tokens over ad-hoc values (review round 1)", () => {
+  it("GraphCanvas draws its overflow mark in the UI font and size from tokens, not Inter", () => {
+    const src = readFileSync(join(SRC, "lib", "components", "GraphCanvas.svelte"), "utf8");
+    expect(src).not.toMatch(/Inter/);
+    expect(src).toMatch(/"--font-ui"/);
+    expect(src).toMatch(/"--fs-xs"/);
+  });
+
+  it("lock tints use lock-*-soft, never a color-mix of a lock colour", () => {
+    const offenders = svelteFiles(SRC).filter((f) => /color-mix\([^)]*--lock-/.test(readFileSync(f, "utf8")));
+    expect(offenders.map((f) => f.slice(SRC.length + 1))).toEqual([]);
+  });
+});

@@ -682,7 +682,7 @@
     width: 44px;
     height: 44px;
     border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--lock-theirs) 14%, transparent);
+    background: var(--lock-theirs-soft);
     color: var(--lock-theirs-text);
     display: grid;
     place-items: center;

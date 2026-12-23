@@ -56,6 +56,8 @@ export interface ChangeEntry {
   renamedFrom: string | null;
   /** Always false while lockability is unavailable. */
   lockable: boolean;
+  /** Blob id in HEAD (porcelain v2 `hH`); null for untracked, conflicted, or new in the index. */
+  headOid: string | null;
   /** Blob id of the index entry; null for untracked and conflicted entries. */
   indexOid: string | null;
   /** "<mtime ns>:<size>" of the working-tree file; null when it is missing. */

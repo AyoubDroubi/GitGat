@@ -163,7 +163,7 @@ impl GitCli {
         if top_line.is_empty() || dir_line.is_empty() || common_line.is_empty() {
             return Err(GitError::NotARepository {
                 path: path.to_path_buf(),
-                detail: "git returned an empty top-level or git directory".to_owned(),
+                detail: "git returned an empty top-level, git or common directory".to_owned(),
             });
         }
         // git prints forward slashes on Windows; rebuild with native separators.
