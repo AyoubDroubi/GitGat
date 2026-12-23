@@ -75,6 +75,8 @@ and `confirmed_at`; the rest stays, and it is not announced. A release only remo
   List before believing either.
 - 409 `changed` means the lock is not the one you saw. List and decide again; do not just repeat the
   release with the new `id`.
+- Compare `released` with what was asked for. If a lock changed hands while the release waited, the
+  answer is 200 without that path, and the newer lock stays.
 - Buffer events that arrive while a list is in flight, and apply them after it.
 - An event `kind` you do not know means list again.
 
