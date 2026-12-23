@@ -408,3 +408,80 @@ async fn a_quiet_stream_outlives_the_request_limit_with_keep_alives() {
     let three_intervals = keep_alives[3] - keep_alives[0];
     assert_eq!(three_intervals.as_secs_f64().round(), 45.0);
 }
+
+/// Holds of the fake access: a stream's watch is one, beside the service's own.
+fn holds(server: &Server) -> usize {
+    Arc::strong_count(&server.access)
+}
+
+async fn until_holds(server: &Server, most: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while holds(server) > most {
+        assert!(Instant::now() < deadline, "the watch is still held");
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Far more than the buffers between the server and a client hold, and fewer
+/// events than the hub does.
+fn flood(server: &Server) {
+    let path = "x".repeat(1000);
+    let locks = vec![row(&path); 100];
+    for _ in 0..400 {
+        server.hub.publish(LockEvent::Locked {
+            repo: REPO,
+            locks: locks.clone(),
+        });
+    }
+}
+
+/// A subscribed client that reads nothing more, with its stream backed up, and
+/// the holds that are left once its watch is gone. Its connection stays, with
+/// holds of its own.
+async fn stalled(server: &Server, token: &str) -> (Stream, usize) {
+    let stream = server.subscribe(REPO, token).await;
+    let without_watch = holds(server) - 1;
+    flood(server);
+    (stream, without_watch)
+}
+
+/// Time for the server to fill the buffers. Nothing outside it says when it
+/// has; too short a wait could only let a broken stream pass.
+async fn back_up() {
+    sleep(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_is_released_when_its_token_expires() {
+    let server = server().await;
+    let (_stream, without_watch) = stalled(&server, "brief").await;
+    until_holds(&server, without_watch).await;
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_is_released_when_access_is_lost() {
+    let server = server().await;
+    let (_stream, without_watch) = stalled(&server, "sara").await;
+    back_up().await;
+    server.access.switch(Answer::Lost);
+    until_holds(&server, without_watch).await;
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_is_released_when_the_hub_closes() {
+    let server = server().await;
+    let (_stream, without_watch) = stalled(&server, "sara").await;
+    back_up().await;
+    server.hub.close();
+    until_holds(&server, without_watch).await;
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_a_quiet_repository_is_released() {
+    let server = server_rechecking(Duration::from_secs(300)).await;
+    let idle = holds(&server);
+    let stream = server.subscribe(REPO, "sara").await;
+    assert!(holds(&server) > idle, "the watch cannot be seen");
+    drop(stream);
+    until_holds(&server, idle).await;
+}

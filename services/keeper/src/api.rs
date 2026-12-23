@@ -267,9 +267,11 @@ async fn to_completion<T: Send + 'static>(
 async fn watch(State(state): State<AppState>, caller: Caller) -> Result<Response, ApiError> {
     // Before the client is told `ready`, so that nothing from then on is missed.
     let changes = state.events.subscribe();
+    let closed = state.events.closed();
     state.store.check_enrolled(caller.repo).await?;
     Ok(events::stream(
         changes,
+        closed,
         Watch {
             repo: caller.repo,
             identity: caller.identity,

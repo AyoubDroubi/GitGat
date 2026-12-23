@@ -6,11 +6,15 @@
 //! carries a [`LockEvent`]. After `resync`, or after the stream ends and it has
 //! reconnected, a client lists again.
 //!
+//! A stream is fed by a task of its own, so that it ends on time whether or
+//! not the client reads. Closing the socket of a client that stops reading is
+//! left to connection and write timeouts, settled in Plan 4b before any
+//! deployment.
+//!
 //! Changes made at the same moment can arrive in the other order than they were
 //! committed in. The hub lives in one process, so a change made through another
 //! instance is not announced. A client's periodic list corrects both.
 
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,6 +25,7 @@ use chrono::Utc;
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
@@ -69,6 +74,8 @@ impl LockEvent {
 pub struct EventHub {
     /// `None` once closed.
     sender: Arc<Mutex<Option<broadcast::Sender<LockEvent>>>>,
+    /// Says so to those who are not reading their subscription.
+    closed: watch::Sender<bool>,
 }
 
 impl EventHub {
@@ -76,6 +83,7 @@ impl EventHub {
         let sender = broadcast::Sender::new(CAPACITY);
         Self {
             sender: Arc::new(Mutex::new(Some(sender))),
+            closed: watch::Sender::new(false),
         }
     }
 
@@ -97,6 +105,15 @@ impl EventHub {
     /// Ends every subscription, present and future: for shutdown.
     pub fn close(&self) {
         self.sender().take();
+        self.closed.send_replace(true);
+    }
+
+    /// Returns once the hub is closed, or gone.
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closed = self.closed.subscribe();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
+        }
     }
 
     fn sender(&self) -> MutexGuard<'_, Option<broadcast::Sender<LockEvent>>> {
@@ -109,6 +126,9 @@ impl Default for EventHub {
         Self::new()
     }
 }
+
+/// An event on its way into a response body.
+type Queued = Result<Event, axum::Error>;
 
 /// What keeps one caller's stream open. It holds their token, so it is never
 /// formatted.
@@ -150,10 +170,18 @@ impl Watch {
 }
 
 /// The response of an event stream: `ready`, then the changes of the watched
-/// repository until the watch is over or the hub closes. `changes` must have
-/// been subscribed before anything the caller is told is current.
-pub(crate) fn stream(changes: broadcast::Receiver<LockEvent>, watch: Watch) -> Response {
-    let mut response = Sse::new(events(changes, watch))
+/// repository until the watch is over, the hub closes or the response is
+/// dropped. `changes` must have been subscribed before anything the caller is
+/// told is current, and `closed` comes from the same hub.
+pub(crate) fn stream(
+    changes: broadcast::Receiver<LockEvent>,
+    closed: impl Future<Output = ()> + Send + 'static,
+    watch: Watch,
+) -> Response {
+    // One event of room: the backlog stays in the hub, where it can be dropped.
+    let (body, queued) = mpsc::channel(1);
+    tokio::spawn(feed(changes, closed, watch, body));
+    let mut response = Sse::new(events(queued))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
         .into_response();
     let headers = response.headers_mut();
@@ -166,39 +194,143 @@ pub(crate) fn stream(changes: broadcast::Receiver<LockEvent>, watch: Watch) -> R
     response
 }
 
-fn events(
-    changes: broadcast::Receiver<LockEvent>,
-    watch: Watch,
-) -> impl Stream<Item = Result<Event, axum::Error>> {
-    let repo = watch.repo;
-    let over: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(watch.over());
+/// `ready`, then whatever the feeding task sends.
+fn events(queued: mpsc::Receiver<Queued>) -> impl Stream<Item = Queued> {
     let ready = stream::once(async { Ok(signal("ready")) });
-    ready.chain(stream::unfold(
-        (changes, over),
-        move |(mut changes, mut over)| async move {
-            loop {
-                let received = tokio::select! {
-                    // First: nothing is sent once the watch is over.
-                    biased;
-                    () = &mut over => return None,
-                    received = changes.recv() => received,
-                };
-                let event = match received {
-                    Ok(event) if event.repo() == repo => {
-                        Event::default().event("locks").json_data(&event)
-                    }
-                    Ok(_) => continue,
-                    // The receiver is now at the oldest event still held.
-                    Err(RecvError::Lagged(_)) => Ok(signal("resync")),
-                    Err(RecvError::Closed) => return None,
-                };
-                return Some((event, (changes, over)));
-            }
-        },
-    ))
+    ready.chain(stream::unfold(queued, |mut queued| async move {
+        queued.recv().await.map(|event| (event, queued))
+    }))
+}
+
+/// Passes changes to a response body. Returning drops the watch, with its
+/// token, and the subscription.
+async fn feed(
+    changes: broadcast::Receiver<LockEvent>,
+    closed: impl Future<Output = ()>,
+    watch: Watch,
+    body: mpsc::Sender<Queued>,
+) {
+    let repo = watch.repo;
+    // Raced against the whole of the forwarding, so that a body nobody reads
+    // cannot put off the end.
+    tokio::select! {
+        // In this order: nothing is taken once the watch is over.
+        biased;
+        () = watch.over() => {}
+        () = closed => {}
+        () = body.closed() => {}
+        () = forward(changes, repo, &body) => {}
+    }
+}
+
+/// Sends the changes of `repo` as long as there are any to come.
+async fn forward(
+    mut changes: broadcast::Receiver<LockEvent>,
+    repo: Uuid,
+    body: &mpsc::Sender<Queued>,
+) {
+    loop {
+        let event = match changes.recv().await {
+            Ok(event) if event.repo() == repo => Event::default().event("locks").json_data(&event),
+            Ok(_) => continue,
+            // The receiver is now at the oldest event still held.
+            Err(RecvError::Lagged(_)) => Ok(signal("resync")),
+            Err(RecvError::Closed) => return,
+        };
+        if body.send(event).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// An event that is only its name. Browsers drop one without data.
 fn signal(name: &'static str) -> Event {
     Event::default().event(name).data("{}")
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::access::AccessError;
+
+    struct Reads;
+
+    #[async_trait]
+    impl RepoAccess for Reads {
+        async fn access(&self, _: &Identity, _: &str, _: Uuid) -> Result<Access, AccessError> {
+            Ok(Access::Read)
+        }
+    }
+
+    /// A response that is never read, with what its task holds: the access
+    /// check of its watch and its subscription.
+    fn unread(
+        hub: &EventHub,
+        lifetime: chrono::Duration,
+    ) -> (Response, Arc<dyn RepoAccess>, broadcast::Sender<LockEvent>) {
+        let access: Arc<dyn RepoAccess> = Arc::new(Reads);
+        let watch = Watch {
+            repo: Uuid::nil(),
+            identity: Identity {
+                oid: Uuid::nil(),
+                name: "Sara".into(),
+                expires_at: Utc::now() + lifetime,
+            },
+            bearer: "token".into(),
+            access: access.clone(),
+            recheck: Duration::from_secs(300),
+        };
+        let response = stream(hub.subscribe(), hub.closed(), watch);
+        // Kept past a close, to count the receivers.
+        let sender = hub.sender().clone().expect("the hub is open");
+        // More than the body has room for, so the task is left waiting to send.
+        for _ in 0..3 {
+            hub.publish(LockEvent::Locked {
+                repo: Uuid::nil(),
+                locks: Vec::new(),
+            });
+        }
+        (response, access, sender)
+    }
+
+    async fn released(access: &Arc<dyn RepoAccess>, sender: &broadcast::Sender<LockEvent>) {
+        timeout(Duration::from_secs(10), async {
+            while Arc::strong_count(access) > 1 || sender.receiver_count() > 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the stream's task still holds its watch or subscription");
+    }
+
+    #[tokio::test]
+    async fn expiry_releases_an_unread_stream() {
+        let hub = EventHub::new();
+        let (_response, access, sender) = unread(&hub, chrono::Duration::seconds(1));
+        assert_eq!(sender.receiver_count(), 1);
+        released(&access, &sender).await;
+    }
+
+    #[tokio::test]
+    async fn closing_the_hub_releases_an_unread_stream() {
+        let hub = EventHub::new();
+        let (_response, access, sender) = unread(&hub, chrono::Duration::hours(1));
+        // Let the task get as far as waiting to send.
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(sender.receiver_count(), 1);
+        hub.close();
+        released(&access, &sender).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_response_ends_its_task() {
+        let hub = EventHub::new();
+        let (response, access, sender) = unread(&hub, chrono::Duration::hours(1));
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(sender.receiver_count(), 1);
+        drop(response);
+        released(&access, &sender).await;
+    }
 }
