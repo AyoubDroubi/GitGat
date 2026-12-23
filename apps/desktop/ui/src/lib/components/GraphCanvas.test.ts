@@ -1,6 +1,8 @@
 import { render } from "@testing-library/svelte";
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GraphLayout } from "../graph";
+import { theme } from "../theme.svelte";
 import type { HistoryRow } from "../types";
 import GraphCanvas, { laneX } from "./GraphCanvas.svelte";
 
@@ -98,5 +100,31 @@ describe("GraphCanvas lane overflow", () => {
     const dot = calls.find((c) => c.op === "arc")!;
     expect(dot.args[0]).toBe(laneX(8));
     expect(calls.some((c) => c.op === "fillText")).toBe(true);
+  });
+});
+
+describe("GraphCanvas theme", () => {
+  beforeEach(() => {
+    calls = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () => fakeContext() as unknown as ReturnType<HTMLCanvasElement["getContext"]>,
+    );
+    theme.apply("dark");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    theme.apply("dark");
+  });
+
+  it("redraws (recolours the lanes) when the theme changes", () => {
+    const rows = [row(0, 0), row(1, 1)];
+    const layout = new GraphLayout();
+    layout.append(rows);
+    render(GraphCanvas, { rows, edges: layout.edges, start: 0, end: 2, width: 120 });
+    const before = calls.filter((c) => c.op === "clearRect").length;
+    expect(before).toBe(1);
+    theme.apply("light");
+    flushSync();
+    expect(calls.filter((c) => c.op === "clearRect")).toHaveLength(2);
   });
 });

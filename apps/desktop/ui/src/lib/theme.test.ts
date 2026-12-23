@@ -16,12 +16,20 @@ describe("theme", () => {
     expect(theme.current).toBe("light");
   });
 
-  it("falls back to dark when nothing is stored or the read fails", async () => {
+  it("falls back to dark when nothing (or something unknown) is stored", async () => {
+    theme.apply("light");
     await theme.init();
     expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem(THEME_CACHE_KEY)).toBe("dark");
+  });
+
+  it("keeps the cached theme when the stored setting cannot be read", async () => {
+    theme.apply("light");
     failMock("get_setting", { kind: "sqlite", message: "database is locked" });
     await theme.init();
-    expect(theme.current).toBe("dark");
+    expect(theme.current).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem(THEME_CACHE_KEY)).toBe("light");
   });
 
   it("set applies at once and persists through setSetting", async () => {

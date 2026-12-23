@@ -27,14 +27,18 @@ class ThemeStore {
     }
   }
 
-  /** Reads the stored theme; anything unreadable or unknown means dark. */
+  /**
+   * Reads the stored theme. Nothing stored (or an unknown value) means dark;
+   * a failed read keeps the theme already shown (the boot cache) and leaves
+   * the cache alone, so a locked database never flips a light user to dark.
+   */
   async init(): Promise<void> {
     const seq = this.seq;
     let next: Theme;
     try {
       next = (await api.getSetting("theme")) === "light" ? "light" : "dark";
     } catch {
-      next = "dark";
+      return;
     }
     // A choice the user made while this read was in flight wins.
     if (seq === this.seq) this.apply(next);
