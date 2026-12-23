@@ -14,6 +14,7 @@ gitgat-core = { path = "../gitgat-core" }
 gitgat-process = { path = "../gitgat-process" }
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
+gix = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

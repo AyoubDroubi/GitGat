@@ -13,8 +13,13 @@ pub struct TestRepo {
 }
 
 fn git_in(dir: &Path, home: &Path, args: &[&str]) -> String {
+    git_in_env(dir, home, args, &[])
+}
+
+fn git_in_env(dir: &Path, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     let out = Command::new("git")
         .args(args)
+        .envs(envs.iter().copied())
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
@@ -63,6 +68,21 @@ impl TestRepo {
         let path = self.work.path().join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    /// Like `git`, with extra environment variables (e.g. commit dates).
+    pub fn git_env(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
+        git_in_env(self.work.path(), self.home.path(), args, envs)
+    }
+
+    /// An empty commit with the given author and committer unix time.
+    pub fn commit_at(&self, message: &str, time: i64) -> String {
+        let date = format!("{time} +0000");
+        self.git_env(
+            &["commit", "--allow-empty", "-m", message],
+            &[("GIT_AUTHOR_DATE", &date), ("GIT_COMMITTER_DATE", &date)],
+        );
+        self.git(&["rev-parse", "HEAD"]).trim().to_owned()
     }
 
     /// Runs git in the work tree and returns stdout. Tests only.

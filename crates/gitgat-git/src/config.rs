@@ -1,0 +1,53 @@
+//! Repository defaults: default-branch lookup and large-repo settings.
+
+use gitgat_process::run;
+use tokio_util::sync::CancellationToken;
+
+use crate::{GitCli, GitError};
+
+const NO_DEFAULT_HINT: &str = "git remote set-head origin --auto";
+
+/// Local-config only; never touches global or system config.
+const LARGE_REPO_SETTINGS: [(&str, &str); 4] = [
+    ("feature.manyFiles", "true"),
+    ("core.fsmonitor", "true"),
+    ("core.untrackedCache", "true"),
+    ("index.version", "4"),
+];
+
+impl GitCli {
+    /// The remote default branch as a remote-tracking name, e.g. `origin/main`.
+    pub async fn default_branch(&self, cancel: &CancellationToken) -> Result<String, GitError> {
+        let out = run(
+            self.command()
+                .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+            cancel,
+        )
+        .await?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if out.code != 0 || name.is_empty() {
+            return Err(GitError::NoDefaultBranch {
+                hint: NO_DEFAULT_HINT,
+            });
+        }
+        Ok(name)
+    }
+
+    /// Enables the settings that keep status/checkout fast in very large
+    /// repositories, in this repository's local config only. Note
+    /// `core.fsmonitor=true` starts a daemon on the next status.
+    pub async fn apply_large_repo_settings(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        for (key, value) in LARGE_REPO_SETTINGS {
+            self.run_ok(
+                self.command().args(["config", "--local", key, value]),
+                "git config",
+                cancel,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}

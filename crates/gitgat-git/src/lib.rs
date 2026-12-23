@@ -4,9 +4,12 @@
 //! git can never block on a credential prompt.
 
 mod cli;
+mod config;
 mod error;
+mod history;
 mod porcelain;
 
 pub use cli::{Branch, GitCli};
 pub use error::GitError;
+pub use history::{CommitSummary, history};
 pub use porcelain::parse_porcelain_v2_z;
