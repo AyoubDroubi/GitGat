@@ -88,6 +88,13 @@ impl LockStore {
         Ok(())
     }
 
+    /// Fails with [`StoreError::UnknownRepository`] unless the organization
+    /// has enrolled `repo`.
+    pub async fn check_enrolled(&self, repo: Uuid) -> Result<(), StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        self.require_repository(&mut connection, repo).await
+    }
+
     /// Registers a repository, or updates its name. One that another
     /// organization holds is left alone and reported as unknown.
     pub async fn enroll(&self, repo: Uuid, name: &str) -> Result<(), StoreError> {

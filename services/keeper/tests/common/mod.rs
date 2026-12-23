@@ -35,6 +35,8 @@ const STARTING: &[u8] = b"starting";
 /// Stand-ins for Entra and Azure DevOps. Not every test binary needs them.
 #[allow(dead_code)]
 pub mod fakes {
+    use std::sync::{Mutex, PoisonError};
+
     use async_trait::async_trait;
     use barrage_keeper::access::{Access, AccessError, RepoAccess};
     use barrage_keeper::auth::{AuthError, Identity, TokenVerifier};
@@ -54,15 +56,25 @@ pub mod fakes {
     /// Signed in, but their access cannot be checked.
     const LOST: Uuid = Uuid::from_u128(0x10);
 
-    /// A token is the person's name. `outage` cannot be checked and `hang`
-    /// never gets an answer.
+    /// A token is the person's name. `brief` is Sara's about to expire and
+    /// `stale` is Sara's already expired but within the leeway. `outage` cannot
+    /// be checked and `hang` never gets an answer.
     pub struct FakeVerifier;
 
     #[async_trait]
     impl TokenVerifier for FakeVerifier {
         async fn verify(&self, bearer: &str) -> Result<Identity, AuthError> {
+            let mut lifetime = Duration::hours(1);
             let (oid, name) = match bearer {
                 "sara" => (SARA, "Sara"),
+                "brief" => {
+                    lifetime = Duration::seconds(1);
+                    (SARA, "Sara")
+                }
+                "stale" => {
+                    lifetime = Duration::seconds(-30);
+                    (SARA, "Sara")
+                }
                 "omar" => (OMAR, "Omar"),
                 "admin" => (ADMIN, "Admin"),
                 "stranger" => (STRANGER, "Stranger"),
@@ -74,7 +86,7 @@ pub mod fakes {
             Ok(Identity {
                 oid,
                 name: name.into(),
-                expires_at: Utc::now() + Duration::hours(1),
+                expires_at: Utc::now() + lifetime,
             })
         }
     }
@@ -99,6 +111,62 @@ pub mod fakes {
                 ADMIN => Access::Admin,
                 _ => Access::None,
             })
+        }
+    }
+
+    /// What [`SwitchAccess`] answers from now on.
+    #[derive(Clone, Copy, Default)]
+    pub enum Answer {
+        /// As [`FakeAccess`] does.
+        #[default]
+        Usual,
+        Lost,
+        Fail,
+        Hang,
+        Panic,
+    }
+
+    /// [`FakeAccess`] that can change its answer, and keeps every token it saw.
+    #[derive(Default)]
+    pub struct SwitchAccess {
+        answer: Mutex<Answer>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl SwitchAccess {
+        pub fn switch(&self, answer: Answer) {
+            *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+        }
+
+        /// The `bearer` of every check so far.
+        pub fn seen(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    #[async_trait]
+    impl RepoAccess for SwitchAccess {
+        async fn access(
+            &self,
+            caller: &Identity,
+            bearer: &str,
+            repo: Uuid,
+        ) -> Result<Access, AccessError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(bearer.to_owned());
+            let answer = *self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+            match answer {
+                Answer::Usual => FakeAccess.access(caller, bearer, repo).await,
+                Answer::Lost => Ok(Access::None),
+                Answer::Fail => Err(AccessError),
+                Answer::Hang => std::future::pending().await,
+                Answer::Panic => panic!("secret-panic-text"),
+            }
         }
     }
 }

@@ -1,0 +1,410 @@
+//! The event stream, read from a served router over real connections.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use barrage_keeper::api::{AppState, router};
+use barrage_keeper::events::{EventHub, LockEvent};
+use barrage_keeper::store::{LockRow, LockStore};
+use common::fakes::{Answer, FakeVerifier, REPO, SARA, SwitchAccess, UNENROLLED};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// Only reached when something is broken.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+struct Server {
+    port: u16,
+    app: Router,
+    hub: EventHub,
+    access: Arc<SwitchAccess>,
+    stop: oneshot::Sender<()>,
+    served: JoinHandle<()>,
+}
+
+/// The service on an ephemeral port with `REPO` enrolled, re-checking access
+/// every 100 ms.
+async fn server() -> Server {
+    server_rechecking(Duration::from_millis(100)).await
+}
+
+async fn server_rechecking(access_recheck: Duration) -> Server {
+    let access = Arc::new(SwitchAccess::default());
+    let hub = EventHub::new();
+    let state = AppState {
+        store: LockStore::new(common::pool().await, "contoso".into()),
+        verifier: Arc::new(FakeVerifier),
+        access: access.clone(),
+        events: hub.clone(),
+        access_recheck,
+    };
+    state.store.enroll(REPO, "game").await.unwrap();
+    let app = router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = axum::serve(listener, app.clone()).with_graceful_shutdown(async {
+        let _ = stopped.await;
+    });
+    let served = tokio::spawn(async { serving.await.unwrap() });
+    Server {
+        port,
+        app,
+        hub,
+        access,
+        stop,
+        served,
+    }
+}
+
+/// An open response. HTTP/1.0, so that the body is not chunked and ends when
+/// the connection does.
+struct Stream {
+    status: u16,
+    headers: Vec<String>,
+    body: BufReader<TcpStream>,
+}
+
+impl Server {
+    async fn open(&self, repo: &str, token: Option<&str>) -> Stream {
+        let mut connection = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let authorization = token.map_or(String::new(), |token| {
+            format!("Authorization: Bearer {token}\r\n")
+        });
+        let request = format!("GET /v1/repos/{repo}/events HTTP/1.0\r\n{authorization}\r\n");
+        connection.write_all(request.as_bytes()).await.unwrap();
+        let mut body = BufReader::new(connection);
+        let mut head = Vec::new();
+        loop {
+            let line = line(&mut body).await.expect("the response head ended");
+            if line.is_empty() {
+                break;
+            }
+            head.push(line.to_ascii_lowercase());
+        }
+        let status = head[0].split(' ').nth(1).unwrap().parse().unwrap();
+        Stream {
+            status,
+            headers: head.split_off(1),
+            body,
+        }
+    }
+
+    /// A stream that has said `ready`.
+    async fn subscribe(&self, repo: Uuid, token: &str) -> Stream {
+        let mut stream = self.open(&repo.to_string(), Some(token)).await;
+        assert_eq!(stream.status, 200);
+        assert_eq!(stream.next().await, Some(("ready".into(), json!({}))));
+        stream
+    }
+
+    /// Calls a lock route of `repo` and returns the status.
+    async fn call(&self, method: &str, path: &str, token: &str, body: Value) -> StatusCode {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    async fn lock(&self, repo: Uuid, token: &str, path: &str) -> StatusCode {
+        let url = format!("/v1/repos/{repo}/locks");
+        self.call("POST", &url, token, json!({"paths": [path]}))
+            .await
+    }
+}
+
+/// The next line without its ending. `None` when the connection closed.
+async fn line(body: &mut BufReader<TcpStream>) -> Option<String> {
+    let mut line = String::new();
+    let read = timeout(PATIENCE, body.read_line(&mut line))
+        .await
+        .expect("nothing arrived")
+        .unwrap();
+    (read > 0).then(|| line.trim_end().to_owned())
+}
+
+impl Stream {
+    /// The next event's name and data, keep-alives skipped. `None` at the end.
+    async fn next(&mut self) -> Option<(String, Value)> {
+        let (mut name, mut data) = (None, None);
+        loop {
+            let line = line(&mut self.body).await?;
+            if let Some(value) = line.strip_prefix("event: ") {
+                name = Some(value.to_owned());
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                data = Some(serde_json::from_str(value).unwrap());
+            } else if line.is_empty()
+                && let Some(name) = name.take()
+            {
+                return Some((name, data.expect("an event without data")));
+            }
+        }
+    }
+
+    /// The data of the next event, which must be a `locks` one.
+    async fn locks(&mut self) -> Value {
+        let (name, data) = self.next().await.expect("the stream ended");
+        assert_eq!(name, "locks", "{data}");
+        data
+    }
+
+    async fn ends(mut self) {
+        assert_eq!(self.next().await, None);
+    }
+}
+
+fn row(path: &str) -> LockRow {
+    LockRow {
+        path: path.into(),
+        owner_oid: SARA,
+        owner_name: "Sara".into(),
+        note: None,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+fn locked(path: &str) -> LockEvent {
+    LockEvent::Locked {
+        repo: REPO,
+        locks: vec![row(path)],
+    }
+}
+
+#[tokio::test]
+async fn subscriber_sees_lock_and_unlock() {
+    let server = server().await;
+    let mut stream = server.subscribe(REPO, "omar").await;
+    let url = format!("/v1/repos/{REPO}/locks");
+    assert_eq!(server.lock(REPO, "sara", "Hero.uasset").await, 200);
+    let body = json!({"paths": ["hero.uasset"]});
+    assert_eq!(server.call("DELETE", &url, "sara", body).await, 200);
+    assert_eq!(server.lock(REPO, "sara", "b").await, 200);
+    let body = json!({"paths": ["b"], "reason": "on leave"});
+    let force = format!("{url}/force-unlock");
+    assert_eq!(server.call("POST", &force, "admin", body).await, 200);
+
+    for (kind, path) in [
+        ("locked", "Hero.uasset"),
+        ("unlocked", "Hero.uasset"),
+        ("locked", "b"),
+    ] {
+        let event = stream.locks().await;
+        assert_eq!(event["kind"], kind);
+        assert_eq!(event["repo"], REPO.to_string());
+        assert_eq!(event["locks"][0]["path"], path);
+        assert_eq!(event["locks"][0]["owner_name"], "Sara");
+    }
+    let forced = stream.locks().await;
+    assert_eq!(forced["kind"], "force_unlocked");
+    assert_eq!(forced["by"], "Admin");
+    assert_eq!(forced["reason"], "on leave");
+    assert_eq!(forced["locks"][0]["path"], "b");
+}
+
+#[tokio::test]
+async fn events_do_not_cross_repositories() {
+    let server = server().await;
+    // The fakes grant access to a second repository; an event for it must not
+    // reach the first one's subscriber.
+    let mut stream = server.subscribe(REPO, "sara").await;
+    server.hub.publish(LockEvent::Locked {
+        repo: UNENROLLED,
+        locks: vec![row("elsewhere")],
+    });
+    server.hub.publish(locked("here"));
+    assert_eq!(stream.locks().await["locks"][0]["path"], "here");
+}
+
+#[tokio::test]
+async fn failed_lock_publishes_nothing() {
+    let server = server().await;
+    assert_eq!(server.lock(REPO, "omar", "b").await, 200);
+    let mut stream = server.subscribe(REPO, "sara").await;
+    assert_eq!(server.lock(REPO, "sara", "B").await, 409);
+    // Nor does asking again for what one holds, or releasing what nobody holds.
+    assert_eq!(server.lock(REPO, "omar", "b").await, 200);
+    let url = format!("/v1/repos/{REPO}/locks");
+    let body = json!({"paths": ["nothing"]});
+    assert_eq!(server.call("DELETE", &url, "sara", body).await, 200);
+    assert_eq!(server.lock(REPO, "sara", "c").await, 200);
+    assert_eq!(stream.locks().await["locks"][0]["path"], "c");
+}
+
+#[tokio::test]
+async fn slow_subscriber_gets_resync() {
+    let server = server().await;
+    let mut stream = server.subscribe(REPO, "sara").await;
+    // Nothing here awaits, so on this one-thread runtime the server cannot read
+    // any of them before the buffer of 1,024 has overflowed.
+    for number in 0..1500 {
+        server.hub.publish(locked(&number.to_string()));
+    }
+    assert_eq!(stream.next().await, Some(("resync".into(), json!({}))));
+    for number in 476..1500 {
+        assert_eq!(stream.locks().await["locks"][0]["path"], number.to_string());
+    }
+    server.hub.publish(locked("after"));
+    assert_eq!(stream.locks().await["locks"][0]["path"], "after");
+}
+
+#[tokio::test]
+async fn stream_ends_when_token_expires() {
+    let server = server().await;
+    let started = Instant::now();
+    let stream = server.subscribe(REPO, "brief").await;
+    stream.ends().await;
+    let lasted = started.elapsed();
+    assert!(lasted >= Duration::from_millis(500), "{lasted:?}");
+    assert!(lasted < Duration::from_secs(8), "{lasted:?}");
+}
+
+#[tokio::test]
+async fn a_token_within_the_leeway_gets_ready_and_no_more() {
+    let server = server().await;
+    server.subscribe(REPO, "stale").await.ends().await;
+}
+
+#[tokio::test]
+async fn stream_ends_when_access_is_lost() {
+    let server = server().await;
+    let mut stream = server.subscribe(REPO, "sara").await;
+    // It survives re-checks while access stands.
+    let deadline = Instant::now() + PATIENCE;
+    while server.access.seen().len() < 4 {
+        assert!(Instant::now() < deadline, "access was not re-checked");
+        sleep(Duration::from_millis(10)).await;
+    }
+    server.hub.publish(locked("kept"));
+    assert_eq!(stream.locks().await["locks"][0]["path"], "kept");
+
+    server.access.switch(Answer::Lost);
+    stream.ends().await;
+    // Every check was given the token alone.
+    let seen = server.access.seen();
+    assert!(seen.iter().all(|bearer| bearer == "sara"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn stream_ends_when_access_cannot_be_checked() {
+    let server = server().await;
+    let stream = server.subscribe(REPO, "sara").await;
+    server.access.switch(Answer::Fail);
+    stream.ends().await;
+}
+
+#[tokio::test]
+async fn a_check_that_never_answers_ends_the_stream() {
+    let server = server().await;
+    let stream = server.subscribe(REPO, "sara").await;
+    server.access.switch(Answer::Hang);
+    stream.ends().await;
+}
+
+#[tokio::test]
+async fn a_check_that_never_answers_does_not_delay_expiry() {
+    let server = server().await;
+    let started = Instant::now();
+    let mut stream = server.subscribe(REPO, "brief").await;
+    server.access.switch(Answer::Hang);
+    server.hub.publish(locked("meanwhile"));
+    assert_eq!(stream.locks().await["locks"][0]["path"], "meanwhile");
+    stream.ends().await;
+    // The check's own limit is 10 seconds.
+    assert!(started.elapsed() < Duration::from_secs(8));
+}
+
+#[tokio::test]
+async fn stream_needs_a_token() {
+    let server = server().await;
+    let repo = REPO.to_string();
+    let unenrolled = UNENROLLED.to_string();
+    for (repo, token, status, code) in [
+        (&repo, None, 401, "unauthenticated"),
+        (&repo, Some("forged"), 401, "unauthenticated"),
+        (&repo, Some("stranger"), 404, "not_found"),
+        (&repo, Some("outage"), 503, "unavailable"),
+        (&repo, Some("lost"), 503, "unavailable"),
+        // Access granted, but the service does not know the repository.
+        (&unenrolled, Some("sara"), 404, "not_found"),
+    ] {
+        let mut refused = server.open(repo, token).await;
+        assert_eq!(refused.status, status, "{token:?}");
+        let mut body = String::new();
+        timeout(PATIENCE, refused.body.read_to_string(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"]["code"], code, "{token:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_stream_is_not_cached_or_buffered() {
+    let server = server().await;
+    let stream = server.subscribe(REPO, "sara").await;
+    for header in [
+        "content-type: text/event-stream",
+        "cache-control: no-store",
+        "x-accel-buffering: no",
+    ] {
+        assert!(
+            stream.headers.iter().any(|line| line == header),
+            "{header}: {:?}",
+            stream.headers
+        );
+    }
+}
+
+#[tokio::test]
+async fn closing_the_hub_ends_streams_and_lets_shutdown_finish() {
+    let server = server().await;
+    let stream = server.subscribe(REPO, "sara").await;
+    let _ = server.stop.send(());
+    server.hub.close();
+    stream.ends().await;
+    timeout(PATIENCE, server.served).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_subscription_after_close_ends_too() {
+    let server = server().await;
+    server.hub.close();
+    server.hub.publish(locked("unheard"));
+    server.subscribe(REPO, "sara").await.ends().await;
+}
+
+#[tokio::test]
+async fn a_quiet_stream_outlives_the_request_limit_with_keep_alives() {
+    let server = server_rechecking(Duration::from_secs(300)).await;
+    let mut stream = server.subscribe(REPO, "sara").await;
+    // From here the clock jumps to the next timer whenever all is idle.
+    tokio::time::pause();
+    let mut keep_alives = Vec::new();
+    let mut text = String::new();
+    while keep_alives.len() < 4 {
+        text.clear();
+        assert_ne!(stream.body.read_line(&mut text).await.unwrap(), 0);
+        if text.starts_with(':') {
+            keep_alives.push(Instant::now());
+        }
+    }
+    // Timed from the first: its own timer began in real time.
+    let three_intervals = keep_alives[3] - keep_alives[0];
+    assert_eq!(three_intervals.as_secs_f64().round(), 45.0);
+}

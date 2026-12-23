@@ -103,6 +103,16 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Reports a panic by where it happened only: its message can quote what was
+/// being worked on. Replaces the process's panic hook, so it is for the binary.
+pub fn hide_panic_text() {
+    std::panic::set_hook(Box::new(|panic| {
+        let location = panic.location().map(ToString::to_string);
+        let location = location.as_deref().unwrap_or("unknown");
+        tracing::error!(location, "a panic");
+    }));
+}
+
 /// A database error reduced to a word that is safe to log. Its message and
 /// source can describe the connection.
 pub fn database_cause(error: &sqlx::Error) -> &'static str {

@@ -636,7 +636,12 @@ async fn unlock_waiting_on_a_takeover_spares_the_new_owner() {
 #[tokio::test]
 async fn lock_orders_rows_and_audit_by_bytes() {
     let (store, pool) = enrolled().await;
-    // A language collation puts "é" before "z"; byte order does not.
+    // A language collation puts "é" before "z"; byte order does not. The column
+    // is given one, or a database created with the C locale would pass anyway.
+    sqlx::query("alter table locks alter column path_key type text collate \"und-x-icu\"")
+        .execute(&pool)
+        .await
+        .unwrap();
     let rows = hold(&store, &sara(), &["é", "z"]).await;
     assert_eq!(names(&rows), ["z", "é"]);
     let audited: Vec<String> = sqlx::query_scalar("select path from audit_events order by id")
@@ -644,6 +649,11 @@ async fn lock_orders_rows_and_audit_by_bytes() {
         .await
         .unwrap();
     assert_eq!(audited, ["z", "é"]);
+    let unforced: Vec<String> = sqlx::query_scalar("select path_key from locks order by path_key")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unforced, ["é", "z"], "the check above proves nothing");
 }
 
 #[tokio::test(flavor = "multi_thread")]

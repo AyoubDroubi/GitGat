@@ -12,7 +12,7 @@ use barrage_keeper::access::DenyAll;
 use barrage_keeper::api::{AppState, router};
 use barrage_keeper::auth::{AuthError, EntraVerifier, HttpKeySource};
 use barrage_keeper::config::{Config, ConfigError};
-use barrage_keeper::error::database_cause;
+use barrage_keeper::error::{database_cause, hide_panic_text};
 use barrage_keeper::events::EventHub;
 use barrage_keeper::store::LockStore;
 use sqlx::migrate::MigrateError;
@@ -25,6 +25,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 const MAX_CONNECTIONS: u32 = 10;
+/// How often an open event stream has its access checked again.
+const ACCESS_RECHECK: Duration = Duration::from_secs(5 * 60);
 /// Short, so that a dead database is answered with 503 and not a long wait.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest the requests in flight may hold up a shutdown.
@@ -48,6 +50,7 @@ enum Failure {
 #[tokio::main]
 async fn main() -> ExitCode {
     start_logging();
+    hide_panic_text();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
@@ -100,14 +103,18 @@ async fn run() -> Result<(), Failure> {
         )),
         access: Arc::new(DenyAll),
         events: EventHub::new(),
+        access_recheck: ACCESS_RECHECK,
     };
 
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, config.port)).await?;
     tracing::info!(port = config.port, "listening");
     let (stopping, stopped) = oneshot::channel();
+    let events = state.events.clone();
     let server = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
         shutdown_signal().await;
         tracing::info!("shutting down");
+        // Open event streams would otherwise hold up the shutdown.
+        events.close();
         let _ = stopping.send(());
     });
     tokio::select! {

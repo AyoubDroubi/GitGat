@@ -6,19 +6,23 @@ mod common;
 use std::cell::RefCell;
 use std::io;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use barrage_keeper::access::DenyAll;
 use barrage_keeper::api::{AppState, router};
-use barrage_keeper::events::EventHub;
+use barrage_keeper::error::hide_panic_text;
+use barrage_keeper::events::{EventHub, LockEvent};
 use barrage_keeper::store::LockStore;
-use common::fakes::{FakeAccess, FakeVerifier, OMAR, REPO, SARA, UNENROLLED};
+use common::fakes::{Answer, FakeAccess, FakeVerifier, OMAR, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tower::ServiceExt;
 
@@ -62,6 +66,7 @@ fn state(pool: PgPool) -> AppState {
         verifier: Arc::new(FakeVerifier),
         access: Arc::new(FakeAccess),
         events: EventHub::new(),
+        access_recheck: Duration::from_millis(100),
     }
 }
 
@@ -629,4 +634,208 @@ async fn logs_hold_no_paths_names_tokens_or_ids() {
     ] {
         assert!(!log.contains(secret), "{secret}\n{log}");
     }
+}
+
+#[tokio::test]
+async fn an_unknown_method_is_logged_as_other() {
+    let (app, _pool) = app().await;
+    let method = Method::from_bytes(b"HUNTER2").unwrap();
+    call(&app, method, &locks_url(), "sara", None).await;
+    let log = String::from_utf8(LOG.take()).unwrap();
+    assert!(log.contains("method=other "), "{log}");
+    assert!(!log.contains("HUNTER2"), "{log}");
+}
+
+#[tokio::test]
+async fn repo_access_gets_the_token_without_the_scheme() {
+    let pool = common::pool().await;
+    let access = Arc::new(SwitchAccess::default());
+    let state = AppState {
+        access: access.clone(),
+        ..state(pool)
+    };
+    state.store.enroll(REPO, "game").await.unwrap();
+    let app = router(state);
+    call(&app, Method::GET, &locks_url(), "sara", None).await;
+    assert_eq!(access.seen(), ["sara"]);
+}
+
+/// The lock routes reach the database, which never answers. Real time, so that
+/// the connection is really made first.
+#[tokio::test]
+async fn a_silent_database_gives_503_within_the_limit() {
+    let (pool, _listener) = silent_database().await;
+    let app = router(state(pool));
+    let mut calls = Vec::new();
+    for (method, url, body) in routes(&REPO.to_string()) {
+        let app = app.clone();
+        calls.push(tokio::spawn(async move {
+            let started = Instant::now();
+            let outcome = call(&app, method, &url, "admin", body).await;
+            (outcome, started.elapsed())
+        }));
+    }
+    for finished in calls {
+        let (outcome, took) = finished.await.unwrap();
+        assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+}
+
+/// Stops changes halfway: the audit table is held, so their transactions wait
+/// with rows written and not committed.
+async fn hold_the_audit(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("lock table audit_events in exclusive mode")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    hold
+}
+
+/// Returns once a statement is waiting for a lock.
+async fn until_waiting(pool: &PgPool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while count(
+        pool,
+        "select count(*) from pg_stat_activity \
+         where datname = current_database() and wait_event_type = 'Lock'",
+    )
+    .await
+        == 0
+    {
+        assert!(Instant::now() < deadline, "nothing is waiting");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn next_event(events: &mut broadcast::Receiver<LockEvent>) -> Value {
+    let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
+        .await
+        .expect("no event")
+        .unwrap();
+    serde_json::to_value(event).unwrap()
+}
+
+/// The service with Omar holding `a` and Sara holding `b`, and a subscription.
+async fn watched() -> (Router, PgPool, broadcast::Receiver<LockEvent>) {
+    let pool = common::pool().await;
+    let state = state(pool.clone());
+    state.store.enroll(REPO, "game").await.unwrap();
+    let hub = state.events.clone();
+    let app = router(state);
+    lock(&app, "omar", json!({"paths": ["a"]})).await;
+    lock(&app, "sara", json!({"paths": ["b"]})).await;
+    let events = hub.subscribe();
+    (app, pool, events)
+}
+
+/// One request of each kind that changes something, and the event it makes.
+fn changes() -> [(Method, String, &'static str, Value, &'static str); 3] {
+    let c = json!({"paths": ["c"]});
+    let b = json!({"paths": ["b"]});
+    let a = json!({"paths": ["a"], "reason": "why"});
+    [
+        (Method::POST, locks_url(), "sara", c, "locked"),
+        (Method::DELETE, locks_url(), "sara", b, "unlocked"),
+        (Method::POST, force_url(), "admin", a, "force_unlocked"),
+    ]
+}
+
+fn send(app: &Router, request: Request<Body>) -> JoinHandle<(StatusCode, HeaderMap, Value)> {
+    let app = app.clone();
+    tokio::spawn(async move { answer(&app, request).await })
+}
+
+#[tokio::test]
+async fn an_abandoned_change_is_still_announced() {
+    let (app, pool, mut events) = watched().await;
+    for (method, url, token, body, kind) in changes() {
+        let hold = hold_the_audit(&pool).await;
+        let sent = send(&app, request(method, &url, Some(token), Some(&body)));
+        until_waiting(&pool).await;
+        // What a disconnect does: the request's future is dropped.
+        sent.abort();
+        assert!(sent.await.unwrap_err().is_cancelled());
+        hold.rollback().await.unwrap();
+        assert_eq!(next_event(&mut events).await["kind"], kind);
+    }
+}
+
+#[tokio::test]
+async fn a_timed_out_change_is_answered_on_time_and_still_announced() {
+    let (app, pool, mut events) = watched().await;
+    let hold = hold_the_audit(&pool).await;
+    let started = Instant::now();
+    let sent: Vec<_> = changes()
+        .into_iter()
+        .map(|(method, url, token, body, _)| {
+            send(&app, request(method, &url, Some(token), Some(&body)))
+        })
+        .collect();
+    for answered in sent {
+        let (status, _, body) = answered.await.unwrap();
+        let outcome = (status, body);
+        assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    let took = started.elapsed();
+    assert!(took >= Duration::from_secs(10), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    hold.rollback().await.unwrap();
+    let mut kinds = Vec::new();
+    for _ in 0..3 {
+        kinds.push(next_event(&mut events).await["kind"].clone());
+    }
+    kinds.sort_by_key(ToString::to_string);
+    assert_eq!(kinds, ["force_unlocked", "locked", "unlocked"]);
+}
+
+#[tokio::test]
+async fn a_panic_is_503_and_its_text_is_not_logged() {
+    let pool = common::pool().await;
+    let access = Arc::new(SwitchAccess::default());
+    access.switch(Answer::Panic);
+    let app = router(AppState {
+        access,
+        ..state(pool)
+    });
+    for (method, url, body) in routes(&REPO.to_string()) {
+        let outcome = call(&app, method, &url, "sara", body).await;
+        assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    let log = String::from_utf8(LOG.take()).unwrap();
+    assert!(log.contains("a request handler panicked"), "{log}");
+    assert!(log.contains("status=503"), "{log}");
+    assert!(!log.contains("secret-panic-text"), "{log}");
+}
+
+/// Run by `the_panic_hook_keeps_the_text_off_stderr`, in a process of its own:
+/// the hook is for the whole process.
+#[tokio::test]
+#[ignore = "helper process with the service's panic hook"]
+async fn panic_with_the_hook() {
+    let state = state(common::pool().await);
+    hide_panic_text();
+    let access = Arc::new(SwitchAccess::default());
+    access.switch(Answer::Panic);
+    let app = router(AppState { access, ..state });
+    let (status, _) = call(&app, Method::GET, &locks_url(), "sara", None).await;
+    // No assert: its message would go to the silenced hook.
+    print!("status={status}\n{}", String::from_utf8_lossy(&LOG.take()));
+}
+
+#[test]
+fn the_panic_hook_keeps_the_text_off_stderr() {
+    let helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "panic_with_the_hook", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&helper.stdout);
+    let stderr = String::from_utf8_lossy(&helper.stderr);
+    assert!(helper.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("status=503"), "{stdout}\n{stderr}");
+    // The hook's line says where.
+    assert!(stdout.contains("a panic location="), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("secret-panic-text"), "{stdout}");
+    assert!(!stderr.contains("secret-panic-text"), "{stderr}");
 }
