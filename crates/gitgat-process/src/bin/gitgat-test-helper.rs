@@ -1,17 +1,23 @@
 //! Tiny helper used only by the `gitgat-process` tests.
 //!
-//! Modes: `env <NAME>` prints the variable (empty if unset);
-//! `spawn <ms> <pidfile>` starts a grandchild `sleep`;
+//! Modes: `env <NAME>` prints the variable (`<unset>` if missing);
+//! `spawn <ms> <pidfile>` starts a grandchild `sleep` and waits for it;
+//! `detach <ms> <pidfile>` starts a null-stdio grandchild `sleep` and exits at once;
 //! `sleep <ms> [pidfile]` optionally writes its PID to `pidfile`, then sleeps.
 
 use std::{env, fs, thread, time::Duration};
 
+// `detach` intentionally never waits on its grandchild: it simulates a daemon.
+#[allow(clippy::zombie_processes)]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("env") => {
             let name = args.get(1).expect("env needs a NAME");
-            print!("{}", env::var(name).unwrap_or_default());
+            print!(
+                "{}",
+                env::var(name).unwrap_or_else(|_| "<unset>".to_owned())
+            );
         }
         Some("sleep") => {
             let ms: u64 = args
@@ -32,6 +38,19 @@ fn main() {
                 .spawn()
                 .expect("spawn grandchild");
             grandchild.wait().expect("wait grandchild");
+        }
+        Some("detach") => {
+            // `detach <ms> <pidfile>`: start a grandchild `sleep` with null stdio and
+            // exit at once without waiting, like a daemon that closes its stdio.
+            let ms = args.get(1).expect("detach needs <ms>");
+            let pidfile = args.get(2).expect("detach needs <pidfile>");
+            std::process::Command::new(env::current_exe().expect("exe"))
+                .args(["sleep", ms, pidfile])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn detached");
         }
         _ => {
             eprintln!("usage: gitgat-test-helper env <NAME> | sleep <ms> [pidfile]");

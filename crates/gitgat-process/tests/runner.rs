@@ -32,6 +32,7 @@ async fn sets_prompt_free_environment() {
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GCM_INTERACTIVE", "never"),
         ("LC_ALL", "C"),
+        ("SSH_ASKPASS_REQUIRE", "never"),
     ] {
         let out = run(
             CommandSpec::new(helper(), cwd()).args(["env", name]),
@@ -236,4 +237,84 @@ async fn cancel_kills_grandchildren() {
     // Job object / process group termination is immediate; allow a brief settle.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!pid_exists(pid), "grandchild pid {pid} must be gone");
+}
+
+#[tokio::test]
+async fn askpass_variables_are_blanked_even_if_caller_sets_them() {
+    for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+        let out = run(
+            CommandSpec::new(helper(), cwd())
+                .env(name, "/some/askpass")
+                .args(["env", name]),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("helper runs");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{name}");
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .output();
+}
+
+#[tokio::test]
+async fn background_daemon_does_not_block_or_get_killed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pidfile = dir.path().join("daemon.pid");
+    let started = Instant::now();
+    let result = run(
+        CommandSpec::new(helper(), cwd())
+            .arg("detach")
+            .arg("10000")
+            .arg(&pidfile)
+            .timeout(Duration::from_secs(30)),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "run waited for the daemon"
+    );
+
+    let pid = wait_for_pid(&pidfile).await;
+    let alive = pid_exists(pid);
+    kill_pid(pid);
+    assert!(
+        alive,
+        "detached grandchild must survive a normal completion"
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_future_kills_the_tree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pidfile = dir.path().join("drop.pid");
+    let spec = CommandSpec::new(helper(), cwd())
+        .arg("sleep")
+        .arg("10000")
+        .arg(&pidfile)
+        .timeout(Duration::from_secs(30));
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(async move { run(spec, &cancel).await });
+    let pid = wait_for_pid(&pidfile).await;
+    task.abort();
+    let _ = task.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let alive = pid_exists(pid);
+    if alive {
+        kill_pid(pid);
+    }
+    assert!(
+        !alive,
+        "pid {pid} must be killed when the run future is dropped"
+    );
 }

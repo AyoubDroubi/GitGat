@@ -23,7 +23,10 @@ pub use redact::redact;
 
 /// Environment forced on every child. Applied after caller-supplied variables
 /// so a caller can never re-enable prompts.
-const FORCED_ENV: [(&str, &str); 3] = [
+const FORCED_ENV: [(&str, &str); 6] = [
+    ("SSH_ASKPASS_REQUIRE", "never"),
+    ("GIT_ASKPASS", ""),
+    ("SSH_ASKPASS", ""),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GCM_INTERACTIVE", "never"),
     ("LC_ALL", "C"),
@@ -127,6 +130,12 @@ pub enum ProcessError {
         #[source]
         source: io::Error,
     },
+    #[error("I/O error during {what}: {source}")]
+    Io {
+        what: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("process timed out after {after:?}")]
     Timeout { after: Duration },
     #[error("process was cancelled")]
@@ -140,7 +149,7 @@ pub enum ProcessError {
 }
 
 enum Outcome {
-    Finished(io::Result<std::process::ExitStatus>, Vec<u8>, Vec<u8>),
+    Finished(io::Result<std::process::ExitStatus>),
     TimedOut,
     Cancelled,
 }
@@ -156,8 +165,7 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         for (key, value) in &spec.env {
             command.env(key, value);
         }
@@ -165,6 +173,12 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
             command.env(key, value);
         }
     });
+    // Deliberately NOT using process-wrap's `KillOnDrop` wrapper (and no
+    // kill-on-job-close): on normal completion we must leave background
+    // daemons alone. `git status` with `core.fsmonitor=true` starts
+    // `git fsmonitor--daemon`, which has to outlive the command. The job /
+    // group is used only to kill the tree on timeout, cancellation or when
+    // the `run` future is dropped (see `TreeGuard`).
     #[cfg(windows)]
     {
         wrap.wrap(process_wrap::tokio::CreationFlags(CREATE_NO_WINDOW));
@@ -177,13 +191,57 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
     wrap
 }
 
-async fn read_all<R: AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
-    let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
-        // A read error just ends the capture; the exit status carries the result.
-        let _ = pipe.read_to_end(&mut buf).await;
+/// Owns the spawned child. If dropped while armed (the `run` future was
+/// dropped mid-flight), kills the whole tree.
+struct TreeGuard {
+    child: Box<dyn ChildWrapper>,
+    armed: bool,
+}
+
+impl TreeGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
     }
-    buf
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+/// How long to keep reading a pipe after the direct child has exited. Data the
+/// child wrote is already buffered and arrives immediately; the grace only
+/// matters when a surviving descendant still holds the pipe open (on Windows a
+/// detached grandchild can inherit our pipe handles even with null stdio).
+const POST_EXIT_GRACE: Duration = Duration::from_millis(500);
+
+async fn drain<R: AsyncRead + Unpin>(
+    pipe: &mut Option<R>,
+    buf: &mut Vec<u8>,
+    exited: &CancellationToken,
+) {
+    let Some(pipe) = pipe.as_mut() else {
+        return;
+    };
+    let deadline = async {
+        exited.cancelled().await;
+        tokio::time::sleep(POST_EXIT_GRACE).await;
+    };
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            biased;
+            read = pipe.read_buf(buf) => match read {
+                // EOF or a read error just ends the capture; the exit status carries the result.
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            },
+            () = &mut deadline => break,
+        }
+    }
 }
 
 async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<Vec<u8>>) {
@@ -194,69 +252,103 @@ async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<Vec
     }
 }
 
+fn finish(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: &[u8]) -> Output {
+    Output {
+        code: status.code().unwrap_or(-1),
+        stdout,
+        stderr: redact(&String::from_utf8_lossy(stderr)),
+    }
+}
+
 /// Runs `spec` to completion, timeout or cancellation.
 ///
 /// Returns `Ok(Output)` for any exit code; use [`Output::ensure_success`] to
 /// treat non-zero as an error. On timeout or cancellation the whole process
-/// tree is killed before returning.
-pub async fn run(spec: CommandSpec, cancel: &CancellationToken) -> Result<Output, ProcessError> {
-    let mut child: Box<dyn ChildWrapper> =
-        build_command(&spec)
-            .spawn()
-            .map_err(|source| ProcessError::Spawn {
-                program: spec.program.display().to_string(),
-                source,
-            })?;
+/// tree is killed before returning; dropping the future kills it too.
+///
+/// Completion is defined by the *direct* child exiting plus its stdout/stderr
+/// reaching EOF. Background daemons that the child leaves behind (for example
+/// the git fsmonitor daemon) are left running; they close their stdio, so they
+/// do not block EOF.
+pub async fn run(
+    mut spec: CommandSpec,
+    cancel: &CancellationToken,
+) -> Result<Output, ProcessError> {
+    let child = build_command(&spec)
+        .spawn()
+        .map_err(|source| ProcessError::Spawn {
+            program: spec.program.display().to_string(),
+            source,
+        })?;
+    let mut guard = TreeGuard { child, armed: true };
 
-    let stdin_pipe = child.stdin().take();
-    let stdout_pipe = child.stdout().take();
-    let stderr_pipe = child.stderr().take();
-    let stdin_bytes = spec.stdin.clone();
+    let stdin_pipe = guard.child.stdin().take();
+    let mut stdout_pipe = guard.child.stdout().take();
+    let mut stderr_pipe = guard.child.stderr().take();
+    let stdin_bytes = spec.stdin.take();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let exited = CancellationToken::new();
 
     let outcome = {
         let work = async {
-            let (status, (), stdout, stderr) = tokio::join!(
-                child.wait(),
+            // Wait for the direct child only; the wrapper's own `wait` would
+            // also wait for every descendant in the job / group.
+            let (status, (), (), ()) = tokio::join!(
+                async {
+                    let status = guard.child.inner_mut().wait().await;
+                    exited.cancel();
+                    status
+                },
                 write_stdin(stdin_pipe, stdin_bytes),
-                read_all(stdout_pipe),
-                read_all(stderr_pipe),
+                drain(&mut stdout_pipe, &mut stdout, &exited),
+                drain(&mut stderr_pipe, &mut stderr, &exited),
             );
-            (status, stdout, stderr)
+            status
         };
         tokio::select! {
             biased;
             () = cancel.cancelled() => Outcome::Cancelled,
             () = tokio::time::sleep(spec.timeout) => Outcome::TimedOut,
-            (status, stdout, stderr) = work => Outcome::Finished(status, stdout, stderr),
+            status = work => Outcome::Finished(status),
         }
     };
 
     match outcome {
-        Outcome::Finished(status, stdout, stderr) => {
-            let status = status.map_err(|source| ProcessError::Spawn {
-                program: spec.program.display().to_string(),
+        Outcome::Finished(status) => {
+            guard.disarm();
+            let status = status.map_err(|source| ProcessError::Io {
+                what: "wait for process".to_owned(),
                 source,
             })?;
-            Ok(Output {
-                code: status.code().unwrap_or(-1),
-                stdout,
-                stderr: redact(&String::from_utf8_lossy(&stderr)),
-            })
+            Ok(finish(status, stdout, &stderr))
+        }
+        Outcome::Cancelled => {
+            // Cancel raced with a normal exit: report the finished result.
+            if let Ok(Some(status)) = guard.child.inner_mut().try_wait() {
+                guard.disarm();
+                exited.cancel();
+                tokio::join!(
+                    drain(&mut stdout_pipe, &mut stdout, &exited),
+                    drain(&mut stderr_pipe, &mut stderr, &exited),
+                );
+                return Ok(finish(status, stdout, &stderr));
+            }
+            kill_tree(&mut guard).await;
+            Err(ProcessError::Cancelled)
         }
         Outcome::TimedOut => {
-            kill_tree(child).await;
+            kill_tree(&mut guard).await;
             Err(ProcessError::Timeout {
                 after: spec.timeout,
             })
-        }
-        Outcome::Cancelled => {
-            kill_tree(child).await;
-            Err(ProcessError::Cancelled)
         }
     }
 }
 
 /// Kills the job object / process group and reaps the direct child.
-async fn kill_tree(mut child: Box<dyn ChildWrapper>) {
-    let _ = Box::into_pin(child.kill()).await;
+async fn kill_tree(guard: &mut TreeGuard) {
+    let _ = guard.child.start_kill();
+    let _ = guard.child.inner_mut().wait().await;
+    guard.disarm();
 }

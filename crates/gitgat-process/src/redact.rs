@@ -1,17 +1,21 @@
 //! Secret redaction for process output. Ported from v1 `sanitize` and extended
-//! with authorization headers and bearer tokens.
+//! with URL userinfo, authorization headers, bearer tokens and bare JWTs.
+//!
+//! Every pass builds a new string from slices of its input, so offsets always
+//! refer to the original text and stay on UTF-8 boundaries.
 
 const MASK: &str = "***";
 const TOKEN_PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
 
 /// Masks credentials that git, git-lfs or credential helpers may echo:
-/// GitHub tokens, `user:secret@` URL credentials, `Authorization:` header
-/// values and `Bearer` tokens.
+/// GitHub tokens, URL userinfo, `Authorization:` header values, `Bearer`
+/// tokens and bare JWTs.
 pub fn redact(text: &str) -> String {
     let out = redact_prefixed_tokens(text);
-    let out = redact_url_credentials(&out);
+    let out = redact_url_userinfo(&out);
     let out = redact_authorization_headers(&out);
-    redact_bearer_tokens(&out)
+    let out = redact_bearer_tokens(&out);
+    redact_jwts(&out)
 }
 
 fn is_token_end(c: char) -> bool {
@@ -21,62 +25,64 @@ fn is_token_end(c: char) -> bool {
 fn redact_prefixed_tokens(text: &str) -> String {
     let mut out = text.to_owned();
     for prefix in TOKEN_PREFIXES {
-        let mut cursor = 0;
-        while let Some(relative) = out[cursor..].find(prefix) {
-            let start = cursor + relative;
+        let mut next = String::with_capacity(out.len());
+        let mut pos = 0;
+        while let Some(relative) = out[pos..].find(prefix) {
+            let start = pos + relative;
             let end = out[start..]
                 .find(is_token_end)
                 .map_or(out.len(), |offset| start + offset);
-            out.replace_range(start..end, MASK);
-            cursor = start + MASK.len();
+            next.push_str(&out[pos..start]);
+            next.push_str(MASK);
+            pos = end;
         }
+        next.push_str(&out[pos..]);
+        out = next;
     }
     out
 }
 
-fn redact_url_credentials(text: &str) -> String {
+/// Masks everything between `http(s)://` and `@` when it contains no `/` or
+/// whitespace. A bare token (no colon) is common for PATs, so the colon is optional.
+fn redact_url_userinfo(text: &str) -> String {
     let mut out = text.to_owned();
     for scheme in ["https://", "http://"] {
-        let mut cursor = 0;
-        while let Some(relative) = out[cursor..].find(scheme) {
-            let start = cursor + relative + scheme.len();
+        let mut next = String::with_capacity(out.len());
+        let mut pos = 0;
+        while let Some(relative) = out[pos..].find(scheme) {
+            let start = pos + relative + scheme.len();
             let rest = &out[start..];
-            let Some(at) = rest.find('@') else {
-                break;
-            };
-            let credential = &rest[..at];
-            let is_credential = credential.contains(':')
-                && !credential.contains('/')
-                && !credential.contains(char::is_whitespace);
-            if is_credential {
-                out.replace_range(start..start + at, MASK);
-                cursor = start + MASK.len() + 1;
-            } else {
-                cursor = start;
+            let userinfo_end = rest.find(|c: char| c == '@' || c == '/' || c.is_whitespace());
+            next.push_str(&out[pos..start]);
+            pos = start;
+            if let Some(end) = userinfo_end
+                && end > 0
+                && rest[end..].starts_with('@')
+            {
+                next.push_str(MASK);
+                pos = start + end;
             }
         }
+        next.push_str(&out[pos..]);
+        out = next;
     }
     out
 }
 
 fn redact_authorization_headers(text: &str) -> String {
     const HEADER: &str = "authorization:";
-    let mut out = text.to_owned();
-    let mut cursor = 0;
-    loop {
-        let lower = out.to_ascii_lowercase();
-        let Some(relative) = lower[cursor..].find(HEADER) else {
-            break;
-        };
-        let after_colon = cursor + relative + HEADER.len();
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(relative) = lower[pos..].find(HEADER) {
+        let after_colon = pos + relative + HEADER.len();
         let value_start = after_colon
-            + out[after_colon..]
-                .find(|c: char| c != ' ' && c != '\t')
-                .unwrap_or(out.len() - after_colon);
-        let line_end = out[value_start..]
+            + (text[after_colon..].len()
+                - text[after_colon..].trim_start_matches([' ', '\t']).len());
+        let line_end = text[value_start..]
             .find(['\r', '\n'])
-            .map_or(out.len(), |offset| value_start + offset);
-        let value = &out[value_start..line_end];
+            .map_or(text.len(), |offset| value_start + offset);
+        let value = &text[value_start..line_end];
         // Keep a leading auth scheme word ("Bearer", "Basic", ...) for context.
         let secret_start = match value.split_once(' ') {
             Some((scheme, _)) if scheme.chars().all(|c| c.is_ascii_alphabetic()) => {
@@ -84,38 +90,56 @@ fn redact_authorization_headers(text: &str) -> String {
             }
             _ => value_start,
         };
+        out.push_str(&text[pos..secret_start]);
         if secret_start < line_end {
-            out.replace_range(secret_start..line_end, MASK);
+            out.push_str(MASK);
         }
-        cursor = secret_start + MASK.len();
-        if cursor >= out.len() {
-            break;
-        }
+        pos = line_end;
     }
+    out.push_str(&text[pos..]);
     out
 }
 
 fn redact_bearer_tokens(text: &str) -> String {
     const MARKER: &str = "bearer ";
-    let mut out = text.to_owned();
-    let mut cursor = 0;
-    loop {
-        let lower = out.to_ascii_lowercase();
-        let Some(relative) = lower[cursor..].find(MARKER) else {
-            break;
-        };
-        let start = cursor + relative + MARKER.len();
-        let end = out[start..]
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(relative) = lower[pos..].find(MARKER) {
+        let start = pos + relative + MARKER.len();
+        let end = text[start..]
             .find(is_token_end)
-            .map_or(out.len(), |offset| start + offset);
-        if start < end && &out[start..end] != MASK {
-            out.replace_range(start..end, MASK);
-        }
-        cursor = start + MASK.len().min(out.len() - start);
-        if cursor >= out.len() {
-            break;
+            .map_or(text.len(), |offset| start + offset);
+        out.push_str(&text[pos..start]);
+        out.push_str(if start < end { MASK } else { "" });
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Masks `eyJ<b64url>.<b64url>.<b64url>` (header.payload.signature).
+fn redact_jwts(text: &str) -> String {
+    const START: &str = "eyJ";
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(relative) = text[pos..].find(START) {
+        let start = pos + relative;
+        let run_len = text[start..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .unwrap_or(text.len() - start);
+        let parts: Vec<&str> = text[start..start + run_len].split('.').collect();
+        let is_jwt = parts.len() == 3 && parts[0].len() > START.len() && !parts[1].is_empty();
+        out.push_str(&text[pos..start]);
+        if is_jwt {
+            out.push_str(MASK);
+            pos = start + run_len;
+        } else {
+            out.push_str(START);
+            pos = start + START.len();
         }
     }
+    out.push_str(&text[pos..]);
     out
 }
 
@@ -149,6 +173,35 @@ mod tests {
         assert_eq!(redact(text), text);
         let text = "From https://github.com/org/repo.git";
         assert_eq!(redact(text), text);
+    }
+
+    #[test]
+    fn does_not_panic_on_multibyte_after_empty_values() {
+        for text in [
+            "Authorization: 
+خطأ",
+            "Bearer 
+خطأ",
+            "bearer ,,é tail",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn redacts_token_only_url_userinfo() {
+        let clean = redact("remote: https://abcdef0123456789pat@dev.azure.com/org/proj/_git/repo");
+        assert_eq!(
+            clean,
+            "remote: https://***@dev.azure.com/org/proj/_git/repo"
+        );
+    }
+
+    #[test]
+    fn redacts_bare_jwt() {
+        let jwt = "eyJ0eXAiOiJKV1QifQ.eyJhdWQiOiJ4In0.c2lnLW5hdHVyZV8x";
+        assert_eq!(redact(&format!("token {jwt} end")), "token *** end");
+        assert_eq!(redact("eyJ alone and eyJ.x"), "eyJ alone and eyJ.x");
     }
 
     #[test]
