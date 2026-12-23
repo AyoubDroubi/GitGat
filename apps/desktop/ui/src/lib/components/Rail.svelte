@@ -15,6 +15,7 @@
     { id: "branches", label: "Branches", icon: "branches" },
     { id: "locks", label: "Locks", icon: "locks" },
     { id: "repositories", label: "Repositories", icon: "pulls" },
+    { id: "settings", label: "Settings", icon: "settings" },
   ]);
   const host = $derived(repo.summary ? (remoteHost(repo.summary.remote) ?? "Local repository") : null);
 </script>
@@ -89,7 +90,7 @@
     width: 28px;
     height: 28px;
     border-radius: var(--radius-control);
-    background: var(--signal);
+    background: var(--primary);
     color: var(--ground);
     display: grid;
     place-items: center;
@@ -176,7 +177,7 @@
     color: var(--text-3);
   }
   .count.pill {
-    background: var(--signal);
+    background: var(--primary);
     color: var(--on-signal);
     border-radius: 999px;
     padding: 1px 8px;
@@ -206,7 +207,7 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #5b6675;
+    background: var(--status-off);
   }
   .account {
     display: flex;

@@ -10,8 +10,10 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import { mount } from "svelte";
 import App from "./App.svelte";
+import { theme } from "./lib/theme.svelte";
 
 const target = document.getElementById("app");
 if (!target) throw new Error("#app element missing");
 
-export default mount(App, { target });
+// The stored theme is read once, before the first paint of the app.
+void theme.init().finally(() => mount(App, { target }));

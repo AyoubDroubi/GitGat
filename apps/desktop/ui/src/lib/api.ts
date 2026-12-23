@@ -10,10 +10,13 @@ import type {
   CommitFiles,
   FileDiff,
   HistoryPage,
+  LockRules,
   RecentEntry,
   RemoteBranchView,
   RepoSummary,
+  SettingKey,
   StatusView,
+  ToolVersions,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -119,6 +122,16 @@ export const historyPage = (skip: number, limit: number) =>
 export const commitFiles = (id: string) => call<CommitFiles>("commit_files", { id });
 export const commitFileDiff = (id: string, path: string, full = false) =>
   call<FileDiff>("commit_file_diff", { id, path, full });
+
+// ---- locks and settings ----------------------------------------------------
+
+/** Lockable patterns of the default branch's root `.gitattributes`. */
+export const lockRules = () => call<LockRules>("lock_rules");
+export const toolVersions = () => call<ToolVersions>("tool_versions");
+/** Writes fsmonitor / untracked-cache / index v4 / manyFiles to the local config. */
+export const applyLargeRepoSettings = () => call<null>("apply_large_repo_settings");
+export const getSetting = (key: SettingKey) => call<string | null>("get_setting", { key });
+export const setSetting = (key: SettingKey, value: string) => call<null>("set_setting", { key, value });
 
 // ---- events and dialogs ----------------------------------------------------
 

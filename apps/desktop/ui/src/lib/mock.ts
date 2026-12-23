@@ -12,11 +12,13 @@ import type {
   HistoryPage,
   HistoryRow,
   LockabilityState,
+  LockRules,
   RefLabel,
   RemoteBranchView,
   RecentEntry,
   RepoSummary,
   StatusView,
+  ToolVersions,
 } from "./types";
 
 export const MOCK_ROOT = "D:\\Projects\\ShafaqGame";
@@ -35,6 +37,8 @@ interface MockRepo {
   refs: Map<string, StoredRef[]>;
   /** Files of commits made in the preview (others are generated). */
   commitFiles: Map<string, CommitFile[]>;
+  /** `lock_rules` answer, or the error it fails with. */
+  lockRules: LockRules | { kind: string; message: string };
 }
 
 interface MockState {
@@ -42,6 +46,9 @@ interface MockState {
   recents: RecentEntry[];
   current: MockRepo | null;
   generation: number;
+  /** `get_setting` / `set_setting` store. */
+  settings: Map<string, string>;
+  tools: ToolVersions;
 }
 
 function entry(
@@ -299,6 +306,18 @@ function fixture(): MockState {
     ],
     commitFiles: new Map(),
     remotes: [],
+    // The Locks artboard: two of yours, two of Sara's, one stale of Omar's.
+    lockRules: {
+      patterns: ["*.uasset", "*.umap"],
+      source: "origin/main",
+      mockLocks: [
+        { path: "Content/Maps/L_HeroLevel.umap", owner: null, age: "3h", stale: false },
+        { path: "Content/Blueprints/BP_HeroDoor.uasset", owner: null, age: "3h", stale: false, newFile: true },
+        { path: "Content/Blueprints/AI/BP_Enemy_Archer.uasset", owner: "Sara Haddad", age: "2h", stale: false },
+        { path: "Content/Maps/L_Forest.umap", owner: "Sara Haddad", age: "1 day", stale: false },
+        { path: "Content/Materials/M_Water.uasset", owner: "Omar Saleh", age: "9 days", stale: true },
+      ],
+    },
     ...historyRows(now),
   };
   const tools: MockRepo = {
@@ -318,6 +337,7 @@ function fixture(): MockState {
     branches: [branch("main", null, 0, 0, true)],
     commitFiles: new Map(),
     remotes: [],
+    lockRules: { kind: "no_default_branch", message: "origin/HEAD is not set, so the default branch is unknown" },
     ...historyRows(now, 4),
   };
   tools.refs = new Map([[tools.history[0].id, [{ name: "main", kind: "local" }]]]);
@@ -334,7 +354,18 @@ function fixture(): MockState {
     ],
     current: null,
     generation: 0,
+    settings: new Map(),
+    tools: { git: "2.47.1.windows.1", gitLfs: "3.5.1" },
   };
+}
+
+/** Settings the backend accepts, with their values (`settings.rs`). */
+const ALLOWED_SETTINGS: Record<string, readonly string[]> = { theme: ["dark", "light"] };
+
+function settingKey(args: Record<string, unknown>): string {
+  const key = str(args, "key");
+  if (!(key in ALLOWED_SETTINGS)) fail("invalid_input", `unknown setting \`${key}\``);
+  return key;
 }
 
 let state: MockState = fixture();
@@ -713,6 +744,35 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     return { rows, hasMore: skip + limit < r.history.length } satisfies HistoryPage;
   },
+
+  lock_rules() {
+    const r = repoOrFail();
+    if ("kind" in r.lockRules) fail(r.lockRules.kind, r.lockRules.message);
+    return clone(r.lockRules) satisfies LockRules;
+  },
+
+  tool_versions() {
+    return clone(state.tools) satisfies ToolVersions;
+  },
+
+  apply_large_repo_settings() {
+    repoOrFail();
+    return null;
+  },
+
+  get_setting(args) {
+    return state.settings.get(settingKey(args)) ?? null;
+  },
+
+  set_setting(args) {
+    const key = settingKey(args);
+    const value = str(args, "value");
+    if (!ALLOWED_SETTINGS[key].includes(value)) {
+      fail("invalid_input", `\`${value}\` is not a valid value for \`${key}\``);
+    }
+    state.settings.set(key, value);
+    return null;
+  },
 };
 
 const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
@@ -773,6 +833,22 @@ export function failMock(command: string, error: { kind: string; message: string
 /** Empties the working-tree changes of the open fixture (tests). */
 export function mockClean(): void {
   if (state.current) state.current.entries = [];
+}
+
+/**
+ * Drops the mock-only lock data of the open fixture (`mockLocks`,
+ * `lockOwner`), so screens render exactly what the Rust backend sends today.
+ */
+export function mockRealLocks(): void {
+  const r = state.current;
+  if (!r) return;
+  if (!("kind" in r.lockRules)) delete r.lockRules.mockLocks;
+  for (const e of r.entries) delete e.lockOwner;
+}
+
+/** Replaces the `tool_versions` answer (tests). */
+export function mockToolVersions(tools: ToolVersions): void {
+  state.tools = { ...tools };
 }
 
 /** Answers `command` like the Rust backend would. */

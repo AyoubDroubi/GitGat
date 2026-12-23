@@ -322,6 +322,8 @@
     flex-direction: column;
     background: var(--panel);
     min-height: 0;
+    /* A long commit message pushes the file list down: the column scrolls. */
+    overflow-y: auto;
   }
   .diff-panel {
     flex: 0 0 45%;

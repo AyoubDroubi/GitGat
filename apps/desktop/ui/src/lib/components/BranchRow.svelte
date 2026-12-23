@@ -250,13 +250,13 @@
     background: var(--surface-raised);
   }
   .primary {
-    background: var(--signal);
-    border-color: var(--signal);
+    background: var(--primary);
+    border-color: var(--primary);
     color: var(--on-signal);
     font-weight: 700;
   }
   .primary:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   .quiet {
     background: transparent;

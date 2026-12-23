@@ -91,3 +91,25 @@ describe("history refresh keeps what was loaded", () => {
     expect(mockCalls.some((c) => c.command === "commit_files" && c.args.id === history.rows[1].id)).toBe(true);
   });
 });
+
+describe("history refresh and a selection made meanwhile", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    history.reset();
+  });
+
+  it("keeps the commit the user selected while the refresh was loading", async () => {
+    const { holdMock } = await import("../mock");
+    await history.load();
+    history.select(2);
+    const release = holdMock("history_page");
+    const refreshing = history.refresh();
+    history.select(7);
+    const picked = history.selected!.id;
+    release();
+    await refreshing;
+    expect(history.selected?.id).toBe(picked);
+    expect(history.selectedIndex).toBe(7);
+  });
+});

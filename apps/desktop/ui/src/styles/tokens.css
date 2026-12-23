@@ -23,6 +23,11 @@
   --modified: #e3b341;
   --row-selected: #1b2530;
 
+  /* Signal roles: text in the signal colour, and filled primary buttons. */
+  --signal-text: #5ec4b6;
+  --primary: #5ec4b6;
+  --primary-hover: #8adbd0;
+
   /* Derived surfaces and states (design canvas values). */
   --nav-active: #1f2a33;
   --repo-tile: #263241;
@@ -35,7 +40,11 @@
   --danger-line: #3a2a2a;
   --lock-mine-bg: rgba(110, 168, 254, 0.14);
   --lock-theirs-bg: rgba(240, 163, 94, 0.14);
+  --lock-theirs-row: rgba(240, 163, 94, 0.06);
+  --lock-theirs-line: #4a3424;
   --stale-bg: #1e2630;
+  --status-off: #5b6675;
+  --backdrop: rgba(0, 0, 0, 0.55);
   --diff-added-bg: rgba(63, 185, 80, 0.11);
   --diff-deleted-bg: rgba(244, 112, 103, 0.1);
   --diff-added-text: #8fdc9c;
@@ -49,20 +58,43 @@
   --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
 }
 
+/*
+ * Light: anchored on the Theme artboard's light sample (ground, surface,
+ * line, text, signal, lock chips, modified); the rest is derived so every
+ * text/background pair reaches 4.5:1 (styles/contrast.test.ts).
+ */
 [data-theme="light"] {
   color-scheme: light;
 
   --ground: #f7f8fa;
+  --rail: #eef1f5;
+  --panel: #fbfcfd;
   --surface: #ffffff;
+  --surface-raised: #f0f3f6;
   --line: #dde2e8;
+  --line-strong: #cdd4dc;
   --text: #1a2028;
+  --text-2: #36414e;
+  --text-3: #4a5563;
+  --text-4: #57636f;
   --signal: #0f8a7c;
+  --signal-hover: #0a6a60;
+  --lock-mine: #2f6fd6;
   --lock-mine-text: #1f5fbf;
+  --lock-theirs: #c76a1a;
   --lock-theirs-text: #9a4a0b;
+  --added: #1a7f37;
+  --deleted: #c0212c;
   --modified: #9a6700;
+  --row-selected: #f3f8fc;
 
-  --nav-active: #e6ebf0;
-  --repo-tile: #e8eef5;
+  /* #0F8A7C reaches only 4.2:1 with white text, so text and fills go darker. */
+  --signal-text: #0b7468;
+  --primary: #0c7a6e;
+  --primary-hover: #0a6a60;
+
+  --nav-active: #e3e9ef;
+  --repo-tile: #e3ebf3;
   --on-signal: #ffffff;
   --field: #ffffff;
   --field-line: #c9d1da;
@@ -72,7 +104,11 @@
   --danger-line: #f1c4c0;
   --lock-mine-bg: #e3eeff;
   --lock-theirs-bg: #fcebdc;
+  --lock-theirs-row: #fdf5ee;
+  --lock-theirs-line: #e7c4a5;
   --stale-bg: #eef1f4;
+  --status-off: #8792a1;
+  --backdrop: rgba(26, 32, 40, 0.35);
   --diff-added-bg: rgba(26, 127, 55, 0.1);
   --diff-deleted-bg: rgba(207, 34, 46, 0.08);
   --diff-added-text: #116329;

@@ -18,7 +18,8 @@
     | "file"
     | "caret-down"
     | "copy"
-    | "check";
+    | "check"
+    | "settings";
 </script>
 
 <script lang="ts">
@@ -99,5 +100,8 @@
     <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1H3.5a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
   {:else if name === "check"}
     <path d="m3.5 8.5 3 3 6-7" />
+  {:else if name === "settings"}
+    <circle cx="8" cy="8" r="2" />
+    <path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2" />
   {/if}
 </svg>

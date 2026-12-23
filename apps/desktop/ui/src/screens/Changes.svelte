@@ -9,7 +9,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { splitPath } from "../lib/format";
+  import { lockabilityWarning, splitPath } from "../lib/format";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -50,8 +50,6 @@
     (changes.view?.entries ?? []).filter((e) => e.staged !== null && e.lockable).length,
   );
 
-  const bannerText = (message: string) =>
-    `Protected-file rules unavailable: ${message}. Lockable files can't be detected; commits of binary assets are not protected.`;
   const owner = $derived(selectedEntry?.lockOwner ?? null);
   const ownerFirst = $derived(owner?.name.split(" ")[0] ?? "");
 
@@ -182,7 +180,7 @@
         {#if lockability?.state === "unavailable"}
           <div class="banner" role="alert">
             <Icon name="alert" size={16} />
-            <span>{bannerText(lockability.message)}</span>
+            <span>{lockabilityWarning(lockability.message)}</span>
           </div>
         {/if}
 
@@ -640,7 +638,7 @@
     border-radius: var(--radius-panel);
   }
   .confirm::backdrop {
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--backdrop);
   }
   .confirm h2 {
     margin: 0 0 8px;

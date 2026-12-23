@@ -72,14 +72,14 @@
     background: var(--surface-raised);
   }
   .primary {
-    background: var(--signal);
-    border-color: var(--signal);
+    background: var(--primary);
+    border-color: var(--primary);
     color: var(--on-signal);
     font-weight: 700;
     padding: 7px 16px;
   }
   .primary:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   .btn:disabled {
     cursor: not-allowed;

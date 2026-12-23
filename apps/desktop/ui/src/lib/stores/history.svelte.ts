@@ -177,7 +177,6 @@ class HistoryStore {
   private async fetchRows(skip: number, count: number, append: boolean): Promise<void> {
     if (!repo.summary) return;
     const seq = this.seq;
-    const keep = this.selected?.id ?? null;
     try {
       const got: HistoryRow[] = [];
       let hasMore = true;
@@ -188,6 +187,8 @@ class HistoryStore {
         hasMore = page.hasMore;
         if (page.rows.length === 0) break;
       }
+      // Read after the awaits: a commit selected while the pages loaded wins.
+      const keep = this.selected?.id ?? null;
       if (!append) this.layout.reset();
       this.layout.append(got);
       this.rows = append ? [...this.rows, ...got] : got;

@@ -173,6 +173,7 @@
 
 <style>
   .head {
+    flex: none;
     padding: 20px;
     display: flex;
     flex-direction: column;
@@ -274,7 +275,8 @@
     flex-direction: column;
     gap: 6px;
     flex: 1;
-    min-height: 0;
+    /* Keeps room for the list when a long message fills the column. */
+    min-height: 180px;
   }
   .files-label {
     padding: 0 8px;

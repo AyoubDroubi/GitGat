@@ -103,15 +103,15 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    background: var(--signal);
-    border: 1px solid var(--signal);
+    background: var(--primary);
+    border: 1px solid var(--primary);
     border-radius: var(--radius-control);
     padding: 8px 16px;
     color: var(--on-signal);
     font-weight: 700;
   }
   .primary:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   .primary:disabled {
     opacity: 0.6;
@@ -212,7 +212,7 @@
     padding: 3px 8px;
     font-size: 11px;
     font-weight: 600;
-    color: var(--signal);
+    color: var(--signal-text);
     border: 1px solid var(--row-selected-line);
   }
   .when {

@@ -18,6 +18,11 @@ export function splitPath(path: string): { folder: string; name: string } {
   return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) };
 }
 
+/** Banner shown on Changes and Locks while lockability can't be resolved. */
+export function lockabilityWarning(message: string): string {
+  return `Protected-file rules unavailable: ${message}. Lockable files can't be detected; commits of binary assets are not protected.`;
+}
+
 /** "Commit 1 file to main", "Commit 2 files to feature/x". */
 export function commitLabel(count: number, branch: string | null): string {
   const files = count === 1 ? "file" : "files";

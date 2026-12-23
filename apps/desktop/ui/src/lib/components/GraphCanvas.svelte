@@ -5,6 +5,7 @@
 <script lang="ts">
   import { laneX, ROW_HEIGHT } from "../graph";
   import type { Edge } from "../graph";
+  import { theme } from "../theme.svelte";
   import type { HistoryRow } from "../types";
 
   let {
@@ -111,8 +112,8 @@
   }
 
   $effect(() => {
-    // Redraw whenever the window, the rows, their edges or the size change.
-    void [rows, edges, start, end, width, rowHeight];
+    // Redraw whenever the window, the rows, their edges, the size or the theme change.
+    void [rows, edges, start, end, width, rowHeight, theme.current];
     if (canvas) draw(canvas);
   });
 </script>

@@ -118,7 +118,7 @@
     color: var(--text-4);
   }
   .commit {
-    background: var(--signal);
+    background: var(--primary);
     border: 0;
     border-radius: var(--radius-control);
     padding: 10px;
@@ -129,7 +129,7 @@
     white-space: nowrap;
   }
   .commit:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   .commit:disabled {
     background: var(--surface-raised);

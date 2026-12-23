@@ -1,4 +1,4 @@
-export type Route = "changes" | "history" | "branches" | "locks" | "repositories";
+export type Route = "changes" | "history" | "branches" | "locks" | "repositories" | "settings";
 
 export const routes: readonly Route[] = [
   "changes",
@@ -6,6 +6,7 @@ export const routes: readonly Route[] = [
   "branches",
   "locks",
   "repositories",
+  "settings",
 ];
 
 class RouteStore {

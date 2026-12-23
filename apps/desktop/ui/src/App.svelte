@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import EmptyState from "./lib/components/EmptyState.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
   import { route } from "./lib/route.svelte";
@@ -10,22 +9,9 @@
   import Branches from "./screens/Branches.svelte";
   import Changes from "./screens/Changes.svelte";
   import History from "./screens/History.svelte";
+  import Locks from "./screens/Locks.svelte";
   import Repositories from "./screens/Repositories.svelte";
-
-  const titles = {
-    changes: "Changes",
-    history: "History",
-    branches: "Branches",
-    locks: "Locks",
-    repositories: "Repositories",
-  } as const;
-  const icons = {
-    changes: "changes",
-    history: "history",
-    branches: "branches",
-    locks: "locks",
-    repositories: "pulls",
-  } as const;
+  import Settings from "./screens/Settings.svelte";
 
   let { runtimeMissing = api.runtimeMissing() }: { runtimeMissing?: boolean } = $props();
 
@@ -62,17 +48,12 @@
       <History />
     {:else if route.current === "branches"}
       <Branches />
+    {:else if route.current === "locks"}
+      <Locks />
     {:else if route.current === "repositories"}
       <Repositories />
     {:else}
-      <div class="placeholder">
-        <h1>{titles[route.current]}</h1>
-        <EmptyState
-          icon={icons[route.current]}
-          title="{titles[route.current]} arrives in the next step"
-          body={repo.summary ? undefined : "Open a local repository to get started."}
-        />
-      </div>
+      <Settings />
     {/if}
   </main>
 </div>
@@ -112,16 +93,5 @@
     min-width: 0;
     background: var(--panel);
     overflow: hidden;
-  }
-  .placeholder {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    padding: 24px;
-  }
-  h1 {
-    margin: 0 0 8px;
-    font-size: 20px;
-    font-weight: 700;
   }
 </style>

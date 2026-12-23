@@ -5,3 +5,4 @@ pub mod branches;
 pub mod changes;
 pub mod history;
 pub mod repo;
+pub mod settings;

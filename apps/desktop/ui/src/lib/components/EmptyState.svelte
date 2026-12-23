@@ -62,7 +62,7 @@
   }
   button {
     margin-top: 12px;
-    background: var(--signal);
+    background: var(--primary);
     border: 0;
     border-radius: var(--radius-control);
     padding: 9px 16px;
@@ -70,7 +70,7 @@
     font-weight: 700;
   }
   button:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   button:disabled {
     opacity: 0.6;

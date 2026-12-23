@@ -12,6 +12,7 @@ use crate::{
         changes::{self, StatusView},
         history::{self, HistoryPage},
         repo::{self, RecentEntry, RepoSummary},
+        settings::{self, LockRules, ToolVersions},
     },
     error::ApiError,
     state::AppState,
@@ -151,4 +152,36 @@ pub async fn commit_file_diff(
     full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
     history::file_diff(&state, &id, &path, full.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn lock_rules(state: State<'_, AppState>) -> Result<LockRules, ApiError> {
+    settings::lock_rules(&state).await
+}
+
+#[tauri::command]
+pub async fn tool_versions(state: State<'_, AppState>) -> Result<ToolVersions, ApiError> {
+    settings::tool_versions(&state).await
+}
+
+#[tauri::command]
+pub async fn apply_large_repo_settings(state: State<'_, AppState>) -> Result<(), ApiError> {
+    settings::apply_large_repo_settings(&state).await
+}
+
+#[tauri::command]
+pub async fn get_setting(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Option<String>, ApiError> {
+    settings::get_setting(&state, &key).await
+}
+
+#[tauri::command]
+pub async fn set_setting(
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<(), ApiError> {
+    settings::set_setting(&state, &key, &value).await
 }

@@ -448,15 +448,15 @@
     background: var(--surface-raised);
   }
   .primary {
-    background: var(--signal);
-    border-color: var(--signal);
+    background: var(--primary);
+    border-color: var(--primary);
     color: var(--on-signal);
     font-weight: 700;
     font-size: 13px;
     padding: 8px 16px;
   }
   .primary:hover:not(:disabled) {
-    background: var(--signal-hover);
+    background: var(--primary-hover);
   }
   .btn:disabled {
     cursor: not-allowed;
@@ -482,7 +482,7 @@
     border-radius: var(--radius-panel);
   }
   .dialog::backdrop {
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--backdrop);
   }
   .dialog h2 {
     margin: 0 0 12px;

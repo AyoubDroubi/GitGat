@@ -54,7 +54,7 @@ pub async fn list(state: &AppState) -> Result<Vec<BranchView>, ApiError> {
         .iter()
         .filter_map(|b| tips.get(&b.name).cloned())
         .collect();
-    let summaries = tip_summaries(&repo, ids).await?;
+    let summaries = tip_summaries(&repo, ids).await;
     let mut branches: Vec<BranchView> = local
         .into_iter()
         .map(|b| BranchView {
@@ -71,16 +71,25 @@ pub async fn list(state: &AppState) -> Result<Vec<BranchView>, ApiError> {
     Ok(branches)
 }
 
-/// Subjects of several commits by id, read with gix opened once.
-async fn tip_summaries(
-    repo: &OpenRepo,
-    ids: Vec<String>,
-) -> Result<HashMap<String, String>, ApiError> {
+/// Subjects of several commits by id, read with gix opened once. A tip that
+/// cannot be read (not a commit, missing object) only loses its subject: the
+/// batch is retried one id at a time and the failures are left out, so the
+/// branch list itself never fails over decoration.
+async fn tip_summaries(repo: &OpenRepo, ids: Vec<String>) -> HashMap<String, String> {
     let root = repo.root.clone();
-    let list = tokio::task::spawn_blocking(move || barrage_git::commit_summaries(&root, &ids))
-        .await
-        .map_err(join_error)??;
-    Ok(list.into_iter().map(|c| (c.id, c.summary)).collect())
+    let read =
+        tokio::task::spawn_blocking(move || match barrage_git::commit_summaries(&root, &ids) {
+            Ok(list) => list,
+            Err(_) => ids
+                .iter()
+                .filter_map(|id| barrage_git::commit_summary(&root, id).ok())
+                .collect(),
+        })
+        .await;
+    match read {
+        Ok(list) => list.into_iter().map(|c| (c.id, c.summary)).collect(),
+        Err(_) => HashMap::new(),
+    }
 }
 
 /// A remote-tracking branch and the commit it points at.

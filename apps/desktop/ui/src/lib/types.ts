@@ -174,3 +174,41 @@ export interface HistoryPage {
 
 /** Which side of a change a selection refers to. */
 export type Side = "staged" | "unstaged";
+
+// ---- settings.rs ---------------------------------------------------------
+
+/**
+ * A lock as Barrage Keeper will report it. MOCK-ONLY in Plan 3a: Rust never
+ * sends it; the fixture backend sets it so the full Locks design (mine,
+ * theirs, stale) can be reviewed before the lock service exists.
+ */
+export interface MockLock {
+  path: string;
+  /** `null` = held by you. */
+  owner: string | null;
+  /** Short age label, e.g. "3h". */
+  age: string;
+  stale: boolean;
+  /** The file is new on your branch (not in the default branch yet). */
+  newFile?: boolean;
+}
+
+export interface LockRules {
+  /** Root `.gitattributes` patterns of the default branch that set `lockable`. */
+  patterns: string[];
+  /** Branch the rules were read from, e.g. `origin/main`. */
+  source: string;
+  /** Mock-only, see `MockLock`. */
+  mockLocks?: MockLock[];
+}
+
+export interface ToolVersions {
+  /** `null` when git is not installed. */
+  git: string | null;
+  /** `null` when git-lfs is not installed. */
+  gitLfs: string | null;
+}
+
+/** Keys the backend accepts in `get_setting` / `set_setting`. */
+export type SettingKey = "theme";
+export type Theme = "dark" | "light";
