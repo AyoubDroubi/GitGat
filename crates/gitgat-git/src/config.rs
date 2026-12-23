@@ -20,17 +20,19 @@ impl GitCli {
     pub async fn default_branch(&self, cancel: &CancellationToken) -> Result<String, GitError> {
         let out = run(
             self.command()
-                .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+                .args(["symbolic-ref", "refs/remotes/origin/HEAD"]),
             cancel,
         )
         .await?;
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if out.code != 0 || name.is_empty() {
-            return Err(GitError::NoDefaultBranch {
+        // Not `--short`: with a local branch named `origin/main` it prints
+        // the ambiguous `remotes/origin/main`.
+        let full = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        match full.strip_prefix("refs/remotes/") {
+            Some(name) if out.code == 0 && !name.is_empty() => Ok(name.to_owned()),
+            _ => Err(GitError::NoDefaultBranch {
                 hint: NO_DEFAULT_HINT,
-            });
+            }),
         }
-        Ok(name)
     }
 
     /// Enables the settings that keep status/checkout fast in very large

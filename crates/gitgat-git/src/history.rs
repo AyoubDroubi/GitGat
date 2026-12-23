@@ -35,7 +35,9 @@ pub fn history(
     skip: usize,
     limit: usize,
 ) -> Result<Vec<CommitSummary>, GitError> {
-    let repo = gix::open(root).map_err(gix_err)?;
+    // Refuse repositories owned by someone else, like the git CLI does.
+    let repo = gix::open_opts(root, gix::open::Options::default().bail_if_untrusted(true))
+        .map_err(gix_err)?;
     if start == "HEAD" && repo.head().map_err(gix_err)?.is_unborn() {
         return Ok(Vec::new());
     }

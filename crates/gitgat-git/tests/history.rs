@@ -168,3 +168,13 @@ async fn large_repo_settings_are_written_locally() {
         );
     }
 }
+
+#[tokio::test]
+async fn default_branch_ignores_a_local_branch_named_like_the_remote() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    // `--short` would print the ambiguous `remotes/origin/main` here.
+    repo.git(&["branch", "origin/main", "main"]);
+    assert_eq!(cli.default_branch(&cancel).await.unwrap(), "origin/main");
+}
