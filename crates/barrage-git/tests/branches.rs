@@ -167,6 +167,7 @@ async fn push_sets_upstream_and_gone_upstream_is_reported() {
     cli.push("topic", true, &cancel).await.unwrap();
     let topic = branch(&cli, "topic").await;
     assert_eq!(topic.upstream.as_deref(), Some("origin/topic"));
+    assert!(!topic.gone);
 
     // delete it remotely (test setup, via git directly), then fetch --prune
     repo.git(&["push", "origin", "--delete", "topic"]);
@@ -174,6 +175,8 @@ async fn push_sets_upstream_and_gone_upstream_is_reported() {
     let topic = branch(&cli, "topic").await;
     assert_eq!(topic.upstream.as_deref(), Some("origin/topic"));
     assert_eq!((topic.ahead, topic.behind), (0, 0));
+    assert!(topic.gone);
+    assert!(!branch(&cli, "main").await.gone);
 }
 
 #[tokio::test]

@@ -33,7 +33,7 @@ fn index_lock_exists(git_dir: &Path) -> bool {
 }
 
 /// A local branch. For a branch whose upstream is gone, `upstream` is
-/// `Some(name)` and `ahead`/`behind` are 0.
+/// `Some(name)`, `gone` is `true` and `ahead`/`behind` are 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
     pub name: String,
@@ -41,6 +41,9 @@ pub struct Branch {
     pub ahead: u32,
     pub behind: u32,
     pub is_head: bool,
+    /// The configured upstream no longer exists (deleted on the remote and
+    /// pruned by a fetch).
+    pub gone: bool,
 }
 
 /// One ref from `git for-each-ref`: branches, remote-tracking branches and tags.
@@ -475,6 +478,7 @@ impl GitCli {
                 ahead,
                 behind,
                 is_head: head == "*",
+                gone: track == "gone",
             });
         }
         Ok(branches)
@@ -787,7 +791,7 @@ impl GitCli {
 
     /// Size in bytes of the blob at `rev:path` (`git cat-file -s`); `None` if
     /// there is no such object.
-    async fn object_size(
+    pub(crate) async fn object_size(
         &self,
         object: &str,
         cancel: &CancellationToken,
