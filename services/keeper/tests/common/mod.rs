@@ -2,17 +2,22 @@
 //!
 //! The server lives in a static, and Rust never drops statics, so each binary
 //! starts a watchdog: this same test executable, running only
-//! `postgres_watchdog`. Its stdin is a pipe held by the tests. The pipe closes
-//! when the test process ends, however it ends, and the watchdog then stops the
-//! server and deletes its data.
+//! `postgres_watchdog`, outside the tests' console and process group so that
+//! Ctrl+C does not reach it. Its stdin is a pipe held by the tests. The pipe
+//! closes when the test process ends, however it ends, and the watchdog then
+//! stops the server and deletes its data.
+//!
+//! Under `cargo test` on Windows, Ctrl+C also ends cargo, whose job object kills
+//! every descendant: no server survives, but the run directory stays in target/.
 
+use std::fmt::Display;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use barrage_keeper::MIGRATOR;
 use postgresql_embedded::{PostgreSQL, Settings, VersionReq};
@@ -22,6 +27,10 @@ use tokio::sync::OnceCell;
 const POSTGRES_VERSION: &str = "=17.12.0";
 const RUN_DIR_VAR: &str = "KEEPER_TEST_PG_RUN_DIR";
 const BIN_DIR_VAR: &str = "KEEPER_TEST_PG_BIN_DIR";
+/// File the watchdog creates in the run directory once it is watching.
+const READY_FILE: &str = "watchdog-ready";
+/// Sent to the watchdog before the server is started.
+const STARTING: &[u8] = b"starting";
 
 struct Server {
     postgres: PostgreSQL,
@@ -36,18 +45,26 @@ static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
 pub async fn pool() -> PgPool {
     let server = SERVER.get_or_init(start).await;
     let name = format!("test_{}", NEXT_DATABASE.fetch_add(1, Ordering::Relaxed));
-    // Errors are reported without their text: it can carry the connection URL,
-    // which holds the server password.
-    assert!(
-        server.postgres.create_database(&name).await.is_ok(),
-        "could not create the test database"
-    );
-    let url = server.postgres.settings().url(&name);
-    let Ok(pool) = PgPool::connect(&url).await else {
-        panic!("could not connect to the test database");
+    let settings = server.postgres.settings();
+    // Error texts can carry the connection URL, which holds the server password.
+    let fail = |what: &str, error: &dyn Display| -> ! {
+        panic!("{what}: {}", scrubbed(error, &settings.password))
     };
-    MIGRATOR.run(&pool).await.expect("migrations failed");
+    if let Err(error) = server.postgres.create_database(&name).await {
+        fail("could not create the test database", &error);
+    }
+    let pool = match PgPool::connect(&settings.url(&name)).await {
+        Ok(pool) => pool,
+        Err(error) => fail("could not connect to the test database", &error),
+    };
+    if let Err(error) = MIGRATOR.run(&pool).await {
+        fail("migrations failed", &error);
+    }
     pool
+}
+
+pub fn scrubbed(error: impl Display, password: &str) -> String {
+    error.to_string().replace(password, "[redacted]")
 }
 
 async fn start() -> Server {
@@ -79,11 +96,18 @@ async fn start() -> Server {
 
     let mut postgres = PostgreSQL::new(settings);
     // Started first, so that a run killed during setup is cleaned up too.
-    let watchdog = spawn_watchdog(&run_dir, &postgres.settings().binary_dir());
+    let mut watchdog = spawn_watchdog(&run_dir, &postgres.settings().binary_dir());
     // Downloads Postgres if the cache does not hold it, and creates the cluster.
     if let Err(error) = postgres.setup().await {
+        let error = scrubbed(error, &postgres.settings().password);
         panic!("embedded Postgres setup failed: {error}");
     }
+    watchdog
+        .stdin
+        .as_mut()
+        .expect("watchdog stdin is piped")
+        .write_all(STARTING)
+        .expect("could not reach the watchdog");
     if postgres.start().await.is_err() {
         // Read now: the watchdog deletes the log when this panic drops its pipe.
         let log = fs::read_to_string(run_dir.join("data/start.log")).unwrap_or_default();
@@ -95,6 +119,7 @@ async fn start() -> Server {
     }
 }
 
+/// Returns once the watchdog is watching.
 fn spawn_watchdog(run_dir: &Path, bin_dir: &Path) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("test executable"));
     command
@@ -104,7 +129,38 @@ fn spawn_watchdog(run_dir: &Path, bin_dir: &Path) -> Child {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    command.spawn().expect("could not start the watchdog")
+    detach(&mut command);
+    let mut watchdog = command.spawn().expect("could not start the watchdog");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !run_dir.join(READY_FILE).exists() {
+        // A wrong test path runs no test and exits successfully.
+        let exited = watchdog.try_wait().expect("watchdog status");
+        if exited.is_some() || Instant::now() >= deadline {
+            // No watchdog will delete it.
+            let _ = fs::remove_dir(run_dir);
+            panic!(
+                "the Postgres watchdog did not start ({exited:?}): \
+                 is it still the test `common::postgres_watchdog`?"
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    watchdog
+}
+
+/// Keeps a Ctrl+C aimed at the tests away from the watchdog.
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
 }
 
 #[test]
@@ -116,20 +172,48 @@ fn postgres_watchdog() {
     ) else {
         return;
     };
+    fs::write(run_dir.join(READY_FILE), "").expect("could not report ready");
     // Blocks until the test process ends.
-    let _ = io::stdin().read_to_end(&mut Vec::new());
-    // Retried: if the tests were killed while the server was starting, the first
-    // stop can come too early, and the running server keeps the directory busy.
-    for _ in 0..60 {
-        let _ = Command::new(bin_dir.join("pg_ctl"))
-            .args(["stop", "--mode=fast", "--wait", "--pgdata"])
+    let mut said = Vec::new();
+    let _ = io::stdin().read_to_end(&mut said);
+    let pg_ctl = bin_dir.join("pg_ctl");
+    clean_up(&pg_ctl, &run_dir, said == STARTING, 60);
+}
+
+/// Stops the server and deletes its run directory. The directory stays if a
+/// started server cannot be confirmed stopped.
+pub fn clean_up(pg_ctl: &Path, run_dir: &Path, may_be_running: bool, attempts: u32) {
+    let pg_ctl = |args: &[&str]| {
+        Command::new(pg_ctl)
+            .args(args)
+            .arg("--pgdata")
             .arg(run_dir.join("data"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        if fs::remove_dir_all(&run_dir).is_ok() {
+            .status()
+    };
+    let pause = || thread::sleep(Duration::from_millis(500));
+    if may_be_running {
+        // Retried: if the tests were killed while the server was starting, the
+        // first stop can come too early.
+        let stopped = (0..attempts).any(|_| {
+            let stopped =
+                pg_ctl(&["stop", "--mode=fast", "--wait"]).is_ok_and(|status| status.success());
+            if !stopped {
+                pause();
+            }
+            stopped
+        });
+        // `status` exits with 3 when no server runs, for one that failed to start.
+        if !stopped && pg_ctl(&["status"]).ok().and_then(|status| status.code()) != Some(3) {
+            return;
+        }
+    }
+    // Retried: a process that is just exiting can still hold a file.
+    for _ in 0..attempts {
+        if fs::remove_dir_all(run_dir).is_ok() {
             break;
         }
-        thread::sleep(Duration::from_millis(500));
+        pause();
     }
 }
