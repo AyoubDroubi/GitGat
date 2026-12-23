@@ -308,3 +308,38 @@ async fn start_point_from_remote_branch_tracks_it() {
     cli.create_branch("y", "main", &cancel).await.unwrap();
     assert!(branch(&cli, "y").await.upstream.is_none());
 }
+
+#[tokio::test]
+async fn non_exact_remote_start_creates_untracked_branch_atomically() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    repo.write("c2.txt", b"2");
+    repo.git(&["add", "--", "c2.txt"]);
+    repo.git(&["commit", "-m", "c2"]);
+    repo.git(&["push", "origin", "main"]);
+
+    cli.create_branch("y", "origin/main~1", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/heads/y"]),
+        repo.git(&["rev-parse", "origin/main~1"])
+    );
+    assert!(branch(&cli, "y").await.upstream.is_none());
+}
+
+#[tokio::test]
+async fn exact_remote_start_tracks_even_with_same_named_tag() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    repo.git(&["tag", "origin/main"]);
+    cli.create_branch("z", "origin/main", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        branch(&cli, "z").await.upstream.as_deref(),
+        Some("origin/main")
+    );
+}

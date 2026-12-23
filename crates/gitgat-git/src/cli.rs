@@ -363,7 +363,8 @@ impl GitCli {
 
     /// Creates `name` at `start` without switching to it. `start` resolves as
     /// a local branch, then a remote-tracking branch, then any other revision
-    /// (tag, sha, `HEAD`). A remote-tracking start also sets that upstream.
+    /// (tag, sha, `HEAD`). Only an exact remote-tracking ref (e.g. `origin/main`) sets
+    /// that upstream; expressions like `origin/main~1` create an untracked branch.
     pub async fn create_branch(
         &self,
         name: &str,
@@ -399,25 +400,30 @@ impl GitCli {
         let Some((sha, is_remote)) = found else {
             return Err(GitError::InvalidRefName(start.to_owned()));
         };
-        // A sha is passed (not `start`) so a tag with the same name cannot
-        // make `git branch` fail as ambiguous.
-        self.run_ok(
-            self.command().arg("branch").arg(name).arg(sha),
-            "git branch",
-            cancel,
-        )
-        .await?;
-        if is_remote {
-            self.run_ok(
+        // Track only an exact remote-tracking ref (not `origin/main~1`), and
+        // create the branch with one command from the full ref name so a
+        // same-named tag cannot make it ambiguous or leave it half-created.
+        let remote_ref = format!("refs/remotes/{start}");
+        let exact_remote = is_remote
+            && run(
                 self.command()
-                    .arg("branch")
-                    .arg(format!("--set-upstream-to={start}"))
-                    .arg(name),
-                "git branch --set-upstream-to",
+                    .args(["show-ref", "--verify", "-q"])
+                    .arg(&remote_ref),
                 cancel,
             )
-            .await?;
-        }
+            .await?
+            .code
+                == 0;
+        let spec = if exact_remote {
+            self.command()
+                .args(["branch", "--track"])
+                .arg(name)
+                .arg(&remote_ref)
+        } else {
+            // A sha, so a same-named tag cannot make `git branch` ambiguous.
+            self.command().arg("branch").arg(name).arg(sha)
+        };
+        self.run_ok(spec, "git branch", cancel).await?;
         Ok(())
     }
 
