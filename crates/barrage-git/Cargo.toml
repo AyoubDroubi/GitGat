@@ -1,0 +1,21 @@
+[package]
+name = "barrage-git"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+barrage-core = { path = "../barrage-core" }
+barrage-process = { path = "../barrage-process" }
+tokio-util = { workspace = true }
+thiserror = { workspace = true }
+gix = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }

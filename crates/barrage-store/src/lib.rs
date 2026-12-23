@@ -1,0 +1,224 @@
+//! Local SQLite store for Barrage Gate-only metadata: recent repositories,
+//! settings, the operation journal and a cache of locks fetched from the lock
+//! service. It never holds tokens or secrets and never shadows Git state.
+//!
+//! `Store` owns a single connection and is `Send`; share it between threads
+//! as `Arc<Mutex<Store>>`.
+
+mod migrations;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use barrage_core::{Lock, RepoPath};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Errors from the local store.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("path is not valid UTF-8: {0}")]
+    NonUtf8Path(PathBuf),
+    #[error("database schema version {found} is newer than supported version {supported}")]
+    SchemaTooNew { found: i64, supported: i64 },
+}
+
+/// A recently opened repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentRepo {
+    pub path: PathBuf,
+    pub last_opened: i64,
+}
+
+/// One entry of the operation journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalEntry {
+    pub repo: PathBuf,
+    pub operation: String,
+    pub detail: String,
+    pub outcome: String,
+}
+
+/// The local metadata store.
+pub struct Store {
+    conn: Connection,
+    journal_mode: String,
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn utf8(path: &Path) -> Result<&str, StoreError> {
+    path.to_str()
+        .ok_or_else(|| StoreError::NonUtf8Path(path.to_path_buf()))
+}
+
+impl Store {
+    /// Open (creating if needed) the database at `path` and migrate it.
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        Self::init(Connection::open(path)?)
+    }
+
+    /// Open a private in-memory database (tests, ephemeral use).
+    pub fn open_in_memory() -> Result<Store, StoreError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Store, StoreError> {
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        // `journal_mode` returns the mode granted; never fail on a refusal.
+        let journal_mode: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrations::run(&mut conn)?;
+        Ok(Store { conn, journal_mode })
+    }
+
+    /// Journal mode SQLite actually granted (`wal`, or `memory` for in-memory
+    /// databases). Anything else means WAL was refused; the app may warn.
+    pub fn journal_mode(&self) -> &str {
+        &self.journal_mode
+    }
+
+    /// Record `path` as opened now (upsert).
+    pub fn touch_recent(&self, path: &Path) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO recent_repos (path, last_opened) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET last_opened = excluded.last_opened",
+            params![utf8(path)?, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Most recently opened repositories, newest first.
+    pub fn recents(&self, limit: usize) -> Result<Vec<RecentRepo>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, last_opened FROM recent_repos
+             ORDER BY last_opened DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(RecentRepo {
+                    path: PathBuf::from(r.get::<_, String>(0)?),
+                    last_opened: r.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Append to the operation journal; returns the new entry id.
+    pub fn journal_append(&self, e: &JournalEntry) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO journal (at, repo, operation, detail, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now_secs(), utf8(&e.repo)?, e.operation, e.detail, e.outcome],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Replace the cached lock list of `repo_id` atomically and record when it
+    /// was fetched. If entries collide case-insensitively, later entries win.
+    pub fn replace_lock_cache(
+        &self,
+        repo_id: &str,
+        locks: &[Lock],
+        fetched_at: i64,
+    ) -> Result<(), StoreError> {
+        // `unchecked_transaction` because we only hold `&self`; it must not be
+        // nested inside another transaction on this connection.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM lock_cache WHERE repo_id = ?1", [repo_id])?;
+        {
+            let mut ins = tx.prepare(
+                "INSERT OR REPLACE INTO lock_cache
+                 (repo_id, path_key, path, owner_oid, owner_name, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for l in locks {
+                ins.execute(params![
+                    repo_id,
+                    l.path.key(),
+                    l.path.as_str(),
+                    l.owner_oid,
+                    l.owner_name,
+                    l.created_at
+                ])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO lock_cache_meta (repo_id, fetched_at) VALUES (?1, ?2)
+             ON CONFLICT(repo_id) DO UPDATE SET fetched_at = excluded.fetched_at",
+            params![repo_id, fetched_at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached locks for `repo_id` plus when they were fetched; the timestamp
+    /// is `None` when the repo was never cached.
+    pub fn cached_locks(&self, repo_id: &str) -> Result<(Vec<Lock>, Option<i64>), StoreError> {
+        let fetched_at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT fetched_at FROM lock_cache_meta WHERE repo_id = ?1",
+                [repo_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT path, owner_oid, owner_name, created_at FROM lock_cache
+             WHERE repo_id = ?1 ORDER BY path_key",
+        )?;
+        let rows = stmt
+            .query_map([repo_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut locks = Vec::with_capacity(rows.len());
+        for (path, owner_oid, owner_name, created_at) in rows {
+            // A row whose stored path no longer parses is treated as a cache
+            // miss for that path; the rest of the cache stays usable.
+            let Ok(path) = RepoPath::parse(&path) else {
+                continue;
+            };
+            locks.push(Lock {
+                path,
+                owner_oid,
+                owner_name,
+                created_at,
+            });
+        }
+        Ok((locks, fetched_at))
+    }
+}

@@ -18,6 +18,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "barrage-core"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "thiserror",
+]
+
+[[package]]
+name = "barrage-git"
+version = "0.1.0"
+dependencies = [
+ "barrage-core",
+ "barrage-process",
+ "gix",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "barrage-lfs"
+version = "0.1.0"
+dependencies = [
+ "barrage-core",
+ "barrage-git",
+ "barrage-process",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "barrage-process"
+version = "0.1.0"
+dependencies = [
+ "process-wrap",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "barrage-store"
+version = "0.1.0"
+dependencies = [
+ "barrage-core",
+ "rusqlite",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -316,60 +370,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
-]
-
-[[package]]
-name = "gitgat-core"
-version = "0.1.0"
-dependencies = [
- "percent-encoding",
- "thiserror",
-]
-
-[[package]]
-name = "gitgat-git"
-version = "0.1.0"
-dependencies = [
- "gitgat-core",
- "gitgat-process",
- "gix",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "gitgat-lfs"
-version = "0.1.0"
-dependencies = [
- "gitgat-core",
- "gitgat-git",
- "gitgat-process",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "gitgat-process"
-version = "0.1.0"
-dependencies = [
- "process-wrap",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "gitgat-store"
-version = "0.1.0"
-dependencies = [
- "gitgat-core",
- "rusqlite",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
