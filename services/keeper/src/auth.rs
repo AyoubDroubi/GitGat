@@ -454,6 +454,20 @@ mod tests {
         );
     }
 
+    /// Proves the TLS setup and the parsing against what Microsoft publishes.
+    /// The `common` keys are public and the request names nobody.
+    #[tokio::test]
+    #[ignore = "reaches Microsoft over the network"]
+    async fn reads_microsofts_published_keys() {
+        let url = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
+        let source = HttpKeySource::build(url.into(), true).unwrap();
+        let set = source.fetch().await.unwrap();
+        let published = set.keys.len();
+        let usable = signing_keys(set).len();
+        println!("{published} keys published, {usable} usable");
+        assert!(usable > 0);
+    }
+
     #[tokio::test]
     async fn returns_the_published_keys() {
         let set = fetch_from(response("200 OK", "", KEYS)).await.unwrap();

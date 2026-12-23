@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use barrage_keeper::MIGRATOR;
 use postgresql_embedded::{PostgreSQL, Settings, VersionReq};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::OnceCell;
 
 const POSTGRES_VERSION: &str = "=17.12.0";
@@ -180,7 +180,68 @@ struct Server {
 static SERVER: OnceCell<Server> = OnceCell::const_new();
 static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
 
+/// A new, empty database with a login of its own, for the real binary.
+#[allow(dead_code)]
+pub struct Login {
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    /// Made up for this run, and unlike anything a log could say by chance.
+    pub password: String,
+}
+
+#[allow(dead_code)]
+impl Login {
+    pub fn url(&self) -> String {
+        format!(
+            "postgres://{}:{}@127.0.0.1:{}/{}",
+            self.user, self.password, self.port, self.database
+        )
+    }
+}
+
+#[allow(dead_code)]
+pub async fn empty_database() -> Login {
+    let server = SERVER.get_or_init(start).await;
+    let number = NEXT_DATABASE.fetch_add(1, Ordering::Relaxed);
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).expect("no randomness");
+    let settings = server.postgres.settings();
+    let login = Login {
+        port: settings.port,
+        database: format!("empty_{number}"),
+        user: format!("keeper_{number}"),
+        password: format!("distinctive{:032x}", u128::from_ne_bytes(random)),
+    };
+    let fail = |error: sqlx::Error| -> ! {
+        let error = scrubbed(error, &settings.password);
+        panic!(
+            "could not make an empty database: {}",
+            scrubbed(error, &login.password)
+        )
+    };
+    let admin = match PgPool::connect(&settings.url("postgres")).await {
+        Ok(admin) => admin,
+        Err(error) => fail(error),
+    };
+    // The names and the password are made here: nothing needs quoting.
+    for statement in [
+        format!(
+            "create role {} login password '{}'",
+            login.user, login.password
+        ),
+        format!("create database {} owner {}", login.database, login.user),
+    ] {
+        if let Err(error) = sqlx::query(AssertSqlSafe(statement)).execute(&admin).await {
+            fail(error);
+        }
+    }
+    admin.close().await;
+    login
+}
+
 /// Returns a pool on a new, migrated database.
+#[allow(dead_code)]
 pub async fn pool() -> PgPool {
     let server = SERVER.get_or_init(start).await;
     let name = format!("test_{}", NEXT_DATABASE.fetch_add(1, Ordering::Relaxed));
@@ -202,6 +263,7 @@ pub async fn pool() -> PgPool {
     pool
 }
 
+#[allow(dead_code)]
 pub fn scrubbed(error: impl Display, password: &str) -> String {
     error.to_string().replace(password, "[redacted]")
 }

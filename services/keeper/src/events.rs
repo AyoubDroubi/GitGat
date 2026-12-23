@@ -73,7 +73,7 @@ impl LockEvent {
 #[derive(Clone)]
 pub struct EventHub {
     /// `None` once closed.
-    sender: Arc<Mutex<Option<broadcast::Sender<LockEvent>>>>,
+    sender: Arc<Mutex<Option<broadcast::Sender<Arc<LockEvent>>>>>,
     /// Says so to those who are not reading their subscription.
     closed: watch::Sender<bool>,
 }
@@ -90,11 +90,11 @@ impl EventHub {
     pub fn publish(&self, event: LockEvent) {
         if let Some(sender) = &*self.sender() {
             // An error only says that nobody is listening.
-            let _ = sender.send(event);
+            let _ = sender.send(Arc::new(event));
         }
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<LockEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<LockEvent>> {
         match &*self.sender() {
             Some(sender) => sender.subscribe(),
             // Its sender is dropped here, so it is closed from the start.
@@ -116,7 +116,7 @@ impl EventHub {
         }
     }
 
-    fn sender(&self) -> MutexGuard<'_, Option<broadcast::Sender<LockEvent>>> {
+    fn sender(&self) -> MutexGuard<'_, Option<broadcast::Sender<Arc<LockEvent>>>> {
         self.sender.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -174,7 +174,7 @@ impl Watch {
 /// dropped. `changes` must have been subscribed before anything the caller is
 /// told is current, and `closed` comes from the same hub.
 pub(crate) fn stream(
-    changes: broadcast::Receiver<LockEvent>,
+    changes: broadcast::Receiver<Arc<LockEvent>>,
     closed: impl Future<Output = ()> + Send + 'static,
     watch: Watch,
 ) -> Response {
@@ -205,7 +205,7 @@ fn events(queued: mpsc::Receiver<Queued>) -> impl Stream<Item = Queued> {
 /// Passes changes to a response body. Returning drops the watch, with its
 /// token, and the subscription.
 async fn feed(
-    changes: broadcast::Receiver<LockEvent>,
+    changes: broadcast::Receiver<Arc<LockEvent>>,
     closed: impl Future<Output = ()>,
     watch: Watch,
     body: mpsc::Sender<Queued>,
@@ -225,13 +225,13 @@ async fn feed(
 
 /// Sends the changes of `repo` as long as there are any to come.
 async fn forward(
-    mut changes: broadcast::Receiver<LockEvent>,
+    mut changes: broadcast::Receiver<Arc<LockEvent>>,
     repo: Uuid,
     body: &mpsc::Sender<Queued>,
 ) {
     loop {
         let event = match changes.recv().await {
-            Ok(event) if event.repo() == repo => Event::default().event("locks").json_data(&event),
+            Ok(event) if event.repo() == repo => Event::default().event("locks").json_data(&*event),
             Ok(_) => continue,
             // The receiver is now at the oldest event still held.
             Err(RecvError::Lagged(_)) => Ok(signal("resync")),
@@ -269,7 +269,11 @@ mod tests {
     fn unread(
         hub: &EventHub,
         lifetime: chrono::Duration,
-    ) -> (Response, Arc<dyn RepoAccess>, broadcast::Sender<LockEvent>) {
+    ) -> (
+        Response,
+        Arc<dyn RepoAccess>,
+        broadcast::Sender<Arc<LockEvent>>,
+    ) {
         let access: Arc<dyn RepoAccess> = Arc::new(Reads);
         let watch = Watch {
             repo: Uuid::nil(),
@@ -295,7 +299,7 @@ mod tests {
         (response, access, sender)
     }
 
-    async fn released(access: &Arc<dyn RepoAccess>, sender: &broadcast::Sender<LockEvent>) {
+    async fn released(access: &Arc<dyn RepoAccess>, sender: &broadcast::Sender<Arc<LockEvent>>) {
         timeout(Duration::from_secs(10), async {
             while Arc::strong_count(access) > 1 || sender.receiver_count() > 0 {
                 sleep(Duration::from_millis(5)).await;
@@ -303,6 +307,18 @@ mod tests {
         })
         .await
         .expect("the stream's task still holds its watch or subscription");
+    }
+
+    #[test]
+    fn subscribers_share_one_copy_of_an_event() {
+        let hub = EventHub::new();
+        let (mut first, mut second) = (hub.subscribe(), hub.subscribe());
+        hub.publish(LockEvent::Locked {
+            repo: Uuid::nil(),
+            locks: Vec::new(),
+        });
+        let (first, second) = (first.try_recv().unwrap(), second.try_recv().unwrap());
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[tokio::test]

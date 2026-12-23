@@ -15,7 +15,7 @@ use barrage_keeper::access::DenyAll;
 use barrage_keeper::api::{AppState, router};
 use barrage_keeper::error::hide_panic_text;
 use barrage_keeper::events::{EventHub, LockEvent};
-use barrage_keeper::store::LockStore;
+use barrage_keeper::store::{LockStore, request_pool_options};
 use common::fakes::{Answer, FakeAccess, FakeVerifier, OMAR, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -678,8 +678,51 @@ async fn a_silent_database_gives_503_within_the_limit() {
     for finished in calls {
         let (outcome, took) = finished.await.unwrap();
         assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        // The request limit of 10 seconds, with room for a busy machine and none
+        // for a longer limit.
+        assert!(took >= Duration::from_secs(10), "{took:?}");
+        assert!(took < Duration::from_secs(13), "{took:?}");
     }
+}
+
+/// A change runs on after its request, so only the database can free the
+/// connection of a statement that is stuck.
+#[tokio::test]
+async fn a_stuck_statement_is_503_and_gives_its_connection_back() {
+    let pool = common::pool().await;
+    let serving = request_pool_options()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let state = state(serving);
+    state.store.enroll(REPO, "game").await.unwrap();
+    let app = router(state);
+    lock(&app, "sara", json!({"paths": ["a"]})).await;
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("select 1 from locks for update")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    let wanted = json!({"paths": ["a"]});
+    let outcome = call(&app, Method::DELETE, &locks_url(), "sara", Some(wanted)).await;
+    let took = started.elapsed();
+    assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    // The statement's 8 seconds, not the request's 10.
+    assert!(took >= Duration::from_secs(8), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    // With the row still held, nothing waits for it any more, and the only
+    // connection serves again.
+    assert_eq!(count(&pool, LOCK_WAITERS).await, 0);
+    let listed = call(&app, Method::GET, &locks_url(), "sara", None).await;
+    assert_eq!(listed.0, StatusCode::OK, "{}", listed.1);
+    assert_eq!(paths_of(&listed.1["locks"]), ["a"]);
+    hold.rollback().await.unwrap();
+
+    let log = String::from_utf8(LOG.take()).unwrap();
+    assert!(log.contains("cause=\"database\""), "{log}");
 }
 
 /// Stops changes halfway: the audit table is held, so their transactions wait
@@ -693,32 +736,29 @@ async fn hold_the_audit(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postg
     hold
 }
 
+/// Statements of this test's database that are waiting for a lock.
+const LOCK_WAITERS: &str = "select count(*) from pg_stat_activity \
+     where datname = current_database() and wait_event_type = 'Lock'";
+
 /// Returns once a statement is waiting for a lock.
 async fn until_waiting(pool: &PgPool) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while count(
-        pool,
-        "select count(*) from pg_stat_activity \
-         where datname = current_database() and wait_event_type = 'Lock'",
-    )
-    .await
-        == 0
-    {
+    while count(pool, LOCK_WAITERS).await == 0 {
         assert!(Instant::now() < deadline, "nothing is waiting");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
-async fn next_event(events: &mut broadcast::Receiver<LockEvent>) -> Value {
+async fn next_event(events: &mut broadcast::Receiver<Arc<LockEvent>>) -> Value {
     let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
         .await
         .expect("no event")
         .unwrap();
-    serde_json::to_value(event).unwrap()
+    serde_json::to_value(&*event).unwrap()
 }
 
 /// The service with Omar holding `a` and Sara holding `b`, and a subscription.
-async fn watched() -> (Router, PgPool, broadcast::Receiver<LockEvent>) {
+async fn watched() -> (Router, PgPool, broadcast::Receiver<Arc<LockEvent>>) {
     let pool = common::pool().await;
     let state = state(pool.clone());
     state.store.enroll(REPO, "game").await.unwrap();
@@ -806,6 +846,37 @@ async fn a_panic_is_503_and_its_text_is_not_logged() {
     let log = String::from_utf8(LOG.take()).unwrap();
     assert!(log.contains("a request handler panicked"), "{log}");
     assert!(log.contains("status=503"), "{log}");
+    assert!(!log.contains("secret-panic-text"), "{log}");
+}
+
+/// The pool is first used inside a change's own task, so a panic on connecting
+/// happens there and nowhere else in the request.
+#[tokio::test]
+async fn a_panic_inside_a_change_is_503_and_publishes_nothing() {
+    let pool = common::pool().await;
+    let panicking = PgPoolOptions::new()
+        .after_connect(|_, _| Box::pin(async { panic!("secret-panic-text") }))
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let state = state(panicking);
+    let mut events = state.events.subscribe();
+    let app = router(state);
+    for (method, url, token, body, _) in changes() {
+        let outcome = call(&app, method, &url, token, Some(body)).await;
+        assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    let log = String::from_utf8(LOG.take()).unwrap();
+    assert_eq!(
+        log.matches("a lock change did not finish").count(),
+        3,
+        "{log}"
+    );
+    // It did not reach the request's own catch.
+    assert!(!log.contains("a request handler panicked"), "{log}");
     assert!(!log.contains("secret-panic-text"), "{log}");
 }
 

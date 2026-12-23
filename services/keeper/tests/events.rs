@@ -86,13 +86,17 @@ impl Server {
         connection.write_all(request.as_bytes()).await.unwrap();
         let mut body = BufReader::new(connection);
         let mut head = Vec::new();
-        loop {
-            let line = line(&mut body).await.expect("the response head ended");
-            if line.is_empty() {
-                break;
+        timeout(PATIENCE, async {
+            loop {
+                let line = line(&mut body).await.expect("the response head ended");
+                if line.is_empty() {
+                    break;
+                }
+                head.push(line.to_ascii_lowercase());
             }
-            head.push(line.to_ascii_lowercase());
-        }
+        })
+        .await
+        .expect("no response head");
         let status = head[0].split(' ').nth(1).unwrap().parse().unwrap();
         Stream {
             status,
@@ -128,32 +132,36 @@ impl Server {
     }
 }
 
-/// The next line without its ending. `None` when the connection closed.
+/// The next line without its ending. `None` when the connection closed. It has
+/// no limit of its own: keep-alives would restart it, so whoever reads bounds
+/// the whole of what they wait for.
 async fn line(body: &mut BufReader<TcpStream>) -> Option<String> {
     let mut line = String::new();
-    let read = timeout(PATIENCE, body.read_line(&mut line))
-        .await
-        .expect("nothing arrived")
-        .unwrap();
+    let read = body.read_line(&mut line).await.unwrap();
     (read > 0).then(|| line.trim_end().to_owned())
 }
 
 impl Stream {
     /// The next event's name and data, keep-alives skipped. `None` at the end.
     async fn next(&mut self) -> Option<(String, Value)> {
-        let (mut name, mut data) = (None, None);
-        loop {
-            let line = line(&mut self.body).await?;
-            if let Some(value) = line.strip_prefix("event: ") {
-                name = Some(value.to_owned());
-            } else if let Some(value) = line.strip_prefix("data: ") {
-                data = Some(serde_json::from_str(value).unwrap());
-            } else if line.is_empty()
-                && let Some(name) = name.take()
-            {
-                return Some((name, data.expect("an event without data")));
+        let event = async {
+            let (mut name, mut data) = (None, None);
+            loop {
+                let line = line(&mut self.body).await?;
+                if let Some(value) = line.strip_prefix("event: ") {
+                    name = Some(value.to_owned());
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data = Some(serde_json::from_str(value).unwrap());
+                } else if line.is_empty()
+                    && let Some(name) = name.take()
+                {
+                    return Some((name, data.expect("an event without data")));
+                }
             }
-        }
+        };
+        timeout(PATIENCE, event)
+            .await
+            .expect("neither an event nor the end arrived")
     }
 
     /// The data of the next event, which must be a `locks` one.
@@ -270,7 +278,7 @@ async fn stream_ends_when_token_expires() {
     stream.ends().await;
     let lasted = started.elapsed();
     assert!(lasted >= Duration::from_millis(500), "{lasted:?}");
-    assert!(lasted < Duration::from_secs(8), "{lasted:?}");
+    assert!(lasted < Duration::from_secs(3), "{lasted:?}");
 }
 
 #[tokio::test]
@@ -397,13 +405,18 @@ async fn a_quiet_stream_outlives_the_request_limit_with_keep_alives() {
     tokio::time::pause();
     let mut keep_alives = Vec::new();
     let mut text = String::new();
-    while keep_alives.len() < 4 {
-        text.clear();
-        assert_ne!(stream.body.read_line(&mut text).await.unwrap(), 0);
-        if text.starts_with(':') {
-            keep_alives.push(Instant::now());
+    // In the clock's own time, far past the four that are waited for.
+    timeout(Duration::from_secs(3600), async {
+        while keep_alives.len() < 4 {
+            text.clear();
+            assert_ne!(stream.body.read_line(&mut text).await.unwrap(), 0);
+            if text.starts_with(':') {
+                keep_alives.push(Instant::now());
+            }
         }
-    }
+    })
+    .await
+    .expect("the keep-alives stopped");
     // Timed from the first: its own timer began in real time.
     let three_intervals = keep_alives[3] - keep_alives[0];
     assert_eq!(three_intervals.as_secs_f64().round(), 45.0);
