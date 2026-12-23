@@ -1,10 +1,11 @@
-//! The History view: pages of commits with a continuous commit graph.
+//! The History view: pages of commits of all branches with a continuous graph.
 //!
 //! Graph lanes depend on every commit above a row, so a page cannot be laid
-//! out on its own. The state therefore caches, per open repository and HEAD
-//! tip, the topological commit list walked so far and the layout over all of
-//! it. A page request extends the walk (from the tip, once) only when it
-//! reaches past what is cached, then slices `[skip, skip + limit)`.
+//! out on its own. The state therefore caches, per open repository and set of
+//! tips (every local and remote branch plus HEAD), the topological commit list
+//! walked so far and the layout over all of it. A page request extends the
+//! walk only when it reaches past what is cached (growing it geometrically),
+//! then slices `[skip, skip + limit)`.
 
 use std::{collections::HashMap, path::Path};
 
@@ -97,15 +98,16 @@ pub struct HistoryPage {
     pub has_more: bool,
 }
 
-/// The walk from one HEAD tip and its layout; dropped when HEAD moves or
-/// another repository opens.
+/// The walks from one set of tips and their layout; dropped when the tip set
+/// changes (a commit, a fetch, a new branch) or another repository opens.
 pub(crate) struct HistoryCache {
     generation: u64,
-    tip: String,
+    /// Sorted, de-duplicated commit ids the walk starts from.
+    tips: Vec<String>,
     commits: Vec<CommitSummary>,
     /// `layout` over all of `commits`, so row `i` matches commit `i`.
     rows: Vec<GraphRow>,
-    /// The walk reached the root: nothing lies beyond `commits`.
+    /// The walk reached the roots: nothing lies beyond `commits`.
     exhausted: bool,
 }
 
@@ -113,59 +115,86 @@ impl HistoryCache {
     fn covers(&self, wanted: usize) -> bool {
         self.exhausted || self.commits.len() >= wanted
     }
+
+    fn is_for(&self, generation: u64, tips: &[String]) -> bool {
+        self.generation == generation && self.tips == tips
+    }
 }
 
 struct Window {
     commits: Vec<CommitSummary>,
     rows: Vec<GraphRow>,
     has_more: bool,
+    /// The commit HEAD points at (`None` when unborn).
+    head: Option<String>,
 }
 
-fn window_of(commits: &[CommitSummary], rows: &[GraphRow], skip: usize, limit: usize) -> Window {
+fn window_of(
+    commits: &[CommitSummary],
+    rows: &[GraphRow],
+    skip: usize,
+    limit: usize,
+    head: Option<String>,
+) -> Window {
     let end = commits.len().min(skip.saturating_add(limit));
     let start = skip.min(end);
     Window {
         commits: commits[start..end].to_vec(),
         rows: rows[start..end].to_vec(),
         has_more: commits.len() > end,
+        head,
     }
 }
 
-/// Serves `[skip, skip + limit)` from the cache, walking further first when
-/// the page reaches past it. Blocking: call from `spawn_blocking`. The cache
-/// lock is never held during the walk, so opening another repository (which
-/// clears the cache) never waits for it.
+/// Serves `[skip, skip + limit)` of the history reachable from `tips` (plus
+/// HEAD), walking further first when the page reaches past the cache.
+/// Blocking: call from `spawn_blocking`. Tips come from the caller's `refs()`
+/// and HEAD from a cheap gix lookup, so a page served from the cache walks
+/// nothing. The cache lock is never held during a walk, so opening another
+/// repository (which clears the cache) never waits for it.
 fn window(
     state: &AppState,
     root: &Path,
     generation: u64,
+    mut tips: Vec<String>,
     skip: usize,
     limit: usize,
 ) -> Result<Window, ApiError> {
-    let newest = barrage_git::history(root, "HEAD", 0, 1)?;
-    let Some(tip) = newest.first().map(|c| c.id.clone()) else {
+    let head = barrage_git::head_oid(root)?;
+    tips.extend(head.clone());
+    tips.sort_unstable();
+    tips.dedup();
+    if tips.is_empty() {
         return Ok(Window {
             commits: Vec::new(),
             rows: Vec::new(),
             has_more: false,
+            head,
         });
-    };
+    }
     // One more than the page, to know whether anything follows it.
     let wanted = skip.saturating_add(limit).saturating_add(1);
 
-    let cached = state.with_history(|slot| match slot {
-        Some(c) if c.generation == generation && c.tip == tip && c.covers(wanted) => {
-            Some(window_of(&c.commits, &c.rows, skip, limit))
-        }
-        _ => None,
+    let (hit, cached_len) = state.with_history(|slot| match slot {
+        Some(c) if c.is_for(generation, &tips) => (
+            c.covers(wanted)
+                .then(|| window_of(&c.commits, &c.rows, skip, limit, head.clone())),
+            c.commits.len(),
+        ),
+        _ => (None, 0),
     });
-    if let Some(hit) = cached {
+    if let Some(hit) = hit {
         return Ok(hit);
     }
 
-    let target = wanted.div_ceil(WALK_CHUNK).saturating_mul(WALK_CHUNK);
+    // Grow geometrically, so scrolling to depth n costs O(n) walked commits
+    // in total instead of O(n^2).
+    let target = wanted
+        .div_ceil(WALK_CHUNK)
+        .saturating_mul(WALK_CHUNK)
+        .max(cached_len.saturating_mul(2));
     state.count_history_walk();
-    let commits = barrage_git::history(root, &tip, 0, target)?;
+    let commits = barrage_git::history_from(root, &tips, 0, target)?;
     let nodes: Vec<CommitNode> = commits
         .iter()
         .map(|c| CommitNode {
@@ -174,23 +203,42 @@ fn window(
         })
         .collect();
     let rows = layout(&nodes);
-    let result = window_of(&commits, &rows, skip, limit);
+    let result = window_of(&commits, &rows, skip, limit, head);
     let exhausted = commits.len() < target;
+    // Store only a walk that is still wanted: the repository must still be the
+    // current open, and the list must be longer than what is cached for the
+    // same tips (a slower concurrent request must not shrink the cache).
     state.with_history(|slot| {
-        *slot = Some(HistoryCache {
-            generation,
-            tip,
-            commits,
-            rows,
-            exhausted,
-        });
+        let better = match slot {
+            Some(c) if c.is_for(generation, &tips) => commits.len() > c.commits.len(),
+            _ => true,
+        };
+        if better && state.current_generation() == generation {
+            *slot = Some(HistoryCache {
+                generation,
+                tips,
+                commits,
+                rows,
+                exhausted,
+            });
+        }
     });
     Ok(result)
 }
 
-/// Branch and tag labels by the commit they point at.
-fn labels_by_commit(refs: Vec<barrage_git::RefEntry>) -> HashMap<String, Vec<RefLabel>> {
+/// Branch and tag labels by the commit they point at. A detached HEAD gets a
+/// synthetic `HEAD` label.
+fn labels_by_commit(
+    refs: &[barrage_git::RefEntry],
+    detached_head: Option<&str>,
+) -> HashMap<String, Vec<RefLabel>> {
     let mut map: HashMap<String, Vec<RefLabel>> = HashMap::new();
+    if let Some(oid) = detached_head {
+        map.entry(oid.to_owned()).or_default().push(RefLabel {
+            name: "HEAD".to_owned(),
+            kind: RefKind::Head,
+        });
+    }
     for r in refs {
         let label = if let Some(name) = r.name.strip_prefix("refs/heads/") {
             RefLabel {
@@ -214,7 +262,7 @@ fn labels_by_commit(refs: Vec<barrage_git::RefEntry>) -> HashMap<String, Vec<Ref
         } else {
             continue;
         };
-        map.entry(r.target).or_default().push(label);
+        map.entry(r.target.clone()).or_default().push(label);
     }
     for labels in map.values_mut() {
         labels.sort_by(|a, b| (a.kind.order(), &a.name).cmp(&(b.kind.order(), &b.name)));
@@ -222,21 +270,33 @@ fn labels_by_commit(refs: Vec<barrage_git::RefEntry>) -> HashMap<String, Vec<Ref
     map
 }
 
-/// Rows `[skip, skip + limit)` of the current branch's history, newest first
-/// (topological order), each with its graph lanes and ref labels. `limit` is
+/// Rows `[skip, skip + limit)` of the history of all branches (every local and
+/// remote branch plus HEAD; tags are labels only), newest first in one
+/// topological order, each with its graph lanes and ref labels. `limit` is
 /// capped at [`MAX_PAGE`].
 pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<HistoryPage, ApiError> {
     let repo = state.current().await?;
     let limit = limit.min(MAX_PAGE);
-    // Labels are read per page, not cached with the tip: a branch or tag can
-    // appear without HEAD moving.
+    // Labels and tips are read per page, not cached: a branch or tag can
+    // appear (a fetch) without HEAD moving.
     let refs = repo.git.refs(&repo.cancel).await?;
+    let tips: Vec<String> = refs
+        .iter()
+        .filter(|r| r.name.starts_with("refs/heads/") || r.name.starts_with("refs/remotes/"))
+        .map(|r| r.target.clone())
+        .collect();
     let (root, generation, shared) = (repo.root.clone(), repo.generation, state.clone());
-    let win = tokio::task::spawn_blocking(move || window(&shared, &root, generation, skip, limit))
-        .await
-        .map_err(join_error)??;
+    let win =
+        tokio::task::spawn_blocking(move || window(&shared, &root, generation, tips, skip, limit))
+            .await
+            .map_err(join_error)??;
 
-    let mut labels = labels_by_commit(refs);
+    let detached = if refs.iter().any(|r| r.is_head) {
+        None
+    } else {
+        win.head.as_deref()
+    };
+    let mut labels = labels_by_commit(&refs, detached);
     let rows = win
         .commits
         .into_iter()

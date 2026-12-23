@@ -541,3 +541,220 @@ async fn switching_repositories_drops_the_history_cache() {
 fn history_page_type_is_exported() {
     let _ = |p: HistoryPage| p.has_more;
 }
+
+// ------------------------------------------------- all-branches history
+
+/// Tips the way the UI's "all branches" view sees them: every local and
+/// remote branch plus HEAD.
+fn all_tips(repo: &TestRepo) -> Vec<String> {
+    let mut tips: Vec<String> = repo
+        .git(&[
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    tips.push(repo.git(&["rev-parse", "HEAD"]).trim().to_owned());
+    tips
+}
+
+#[tokio::test]
+async fn a_commit_only_on_a_remote_branch_is_listed_with_its_chip() {
+    let (repo, state) = opened().await;
+    let other = repo.clone_second();
+    other.git(&["switch", "-c", "feature/archer-ai"]);
+    other.write("ai.txt", b"ai\n");
+    other.git(&["add", "--", "ai.txt"]);
+    other.git(&["commit", "-m", "archer ai"]);
+    other.git(&["push", "-u", "origin", "feature/archer-ai"]);
+
+    // Before the fetch nothing is known locally.
+    let before = history::page(&state, 0, 20).await.unwrap();
+    assert!(before.rows.iter().all(|r| r.summary != "archer ai"));
+
+    branches::fetch(&state).await.unwrap();
+    let page = history::page(&state, 0, 20).await.unwrap();
+    let row = page
+        .rows
+        .iter()
+        .find(|r| r.summary == "archer ai")
+        .unwrap_or_else(|| panic!("teammate's commit missing: {:?}", page.rows));
+    assert!(
+        row.refs
+            .iter()
+            .any(|l| l.name == "origin/feature/archer-ai" && l.kind == RefKind::Remote),
+        "{:?}",
+        row.refs
+    );
+
+    // A local branch that is not checked out shows up too.
+    repo.git(&["switch", "-c", "wip"]);
+    repo.commit_at("wip only", 1_700_003_000);
+    repo.git(&["switch", "main"]);
+    let page = history::page(&state, 0, 20).await.unwrap();
+    let wip = page.rows.iter().find(|r| r.summary == "wip only").unwrap();
+    assert!(
+        wip.refs
+            .iter()
+            .any(|l| l.name == "wip" && l.kind == RefKind::Local)
+    );
+}
+
+#[tokio::test]
+async fn paged_graph_equals_one_full_layout_with_several_tips() {
+    let repo = branchy_repo();
+    // Unmerged branches and a remote-only line, so lanes depend on the tips.
+    repo.git(&["switch", "-c", "lone"]);
+    repo.commit_at("lone 1", 1_700_005_000);
+    repo.commit_at("lone 2", 1_700_005_100);
+    repo.git(&["push", "origin", "lone"]);
+    repo.commit_at("lone 3", 1_700_005_200);
+    repo.git(&["switch", "main"]);
+    repo.git(&["switch", "-c", "other", "HEAD~3"]);
+    repo.commit_at("other 1", 1_700_006_000);
+    repo.git(&["switch", "main"]);
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let all = barrage_git::history_from(repo.work.path(), &all_tips(&repo), 0, 10_000).unwrap();
+    let nodes: Vec<CommitNode> = all
+        .iter()
+        .map(|c| CommitNode {
+            id: c.id.clone(),
+            parents: c.parents.clone(),
+        })
+        .collect();
+    let expected = layout(&nodes);
+    for size in [2, 4, 50] {
+        let rows = all_pages(&state, size).await;
+        assert_eq!(rows.len(), nodes.len(), "page size {size}");
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.id, nodes[i].id);
+            let g = &expected[i];
+            assert_eq!(
+                (row.graph.column, &row.graph.parent_columns, row.graph.width),
+                (g.column, &g.parent_columns, g.width),
+                "row {i}, page size {size}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_detached_head_gets_a_head_label() {
+    let (repo, state) = opened().await;
+    repo.commit_at("second", 1_700_007_000);
+    repo.git(&["checkout", "--detach", "HEAD~1"]);
+    let page = history::page(&state, 0, 10).await.unwrap();
+    let detached_oid = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let row = page.rows.iter().find(|r| r.id == detached_oid).unwrap();
+    assert!(
+        row.refs
+            .iter()
+            .any(|l| l.name == "HEAD" && l.kind == RefKind::Head),
+        "{:?}",
+        row.refs
+    );
+    // The branch commit above it is still listed (all branches).
+    assert!(page.rows.iter().any(|r| r.summary == "second"));
+}
+
+/// `n` empty commits on top of `main` through `git fast-import`.
+fn fast_import(repo: &TestRepo, n: usize) {
+    use std::io::Write;
+    let mut stream = String::new();
+    for i in 0..n {
+        let msg = format!("bulk {i}");
+        stream.push_str(&format!(
+            "commit refs/heads/bulk\ncommitter T <t@example.invalid> {} +0000\ndata {}\n{msg}\n",
+            1_700_100_000 + i,
+            msg.len()
+        ));
+        if i == 0 {
+            stream.push_str("from refs/heads/main\n");
+        }
+        stream.push('\n');
+    }
+    let mut child = std::process::Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(repo.work.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home().join("gitconfig"))
+        .env("HOME", repo.home())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    repo.git(&["reset", "--hard", "-q", "bulk"]);
+    repo.git(&["branch", "-D", "bulk"]);
+}
+
+#[tokio::test]
+async fn deep_scrolling_grows_the_walk_geometrically() {
+    let repo = TestRepo::new();
+    fast_import(&repo, 3000);
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let mut skip = 0;
+    loop {
+        let before = state.history_walk_count();
+        let page = history::page(&state, skip, 50).await.unwrap();
+        skip += page.rows.len();
+        if page.rows.is_empty() || !page.has_more {
+            break;
+        }
+        // A page inside the cache never walks.
+        let again = state.history_walk_count();
+        let repeat = history::page(&state, skip - 50, 50).await.unwrap();
+        assert_eq!(repeat.rows.len(), 50);
+        assert_eq!(state.history_walk_count(), again, "re-read walked");
+        let _ = before;
+    }
+    assert_eq!(skip, 3001, "3000 bulk commits plus the initial one");
+    assert!(
+        state.history_walk_count() <= 4,
+        "{} walks for 3000 commits",
+        state.history_walk_count()
+    );
+}
+
+// ---------------------------------------------------------------- rejected
+
+#[tokio::test]
+async fn pushing_while_behind_is_rejected_and_the_remote_is_unchanged() {
+    let (repo, state) = opened().await;
+    let other = repo.clone_second();
+    other.write("theirs.txt", b"hi\n");
+    other.git(&["add", "--", "theirs.txt"]);
+    other.git(&["commit", "-m", "theirs"]);
+    other.git(&["push", "origin", "main"]);
+    let remote_tip = repo.git(&["ls-remote", "origin", "refs/heads/main"]);
+
+    // Remote has commits we have not fetched: "(fetch first)".
+    repo.commit_at("mine", 1_700_008_000);
+    let err = branches::push(&state, "main", false).await.unwrap_err();
+    assert_eq!(err.kind, "rejected_non_fast_forward", "{}", err.message);
+    assert_eq!(
+        repo.git(&["ls-remote", "origin", "refs/heads/main"]),
+        remote_tip
+    );
+
+    // After a fetch the branches have diverged: "(non-fast-forward)".
+    branches::fetch(&state).await.unwrap();
+    let err = branches::push(&state, "main", false).await.unwrap_err();
+    assert_eq!(err.kind, "rejected_non_fast_forward", "{}", err.message);
+    assert_eq!(
+        repo.git(&["ls-remote", "origin", "refs/heads/main"]),
+        remote_tip
+    );
+}

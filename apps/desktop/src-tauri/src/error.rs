@@ -39,10 +39,23 @@ impl ApiError {
     }
 }
 
+/// `git push` refused because the remote has commits we do not have
+/// (`! [rejected] … (fetch first)` / `(non-fast-forward)`).
+fn is_push_rejected(what: &str, stderr: &str) -> bool {
+    what == "git push"
+        && stderr.contains("[rejected]")
+        && (stderr.contains("non-fast-forward") || stderr.contains("fetch first"))
+}
+
 /// The `kind` of a git error: the snake_case variant name.
 pub fn git_error_kind(e: &GitError) -> &'static str {
     match e {
         GitError::Process(ProcessError::Cancelled) => "cancelled",
+        GitError::Process(ProcessError::Failed { what, stderr, .. })
+            if is_push_rejected(what, stderr) =>
+        {
+            "rejected_non_fast_forward"
+        }
         GitError::Process(ProcessError::Timeout { .. }) => "timeout",
         GitError::Process(_) => "process",
         GitError::NotARepository { .. } => "not_a_repository",

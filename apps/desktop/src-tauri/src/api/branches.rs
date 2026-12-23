@@ -92,12 +92,13 @@ pub async fn delete(state: &AppState, name: &str) -> Result<(), ApiError> {
     Ok(result?)
 }
 
-/// The open repository plus the network slot. The repository (and so its
-/// network token) is read first, so a `cancel_network` that lands later
-/// cancels exactly this operation.
+/// The network slot plus the open repository, whose network token is read right
+/// after the slot is taken, so a later `cancel_network` cancels this operation.
 async fn begin_network(state: &AppState) -> Result<(OpenRepo, BusyGuard<'_>), ApiError> {
-    let repo = state.current().await?;
+    // The slot comes first: nothing else about this operation (repository,
+    // token) is read until it is ours.
     let busy = state.begin(NETWORK)?;
+    let repo = state.current().await?;
     Ok((repo, busy))
 }
 
