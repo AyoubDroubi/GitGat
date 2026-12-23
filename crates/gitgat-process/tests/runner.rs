@@ -1,0 +1,239 @@
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use gitgat_process::{CommandSpec, ProcessError, redact, run};
+use tokio_util::sync::CancellationToken;
+
+fn helper() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_gitgat-test-helper"))
+}
+
+fn cwd() -> PathBuf {
+    std::env::current_dir().expect("cwd")
+}
+
+#[tokio::test]
+async fn runs_git_version() {
+    let out = run(
+        CommandSpec::new("git", cwd()).arg("--version"),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("git runs");
+    assert_eq!(out.code, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("git version"));
+}
+
+#[tokio::test]
+async fn sets_prompt_free_environment() {
+    for (name, expected) in [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+        ("LC_ALL", "C"),
+    ] {
+        let out = run(
+            CommandSpec::new(helper(), cwd()).args(["env", name]),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("helper runs");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn caller_cannot_override_prompt_free_environment() {
+    let out = run(
+        CommandSpec::new(helper(), cwd())
+            .env("GIT_TERMINAL_PROMPT", "1")
+            .env("GITGAT_CUSTOM", "yes")
+            .args(["env", "GIT_TERMINAL_PROMPT"]),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("helper runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0");
+
+    let out = run(
+        CommandSpec::new(helper(), cwd())
+            .env("GITGAT_CUSTOM", "yes")
+            .args(["env", "GITGAT_CUSTOM"]),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("helper runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "yes");
+}
+
+#[tokio::test]
+async fn times_out_and_returns_quickly() {
+    let started = Instant::now();
+    let result = run(
+        CommandSpec::new(helper(), cwd())
+            .args(["sleep", "10000"])
+            .timeout(Duration::from_millis(200)),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ProcessError::Timeout { .. })),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[cfg(windows)]
+fn pid_exists(pid: u32) -> bool {
+    // `tasklist` prints a CSV row containing the quoted PID when it exists, and an
+    // informational "No tasks are running" message otherwise.
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(unix)]
+fn pid_exists(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+async fn wait_for_pid(pidfile: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(pidfile)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "helper never wrote its pid");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn cancel_kills_the_process() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pidfile = dir.path().join("pid");
+    let cancel = CancellationToken::new();
+    let spec = CommandSpec::new(helper(), cwd())
+        .arg("sleep")
+        .arg("10000")
+        .arg(&pidfile)
+        .timeout(Duration::from_secs(30));
+    let task = tokio::spawn({
+        let cancel = cancel.clone();
+        async move { run(spec, &cancel).await }
+    });
+
+    let pid = wait_for_pid(&pidfile).await;
+    assert!(pid_exists(pid), "helper should be alive before cancel");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let started = Instant::now();
+    cancel.cancel();
+    let result = task.await.expect("join");
+    assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!pid_exists(pid), "helper pid {pid} must be gone");
+}
+
+#[tokio::test]
+async fn already_cancelled_token_returns_cancelled() {
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = run(
+        CommandSpec::new(helper(), cwd()).args(["sleep", "10000"]),
+        &cancel,
+    )
+    .await;
+    assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
+}
+
+#[tokio::test]
+async fn feeds_stdin() {
+    let out = run(
+        CommandSpec::new("git", cwd())
+            .args(["hash-object", "--stdin"])
+            .stdin(b"hello\n".to_vec()),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("git runs");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "ce013625030ba8dba906f756967f9e9ca394464a"
+    );
+}
+
+#[tokio::test]
+async fn nonzero_exit_is_ok_until_ensure_success() {
+    let out = run(
+        CommandSpec::new("git", cwd()).args(["definitely-not-a-git-command"]),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run returns Ok for any exit code");
+    assert_ne!(out.code, 0);
+    match out.ensure_success("git bogus") {
+        Err(ProcessError::Failed { what, code, stderr }) => {
+            assert_eq!(what, "git bogus");
+            assert_ne!(code, 0);
+            assert!(!stderr.is_empty());
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn missing_program_is_a_spawn_error() {
+    let result = run(
+        CommandSpec::new("gitgat-no-such-program-xyz", cwd()),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ProcessError::Spawn { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn redact_masks_secrets() {
+    let clean = redact("https://user:ghp_abc123@github.com x");
+    assert!(!clean.contains("ghp_abc123"), "{clean}");
+    let clean = redact("Authorization: Bearer eyJhbGciOi");
+    assert!(!clean.contains("eyJhbGciOi"), "{clean}");
+    assert!(clean.contains("Bearer ***"), "{clean}");
+}
+
+#[tokio::test]
+async fn cancel_kills_grandchildren() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pidfile = dir.path().join("grandchild.pid");
+    let cancel = CancellationToken::new();
+    let spec = CommandSpec::new(helper(), cwd())
+        .arg("spawn")
+        .arg("10000")
+        .arg(&pidfile)
+        .timeout(Duration::from_secs(30));
+    let task = tokio::spawn({
+        let cancel = cancel.clone();
+        async move { run(spec, &cancel).await }
+    });
+
+    let pid = wait_for_pid(&pidfile).await;
+    assert!(pid_exists(pid), "grandchild should be alive before cancel");
+    cancel.cancel();
+    let result = task.await.expect("join");
+    assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
+    // Job object / process group termination is immediate; allow a brief settle.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!pid_exists(pid), "grandchild pid {pid} must be gone");
+}

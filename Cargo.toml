@@ -15,9 +15,9 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }
-tokio-util = "0.7"
-process-wrap = { version = "8", features = ["tokio1"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }
+tokio-util = "0.7.20"
+process-wrap = { version = "11.1", features = ["tokio1"] }
 gix = { version = "0.72", default-features = false, features = ["max-performance-safe", "revision"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
 thiserror = "2"
