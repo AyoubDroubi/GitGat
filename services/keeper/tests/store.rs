@@ -5,10 +5,10 @@ use std::fs;
 use std::path::Path;
 use std::process;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use barrage_core::path::RepoPath;
-use barrage_keeper::store::{Actor, LockRow, LockStore, StoreError};
+use barrage_keeper::store::{Actor, LockRow, LockStore, StoreError, request_pool_options};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::Barrier;
 use tokio::task::JoinHandle;
@@ -914,6 +914,27 @@ async fn a_lock_in_the_way_stays_until_it_is_reported() {
     second.rollback().await.unwrap();
     assert_eq!(conflicts(finished(refused).await), in_the_way);
     assert_eq!(finished(release).await.unwrap(), in_the_way[..1]);
+}
+
+/// A transaction that is left open without a statement running: the database
+/// ends it, or its rows would stay locked for as long as the connection lives.
+#[tokio::test]
+async fn an_abandoned_transaction_frees_its_rows() {
+    let (store, pool) = enrolled().await;
+    let held = hold(&store, &sara(), &["a"]).await;
+    let serving = request_pool_options()
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let _abandoned = hold_row(&serving, "a").await;
+    let started = Instant::now();
+    let wanted = named(&held);
+    let released = timeout(PATIENCE, store.unlock(REPO, &sara(), &wanted)).await;
+    let took = started.elapsed();
+    assert_eq!(released.expect("the row is still held").unwrap(), held);
+    // The limit is 8 seconds, counted from just before the clock here.
+    assert!(took >= Duration::from_secs(7), "{took:?}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
 }
 
 /// Sara locks files again, last one first, while half of them are released

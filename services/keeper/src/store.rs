@@ -18,14 +18,18 @@ const BEGIN: &str = "begin isolation level read committed";
 
 /// Pool options for the connections that serve requests. The database ends a
 /// statement of theirs after 8 seconds: a change runs on when its request is
-/// gone, and a stuck one must not keep its connection. Migrations may take
-/// longer, so they are not run on these.
+/// gone, and a stuck one must not keep its connection. It also ends a
+/// transaction left open that long between statements, which would keep its rows
+/// locked. Migrations may take longer, so they are not run on these.
 pub fn request_pool_options() -> PgPoolOptions {
     PgPoolOptions::new().after_connect(|connection, _| {
         Box::pin(async move {
-            sqlx::query("set statement_timeout = '8s'")
-                .execute(connection)
-                .await?;
+            sqlx::raw_sql(
+                "set statement_timeout = '8s'; \
+                 set idle_in_transaction_session_timeout = '8s'",
+            )
+            .execute(connection)
+            .await?;
             Ok(())
         })
     })
