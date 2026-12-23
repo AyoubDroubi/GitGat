@@ -58,8 +58,23 @@ function entry(
   lockable: boolean,
   extra: Partial<ChangeEntry> = {},
 ): ChangeEntry {
-  return { path, staged, unstaged, conflicted: false, renamedFrom: null, lockable, ...extra };
+  return {
+    path,
+    staged,
+    unstaged,
+    conflicted: false,
+    renamedFrom: null,
+    lockable,
+    indexOid: unstaged === "?" ? null : mockOid(),
+    worktreeStamp: unstaged === "D" ? null : mockStamp(),
+    ...extra,
+  };
 }
+
+let oidCounter = 0;
+let stampCounter = 0;
+const mockOid = () => (++oidCounter).toString(16).padStart(40, "0");
+const mockStamp = () => `${1_700_000_000_000_000_000 + ++stampCounter}:${100 + stampCounter}`;
 
 const HOUR = 3600;
 
@@ -597,6 +612,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       else if (e.unstaged === "D") e.staged = "D";
       else e.staged = e.staged === "A" ? "A" : e.unstaged;
       e.unstaged = null;
+      e.indexOid = e.staged === "D" ? null : mockOid();
     }
     return null;
   },
@@ -865,6 +881,17 @@ export function holdMock(command: string): () => void {
 /** Makes the next call of `command` reject with `error` (tests). */
 export function failMock(command: string, error: { kind: string; message: string }): void {
   failures.set(command, error);
+}
+
+/**
+ * Edits a changed file again without changing its status letters, as a save
+ * in an editor does (tests). `index: true` stages new content instead.
+ */
+export function mockEditFile(path: string, opts: { index?: boolean } = {}): void {
+  const e = state.current?.entries.find((x) => x.path === path);
+  if (!e) throw new Error(`no mock change ${path}`);
+  if (opts.index) e.indexOid = mockOid();
+  else e.worktreeStamp = mockStamp();
 }
 
 /** Empties the working-tree changes of the open fixture (tests). */

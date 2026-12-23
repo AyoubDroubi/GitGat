@@ -168,6 +168,79 @@ async fn status_flags_lockable_files_from_the_default_branch() {
     assert!(!arabic.conflicted);
 }
 
+/// R12: the UI keeps a full diff only while this signature is unchanged, so
+/// an edit whose status letter stays `M` must still change it.
+#[tokio::test]
+async fn status_signature_changes_when_a_modified_file_is_edited_again() {
+    let repo = TestRepo::new();
+    repo.write(
+        "notes.txt",
+        b"one
+",
+    );
+    repo.git(&["add", "--", "notes.txt"]);
+    repo.git(&["commit", "-m", "notes"]);
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    repo.write(
+        "notes.txt",
+        b"two
+",
+    );
+    let first = changes::status(&state).await.unwrap();
+    let a = entry(&first, "notes.txt").clone();
+    assert_eq!(a.unstaged.as_deref(), Some("M"));
+    assert!(a.worktree_stamp.is_some());
+    assert_eq!(a.index_oid.as_deref().map(str::len), Some(40));
+
+    // Same status letter, different content and size.
+    std::thread::sleep(Duration::from_millis(20));
+    repo.write(
+        "notes.txt",
+        b"three, longer
+",
+    );
+    let second = changes::status(&state).await.unwrap();
+    let b = entry(&second, "notes.txt").clone();
+    assert_eq!(b.unstaged.as_deref(), Some("M"));
+    assert_ne!(a.worktree_stamp, b.worktree_stamp);
+    assert_eq!(a.index_oid, b.index_oid);
+
+    // Nothing changed: the signature is stable.
+    let third = changes::status(&state).await.unwrap();
+    assert_eq!(entry(&third, "notes.txt"), &b);
+
+    // Staging changes the index side.
+    changes::stage(&state, vec!["notes.txt".into()])
+        .await
+        .unwrap();
+    let staged = changes::status(&state).await.unwrap();
+    assert_ne!(entry(&staged, "notes.txt").index_oid, b.index_oid);
+}
+
+#[tokio::test]
+async fn deleted_and_untracked_entries_have_the_expected_signature() {
+    let repo = TestRepo::new();
+    repo.write(
+        "gone.txt", b"x
+",
+    );
+    repo.git(&["add", "--", "gone.txt"]);
+    repo.git(&["commit", "-m", "gone"]);
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    std::fs::remove_file(repo.work.path().join("gone.txt")).unwrap();
+    repo.write(
+        "new.txt", b"new
+",
+    );
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(entry(&view, "gone.txt").worktree_stamp, None);
+    assert_eq!(entry(&view, "new.txt").index_oid, None);
+    assert!(entry(&view, "new.txt").worktree_stamp.is_some());
+}
+
 #[tokio::test]
 async fn status_letters_cover_added_deleted_and_renamed() {
     let repo = TestRepo::new();
@@ -397,6 +470,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             conflicted: false,
             renamed_from: None,
             lockable: false,
+            index_oid: Some("abc".into()),
+            worktree_stamp: Some("1:2".into()),
         }],
         lockability: changes::LockabilityState::Ok,
     };
@@ -407,7 +482,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             "generation": 3,
             "entries": [{
                 "path": "a.txt", "staged": "A", "unstaged": null,
-                "conflicted": false, "renamedFrom": null, "lockable": false
+                "conflicted": false, "renamedFrom": null, "lockable": false,
+                "indexOid": "abc", "worktreeStamp": "1:2"
             }],
             "lockability": {"state": "ok"}
         })

@@ -34,6 +34,29 @@ pub struct ChangeEntry {
     pub renamed_from: Option<String>,
     /// Always `false` while lockability is unavailable.
     pub lockable: bool,
+    /// Blob id of the index entry (porcelain v2 `hI`); `None` for untracked
+    /// and conflicted entries.
+    pub index_oid: Option<String>,
+    /// `<mtime ns>:<size>` of the working-tree file, `None` when it is
+    /// missing. With `index_oid` it tells the UI whether a diff it holds is
+    /// still current, even when the status letters did not change.
+    pub worktree_stamp: Option<String>,
+}
+
+/// Cheap `stat` of each working-tree file (no content read).
+fn worktree_stamps(root: &std::path::Path, paths: &[RepoPath]) -> Vec<Option<String>> {
+    paths
+        .iter()
+        .map(|p| {
+            let meta = std::fs::symlink_metadata(root.join(p.as_str())).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            Some(format!("{mtime}:{}", meta.len()))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -170,9 +193,16 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     let changes = changes?;
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
+    let root = repo.root.clone();
+    let stamps = tokio::task::spawn_blocking(move || worktree_stamps(&root, &paths))
+        .await
+        .map_err(super::repo::join_error)?;
     let entries = changes
         .into_iter()
-        .map(|c| ChangeEntry {
+        .zip(stamps)
+        .map(|(c, worktree_stamp)| ChangeEntry {
+            worktree_stamp,
+            index_oid: c.index_oid.clone(),
             staged: c.staged.as_ref().map(|k| letter(k).to_owned()),
             unstaged: c.unstaged.as_ref().map(|k| letter(k).to_owned()),
             renamed_from: origin(&c.staged)

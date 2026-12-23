@@ -21,6 +21,9 @@ pub struct FileChange {
     pub staged: Option<ChangeKind>,
     pub unstaged: Option<ChangeKind>,
     pub conflicted: bool,
+    /// Blob id of the index entry (porcelain v2 `hI`); `None` for untracked
+    /// and unmerged entries. Changes when the staged content changes.
+    pub index_oid: Option<String>,
 }
 
 #[cfg(test)]
@@ -37,6 +40,7 @@ mod tests {
             }),
             unstaged: Some(ChangeKind::Modified),
             conflicted: false,
+            index_oid: None,
         };
         assert_eq!(change.clone(), change);
         assert_eq!(change.path, path);

@@ -12,7 +12,9 @@ export interface Selection {
 export const REPO_CHANGED_DEBOUNCE_MS = 250;
 
 const keyOf = (s: Selection) => `${s.side}:${s.path}`;
-const signature = (e: ChangeEntry) => `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}`;
+/** Changes whenever the diff could: letters, the index blob, or a stat of the worktree file. */
+const signature = (e: ChangeEntry) =>
+  `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}|${e.indexOid}|${e.worktreeStamp}`;
 
 function matches(e: ChangeEntry, filter: string): boolean {
   return !filter || e.path.toLowerCase().includes(filter.toLowerCase());
@@ -270,18 +272,22 @@ class ChangesStore {
   }
 
   /**
-   * After a status refresh: the shown diff (capped or the full one the user
-   * asked for) is kept while the selected entry's status is unchanged, so a
-   * watcher refresh never re-fetches it; otherwise it reloads capped.
-   * Trade-off: a file edited again without its status letters changing keeps
-   * its old diff until it is selected again.
+   * After a status refresh (R12): the capped diff is cheap, so it always
+   * reloads and is never stale. A full diff the user asked for is kept only
+   * while the entry's signature (letters, index oid, worktree mtime+size) is
+   * unchanged; any edit, even one that keeps the letter `M`, reloads capped.
    */
   private reloadDiffAfterRefresh(): void {
     const sel = this.selected;
     const e = this.entry(sel);
-    const unchanged =
-      !!sel && !!e && !!this.diff && this.diffFor?.key === keyOf(sel) && this.diffFor.sig === signature(e);
-    if (unchanged) return;
+    const keepFull =
+      !!sel &&
+      !!e &&
+      !!this.diff &&
+      this.diffFull &&
+      this.diffFor?.key === keyOf(sel) &&
+      this.diffFor.sig === signature(e);
+    if (keepFull) return;
     void this.loadDiff(false);
   }
 

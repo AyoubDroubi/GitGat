@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MOCK_ROOT, mockCalls, resetMock } from "../mock";
+import { MOCK_ROOT, mockCalls, resetMock, mockEditFile } from "../mock";
 import type { StatusView } from "../types";
 import { changes } from "./changes.svelte";
 import { repo } from "./repo.svelte";
@@ -18,6 +18,8 @@ function view(root: string, generation: number, n: number): StatusView {
       conflicted: false,
       renamedFrom: null,
       lockable: false,
+      indexOid: null,
+      worktreeStamp: null,
     })),
   };
 }
@@ -85,6 +87,30 @@ describe("changes store diff reloads", () => {
     await Promise.resolve();
     expect(mockCalls.filter((c) => c.command === "file_diff" && c.args.full === true)).toHaveLength(0);
     expect(changes.diffFull).toBe(true);
+  });
+
+  it("editing a file whose letters stay M reloads its diff", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await changes.showFullDiff();
+    mockCalls.length = 0;
+    mockEditFile("Config/DefaultEngine.ini");
+    await changes.refresh();
+    expect(changes.entry({ path: "Config/DefaultEngine.ini", side: "unstaged" })?.unstaged).toBe("M");
+    await vi.waitFor(() =>
+      expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === false)).toBe(true),
+    );
+    expect(changes.diffFull).toBe(false);
+  });
+
+  it("staging part of a file changes the index oid and reloads the full staged diff capped", async () => {
+    changes.select({ path: "Content/Maps/L_HeroLevel.umap", side: "staged" });
+    await changes.showFullDiff();
+    mockCalls.length = 0;
+    mockEditFile("Content/Maps/L_HeroLevel.umap", { index: true });
+    await changes.refresh();
+    await vi.waitFor(() =>
+      expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === false)).toBe(true),
+    );
   });
 
   it("a changed entry reloads the diff capped", async () => {
@@ -175,12 +201,15 @@ describe("changes store under watcher churn", () => {
     expect(changes.busy).toBe(false);
   });
 
-  it("does not reload the diff when the selected entry is unchanged", async () => {
+  it("reloads the capped diff on every refresh (R12: cheap, never stale)", async () => {
     changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
     await vi.waitFor(() => expect(changes.diff).not.toBeNull());
     mockCalls.length = 0;
     await changes.refresh();
     await tick();
-    expect(mockCalls.filter((c) => c.command === "file_diff")).toHaveLength(0);
+    const loads = mockCalls.filter((c) => c.command === "file_diff").map((c) => c.args.full);
+    // One per status that landed (a refresh queued by the churn tests may land too).
+    expect(loads.length).toBeGreaterThanOrEqual(1);
+    expect(loads.every((full) => full === false)).toBe(true);
   });
 });

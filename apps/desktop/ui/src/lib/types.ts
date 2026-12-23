@@ -56,6 +56,10 @@ export interface ChangeEntry {
   renamedFrom: string | null;
   /** Always false while lockability is unavailable. */
   lockable: boolean;
+  /** Blob id of the index entry; null for untracked and conflicted entries. */
+  indexOid: string | null;
+  /** "<mtime ns>:<size>" of the working-tree file; null when it is missing. */
+  worktreeStamp: string | null;
   /** Mock-only, see `MockLockOwner`. */
   lockOwner?: MockLockOwner;
 }
