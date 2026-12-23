@@ -13,6 +13,7 @@ use barrage_keeper::events::{EventHub, LockEvent};
 use barrage_keeper::store::{LockRow, LockStore};
 use common::fakes::{ADMIN, Answer, FakeVerifier, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -26,6 +27,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Server {
     port: u16,
+    pool: PgPool,
     app: Router,
     hub: EventHub,
     access: Arc<SwitchAccess>,
@@ -42,8 +44,9 @@ async fn server() -> Server {
 async fn server_rechecking(access_recheck: Duration) -> Server {
     let access = Arc::new(SwitchAccess::default());
     let hub = EventHub::new();
+    let pool = common::pool().await;
     let state = AppState {
-        store: LockStore::new(common::pool().await, "contoso".into()),
+        store: LockStore::new(pool.clone(), "contoso".into()),
         verifier: Arc::new(FakeVerifier),
         access: access.clone(),
         events: hub.clone(),
@@ -60,6 +63,7 @@ async fn server_rechecking(access_recheck: Duration) -> Server {
     let served = tokio::spawn(async { serving.await.unwrap() });
     Server {
         port,
+        pool,
         app,
         hub,
         access,
@@ -279,16 +283,53 @@ async fn slow_subscriber_gets_resync() {
     let server = server().await;
     let mut stream = server.subscribe(REPO, "sara").await;
     // Nothing here awaits, so on this one-thread runtime the server cannot read
-    // any of them before the buffer of 1,024 has overflowed.
-    for number in 0..1500 {
+    // any of them before the buffer of 256 has overflowed.
+    for number in 0..300 {
         server.hub.publish(locked(&number.to_string()));
     }
     assert_eq!(stream.next().await, Some(("resync".into(), json!({}))));
-    for number in 476..1500 {
+    for number in 44..300 {
         assert_eq!(stream.locks().await["locks"][0]["path"], number.to_string());
     }
     server.hub.publish(locked("after"));
     assert_eq!(stream.locks().await["locks"][0]["path"], "after");
+}
+
+#[tokio::test]
+async fn an_event_over_64_kib_is_a_resync_for_its_repository_only() {
+    let server = server().await;
+    let mut here = server.subscribe(REPO, "sara").await;
+    // The fakes grant it, but only an enrolled repository can be watched.
+    let store = LockStore::new(server.pool.clone(), "contoso".into());
+    store.enroll(UNENROLLED, "other").await.unwrap();
+    let mut elsewhere = server.subscribe(UNENROLLED, "sara").await;
+
+    let largest = locked_of_size(64 * 1024);
+    server.hub.publish(largest.clone());
+    server.hub.publish(locked_of_size(64 * 1024 + 1));
+    server.hub.publish(locked("after"));
+    assert_eq!(here.locks().await, serde_json::to_value(&largest).unwrap());
+    assert_eq!(here.next().await, Some(("resync".into(), json!({}))));
+    assert_eq!(here.locks().await["locks"][0]["path"], "after");
+
+    server.hub.publish(LockEvent::Locked {
+        repo: UNENROLLED,
+        locks: vec![row("theirs")],
+    });
+    assert_eq!(elsewhere.locks().await["locks"][0]["path"], "theirs");
+}
+
+/// An event whose JSON has exactly `bytes` bytes.
+fn locked_of_size(bytes: usize) -> LockEvent {
+    let mut row = row("");
+    let event = |row: &LockRow| LockEvent::Locked {
+        repo: REPO,
+        locks: vec![row.clone()],
+    };
+    // Measured with this row: the length of a time varies.
+    let empty = serde_json::to_string(&event(&row)).unwrap().len();
+    row.path = "x".repeat(bytes - empty);
+    event(&row)
 }
 
 #[tokio::test]
@@ -456,12 +497,12 @@ async fn until_holds(server: &Server, most: usize) {
     }
 }
 
-/// Far more than the buffers between the server and a client hold, and fewer
-/// events than the hub does.
+/// Far more than the buffers between the server and a client hold, in fewer
+/// events than the hub does, each small enough to be sent as it is.
 fn flood(server: &Server) {
     let path = "x".repeat(1000);
-    let locks = vec![row(&path); 100];
-    for _ in 0..400 {
+    let locks = vec![row(&path); 50];
+    for _ in 0..250 {
         server.hub.publish(LockEvent::Locked {
             repo: REPO,
             locks: locks.clone(),

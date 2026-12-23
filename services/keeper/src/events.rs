@@ -3,7 +3,8 @@
 //!
 //! A client opens the stream, waits for `ready`, and only then lists: a change
 //! made from that point on is in the list, in the stream, or both. `locks`
-//! carries a [`LockEvent`]. After `resync`, or after the stream ends and it has
+//! carries a [`LockEvent`]. After `resync`, which also stands in for an event
+//! too large to send, or after the stream ends and it has
 //! reconnected, a client lists again.
 //!
 //! A stream is fed by a task of its own, so that it ends on time whether or
@@ -15,6 +16,7 @@
 //! committed in. The hub lives in one process, so a change made through another
 //! instance is not announced. A client's periodic list corrects both.
 
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -34,7 +36,10 @@ use crate::auth::Identity;
 use crate::store::LockRow;
 
 /// Events a slow subscriber can fall behind by before it has to list again.
-const CAPACITY: usize = 1024;
+/// With [`MAX_EVENT_BYTES`] it bounds what the hub keeps to 16 MiB of text.
+const CAPACITY: usize = 256;
+/// Largest event passed on, as JSON. A larger one becomes a `resync`.
+const MAX_EVENT_BYTES: usize = 64 * 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// Longest a re-check of access may take.
 const CHECK_LIMIT: Duration = Duration::from_secs(10);
@@ -70,11 +75,29 @@ impl LockEvent {
     }
 }
 
+/// An event as its subscribers share it.
+pub struct Announcement {
+    repo: Uuid,
+    /// The event as JSON. `None` if it was too large: list again instead.
+    pub json: Option<String>,
+}
+
+impl Announcement {
+    fn new(event: &LockEvent) -> Self {
+        Self {
+            repo: event.repo(),
+            json: serde_json::to_string(event)
+                .ok()
+                .filter(|json| json.len() <= MAX_EVENT_BYTES),
+        }
+    }
+}
+
 /// Where changes are published. Clones share one channel.
 #[derive(Clone)]
 pub struct EventHub {
     /// `None` once closed.
-    sender: Arc<Mutex<Option<broadcast::Sender<Arc<LockEvent>>>>>,
+    sender: Arc<Mutex<Option<broadcast::Sender<Arc<Announcement>>>>>,
     /// Says so to those who are not reading their subscription.
     closed: watch::Sender<bool>,
 }
@@ -89,13 +112,15 @@ impl EventHub {
     }
 
     pub fn publish(&self, event: LockEvent) {
+        // Before the hub is locked: a large batch takes a while.
+        let announcement = Arc::new(Announcement::new(&event));
         if let Some(sender) = &*self.sender() {
             // An error only says that nobody is listening.
-            let _ = sender.send(Arc::new(event));
+            let _ = sender.send(announcement);
         }
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<LockEvent>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Announcement>> {
         match &*self.sender() {
             Some(sender) => sender.subscribe(),
             // Its sender is dropped here, so it is closed from the start.
@@ -117,7 +142,7 @@ impl EventHub {
         }
     }
 
-    fn sender(&self) -> MutexGuard<'_, Option<broadcast::Sender<Arc<LockEvent>>>> {
+    fn sender(&self) -> MutexGuard<'_, Option<broadcast::Sender<Arc<Announcement>>>> {
         self.sender.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -127,9 +152,6 @@ impl Default for EventHub {
         Self::new()
     }
 }
-
-/// An event on its way into a response body.
-type Queued = Result<Event, axum::Error>;
 
 /// What keeps one caller's stream open. It holds their token, so it is never
 /// formatted.
@@ -175,7 +197,7 @@ impl Watch {
 /// dropped. `changes` must have been subscribed before anything the caller is
 /// told is current, and `closed` comes from the same hub.
 pub(crate) fn stream(
-    changes: broadcast::Receiver<Arc<LockEvent>>,
+    changes: broadcast::Receiver<Arc<Announcement>>,
     closed: impl Future<Output = ()> + Send + 'static,
     watch: Watch,
 ) -> Response {
@@ -196,20 +218,22 @@ pub(crate) fn stream(
 }
 
 /// `ready`, then whatever the feeding task sends.
-fn events(queued: mpsc::Receiver<Queued>) -> impl Stream<Item = Queued> {
-    let ready = stream::once(async { Ok(signal("ready")) });
-    ready.chain(stream::unfold(queued, |mut queued| async move {
-        queued.recv().await.map(|event| (event, queued))
-    }))
+fn events(queued: mpsc::Receiver<Event>) -> impl Stream<Item = Result<Event, Infallible>> {
+    let ready = stream::once(async { signal("ready") });
+    ready
+        .chain(stream::unfold(queued, |mut queued| async move {
+            queued.recv().await.map(|event| (event, queued))
+        }))
+        .map(Ok)
 }
 
 /// Passes changes to a response body. Returning drops the watch, with its
 /// token, and the subscription.
 async fn feed(
-    changes: broadcast::Receiver<Arc<LockEvent>>,
+    changes: broadcast::Receiver<Arc<Announcement>>,
     closed: impl Future<Output = ()>,
     watch: Watch,
-    body: mpsc::Sender<Queued>,
+    body: mpsc::Sender<Event>,
 ) {
     let repo = watch.repo;
     // Raced against the whole of the forwarding, so that a body nobody reads
@@ -226,16 +250,19 @@ async fn feed(
 
 /// Sends the changes of `repo` as long as there are any to come.
 async fn forward(
-    mut changes: broadcast::Receiver<Arc<LockEvent>>,
+    mut changes: broadcast::Receiver<Arc<Announcement>>,
     repo: Uuid,
-    body: &mpsc::Sender<Queued>,
+    body: &mpsc::Sender<Event>,
 ) {
     loop {
         let event = match changes.recv().await {
-            Ok(event) if event.repo() == repo => Event::default().event("locks").json_data(&*event),
-            Ok(_) => continue,
+            Ok(announced) if announced.repo != repo => continue,
+            Ok(announced) => match &announced.json {
+                Some(json) => Event::default().event("locks").data(json),
+                None => signal("resync"),
+            },
             // The receiver is now at the oldest event still held.
-            Err(RecvError::Lagged(_)) => Ok(signal("resync")),
+            Err(RecvError::Lagged(_)) => signal("resync"),
             Err(RecvError::Closed) => return,
         };
         if body.send(event).await.is_err() {
@@ -273,7 +300,7 @@ mod tests {
     ) -> (
         Response,
         Arc<dyn RepoAccess>,
-        broadcast::Sender<Arc<LockEvent>>,
+        broadcast::Sender<Arc<Announcement>>,
     ) {
         let access: Arc<dyn RepoAccess> = Arc::new(Reads);
         let watch = Watch {
@@ -300,7 +327,7 @@ mod tests {
         (response, access, sender)
     }
 
-    async fn released(access: &Arc<dyn RepoAccess>, sender: &broadcast::Sender<Arc<LockEvent>>) {
+    async fn released(access: &Arc<dyn RepoAccess>, sender: &broadcast::Sender<Arc<Announcement>>) {
         timeout(Duration::from_secs(10), async {
             while Arc::strong_count(access) > 1 || sender.receiver_count() > 0 {
                 sleep(Duration::from_millis(5)).await;

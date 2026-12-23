@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use barrage_keeper::access::DenyAll;
 use barrage_keeper::api::{AppState, router};
 use barrage_keeper::error::hide_panic_text;
-use barrage_keeper::events::{EventHub, LockEvent};
+use barrage_keeper::events::{Announcement, EventHub};
 use barrage_keeper::store::{LockStore, request_pool_options};
 use common::fakes::{Answer, FakeAccess, FakeVerifier, OMAR, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
@@ -838,16 +838,16 @@ async fn until_waiting(pool: &PgPool) {
     }
 }
 
-async fn next_event(events: &mut broadcast::Receiver<Arc<LockEvent>>) -> Value {
+async fn next_event(events: &mut broadcast::Receiver<Arc<Announcement>>) -> Value {
     let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
         .await
         .expect("no event")
         .unwrap();
-    serde_json::to_value(&*event).unwrap()
+    serde_json::from_str(event.json.as_ref().unwrap()).unwrap()
 }
 
 /// The service with Omar holding `a` and Sara holding `b`, and a subscription.
-async fn watched() -> (Router, PgPool, broadcast::Receiver<Arc<LockEvent>>) {
+async fn watched() -> (Router, PgPool, broadcast::Receiver<Arc<Announcement>>) {
     let pool = common::pool().await;
     let state = state(pool.clone());
     state.store.enroll(REPO, "game").await.unwrap();
