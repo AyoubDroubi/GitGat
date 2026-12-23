@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "UNLICENSED"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }
+tokio-util = "0.7"
+process-wrap = { version = "8", features = ["tokio1"] }
+gix = { version = "0.72", default-features = false, features = ["max-performance-safe", "revision"] }
+rusqlite = { version = "0.35", features = ["bundled"] }
+thiserror = "2"
+tempfile = "3"
