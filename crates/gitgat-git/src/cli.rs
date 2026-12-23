@@ -361,7 +361,9 @@ impl GitCli {
         Ok(branches)
     }
 
-    /// Creates `name` at `start` without switching to it.
+    /// Creates `name` at `start` without switching to it. `start` resolves as
+    /// a local branch, then a remote-tracking branch, then any other revision
+    /// (tag, sha, `HEAD`). A remote-tracking start also sets that upstream.
     pub async fn create_branch(
         &self,
         name: &str,
@@ -372,25 +374,50 @@ impl GitCli {
         if start.is_empty() || start.starts_with('-') {
             return Err(GitError::InvalidRefName(start.to_owned()));
         }
-        let resolved = run(
-            self.command()
-                .args(["rev-parse", "--verify", "-q"])
-                .arg(format!("{start}^{{commit}}")),
-            cancel,
-        )
-        .await?;
-        if resolved.code != 0 {
-            return Err(GitError::InvalidRefName(start.to_owned()));
+        // Resolve branches before remote branches before anything else: a
+        // plain `rev-parse` prefers tags, which would silently pick the wrong
+        // commit when a tag shares the branch's name.
+        let mut found = None;
+        for (candidate, is_remote) in [
+            (format!("refs/heads/{start}"), false),
+            (format!("refs/remotes/{start}"), true),
+            (start.to_owned(), false),
+        ] {
+            let out = run(
+                self.command()
+                    .args(["rev-parse", "--verify", "-q"])
+                    .arg(format!("{candidate}^{{commit}}")),
+                cancel,
+            )
+            .await?;
+            if out.code == 0 {
+                let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                found = Some((sha, is_remote));
+                break;
+            }
         }
-        // Branch from the resolved commit: a tag sharing the name of `start`
-        // makes `git branch <name> <start>` fail as ambiguous.
-        let sha = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
+        let Some((sha, is_remote)) = found else {
+            return Err(GitError::InvalidRefName(start.to_owned()));
+        };
+        // A sha is passed (not `start`) so a tag with the same name cannot
+        // make `git branch` fail as ambiguous.
         self.run_ok(
             self.command().arg("branch").arg(name).arg(sha),
             "git branch",
             cancel,
         )
         .await?;
+        if is_remote {
+            self.run_ok(
+                self.command()
+                    .arg("branch")
+                    .arg(format!("--set-upstream-to={start}"))
+                    .arg(name),
+                "git branch --set-upstream-to",
+                cancel,
+            )
+            .await?;
+        }
         Ok(())
     }
 

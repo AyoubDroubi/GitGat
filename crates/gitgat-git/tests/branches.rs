@@ -269,3 +269,42 @@ async fn delete_checked_out_branch_is_refused() {
     assert!(cli.delete_branch("main", &cancel).await.is_err());
     assert!(branch(&cli, "main").await.is_head);
 }
+
+#[tokio::test]
+async fn start_point_prefers_branch_over_same_named_tag() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    repo.write("c2.txt", b"2");
+    repo.git(&["add", "--", "c2.txt"]);
+    repo.git(&["commit", "-m", "c2"]);
+    repo.git(&["tag", "main"]);
+    repo.write("c3.txt", b"3");
+    repo.git(&["add", "--", "c3.txt"]);
+    repo.git(&["commit", "-m", "c3"]);
+
+    cli.create_branch("x", "main", &cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/heads/x"]),
+        repo.git(&["rev-parse", "refs/heads/main"])
+    );
+    assert_ne!(
+        repo.git(&["rev-parse", "refs/heads/x"]),
+        repo.git(&["rev-parse", "refs/tags/main"])
+    );
+}
+
+#[tokio::test]
+async fn start_point_from_remote_branch_tracks_it() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = open(repo.work.path()).await;
+    cli.create_branch("x", "origin/main", &cancel)
+        .await
+        .unwrap();
+    let x = branch(&cli, "x").await;
+    assert_eq!(x.upstream.as_deref(), Some("origin/main"));
+    // plain local start does not track
+    cli.create_branch("y", "main", &cancel).await.unwrap();
+    assert!(branch(&cli, "y").await.upstream.is_none());
+}
