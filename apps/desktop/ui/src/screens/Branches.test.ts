@@ -141,7 +141,7 @@ describe("Branches with a gone upstream", () => {
     expect(gone.textContent).toContain("upstream gone");
     const buttons = within(gone).getAllByRole("button").filter((b) => !b.hasAttribute("data-row-button"));
     const del = buttons.find((b) => b.textContent?.trim() === "Delete")!;
-    expect(del.classList.contains("primary")).toBe(true);
+    expect(del.classList.contains("primary-soft")).toBe(true);
     expect(buttons.some((b) => b.textContent?.trim() === "Publish")).toBe(true);
   });
 

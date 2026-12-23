@@ -12,11 +12,11 @@ body,
 }
 
 body {
-  background: var(--ground);
-  color: var(--text);
+  background: var(--bg-app);
+  color: var(--fg-0);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--fs-md);
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -39,15 +39,15 @@ pre,
 }
 
 :focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--volt-text);
   outline-offset: 2px;
 }
 
 .label {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-4);
+  letter-spacing: 0.04em;
+  color: var(--fg-2);
 }
 
 .sr-only {
@@ -64,6 +64,10 @@ pre,
 
 bdi {
   unicode-bidi: isolate;
+}
+
+::selection {
+  background: var(--sel);
 }
 
 :lang(ar),

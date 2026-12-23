@@ -86,9 +86,9 @@
   .box {
     margin: 12px;
     padding: 12px;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
+    background: var(--bg-2);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-md);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -100,40 +100,40 @@
     gap: 6px;
   }
   .field-label {
-    font-size: 11px;
-    color: var(--text-3);
+    font-size: var(--fs-xs);
+    color: var(--fg-2);
     font-weight: 600;
   }
   input,
   textarea {
-    background: var(--field);
-    border: 1px solid var(--field-line);
-    border-radius: var(--radius-control);
+    background: var(--bg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 9px 10px;
-    color: var(--text);
+    color: var(--fg-0);
     resize: none;
   }
   input::placeholder,
   textarea::placeholder {
-    color: var(--text-4);
+    color: var(--fg-2);
   }
   .commit {
-    background: var(--primary);
+    background: var(--grad-volt) border-box;
     border: 0;
-    border-radius: var(--radius-control);
+    border-radius: var(--r-sm);
     padding: 10px;
-    color: var(--on-signal);
+    color: var(--volt-ink);
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .commit:hover:not(:disabled) {
-    background: var(--primary-hover);
+    filter: brightness(1.07);
   }
   .commit:disabled {
-    background: var(--surface-raised);
-    color: var(--text-4);
+    background: var(--bg-3);
+    color: var(--fg-2);
     cursor: not-allowed;
   }
 </style>

@@ -60,9 +60,9 @@
     align-items: flex-start;
     margin: 12px 12px 0;
     padding: 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
-    font-size: 12px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-md);
+    font-size: var(--fs-sm);
     line-height: 1.5;
     flex: none;
   }
@@ -76,13 +76,21 @@
     margin-top: 2px;
   }
   .warn {
-    background: var(--lock-theirs-bg);
-    color: var(--lock-theirs-text);
+    border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+    background: var(--warn-soft);
+    color: var(--fg-0);
   }
   .info {
-    background: var(--surface);
-    color: var(--text-2);
+    border-color: color-mix(in srgb, var(--info) 30%, transparent);
+    background: var(--info-soft);
+    color: var(--fg-0);
     align-items: center;
+  }
+  .warn :global(svg) {
+    color: var(--warn);
+  }
+  .info :global(svg) {
+    color: var(--info);
   }
   .text {
     flex: 1;
@@ -90,19 +98,21 @@
   }
   .action {
     flex: none;
-    background: var(--surface-raised);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 6px 12px;
-    color: var(--text);
+    color: var(--fg-0);
     font-weight: 600;
     white-space: nowrap;
   }
   .action:hover:not(:disabled) {
-    border-color: var(--signal);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .action:disabled {
     cursor: not-allowed;
-    color: var(--text-4);
+    color: var(--fg-2);
+    background: var(--bg-2);
   }
 </style>

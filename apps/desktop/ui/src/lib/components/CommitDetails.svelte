@@ -181,15 +181,15 @@
     border-bottom: 1px solid var(--line);
   }
   .label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-4);
+    color: var(--fg-2);
   }
   h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -203,11 +203,11 @@
     width: 28px;
     height: 28px;
     border-radius: 50%;
-    background: var(--repo-tile);
-    color: var(--lock-mine-text);
+    background: var(--bg-3);
+    color: var(--fg-1);
     display: grid;
     place-items: center;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     flex: none;
   }
@@ -220,8 +220,8 @@
   }
   .when,
   .muted {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .hash {
     display: flex;
@@ -230,8 +230,8 @@
     min-width: 0;
   }
   .full {
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
     overflow-wrap: anywhere;
     min-width: 0;
   }
@@ -241,14 +241,15 @@
     place-items: center;
     width: 28px;
     height: 28px;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
-    color: var(--text-2);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-1);
   }
   .icon-btn:hover {
-    color: var(--text);
-    background: var(--surface-raised);
+    color: var(--fg-0);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .parents,
   .refs {
@@ -259,15 +260,15 @@
   }
   .parent {
     background: transparent;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-badge);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-xs);
     padding: 1px 6px;
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
   }
   .parent:hover {
-    color: var(--text);
-    border-color: var(--field-line);
+    color: var(--fg-0);
+    border-color: var(--line-2);
   }
   .files {
     padding: 14px 12px 12px;
@@ -295,32 +296,32 @@
     padding: 0 8px;
     background: transparent;
     border: 0;
-    border-radius: var(--radius-badge);
-    color: var(--text);
+    border-radius: var(--r-xs);
+    color: var(--fg-0);
     font-size: 12.5px;
     text-align: left;
   }
   .file:hover {
-    background: var(--surface);
+    background: var(--hover-soft);
   }
   .file.selected {
-    background: var(--row-selected);
+    background: var(--volt-soft);
   }
   .letter {
     width: 16px;
     flex: none;
     font-family: var(--font-mono);
-    color: var(--modified);
+    color: var(--status-modified);
   }
   .s-A {
-    color: var(--added);
+    color: var(--status-added);
   }
   .s-D {
-    color: var(--deleted);
+    color: var(--status-deleted);
   }
   .s-R,
   .s-C {
-    color: var(--lock-mine-text);
+    color: var(--status-renamed);
   }
   .file-path {
     min-width: 0;
@@ -329,13 +330,13 @@
     text-overflow: ellipsis;
   }
   .folder {
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .note {
     padding: 0 8px;
     margin: 0;
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
     line-height: 1.5;
   }
 </style>

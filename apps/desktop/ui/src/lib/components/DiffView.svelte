@@ -246,15 +246,15 @@
   }
   .path {
     font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
   }
   .path .name {
-    color: var(--text);
+    color: var(--fg-0);
     font-weight: 500;
   }
   .grow {
@@ -263,22 +263,22 @@
   .toggle {
     display: flex;
     flex: none;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 2px;
   }
   .toggle button {
     background: transparent;
     border: 0;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     padding: 5px 10px;
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .toggle button[aria-pressed="true"] {
-    background: var(--toggle-active);
-    color: var(--text);
+    background: var(--bg-4);
+    color: var(--fg-0);
   }
   .body {
     flex: 1;
@@ -290,7 +290,7 @@
   .body:focus-visible,
   [data-focus-target]:focus-visible,
   [data-focus-target]:focus {
-    outline: 2px solid var(--signal);
+    outline: 2px solid var(--volt-text);
     outline-offset: -2px;
   }
   .notice-slot {
@@ -300,7 +300,7 @@
   .placeholder {
     margin: 0;
     padding: 8px 20px;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .lines {
     flex: 1;
@@ -310,7 +310,7 @@
     line-height: 22px;
   }
   .hunk {
-    color: var(--text-4);
+    color: var(--fg-2);
     padding: 0 20px;
     white-space: pre;
   }
@@ -318,12 +318,12 @@
     display: flex;
     padding: 0 20px;
     white-space: pre;
-    color: var(--text-2);
+    color: var(--fg-1);
   }
   .num {
     width: 40px;
     flex: none;
-    color: var(--text-4);
+    color: var(--fg-2);
     user-select: none;
   }
   .mark {
@@ -333,12 +333,12 @@
   }
   .line.added,
   .half.added {
-    background: var(--diff-added-bg);
+    background: var(--diff-added-soft);
     color: var(--diff-added-text);
   }
   .line.deleted,
   .half.deleted {
-    background: var(--diff-deleted-bg);
+    background: var(--diff-deleted-soft);
     color: var(--diff-deleted-text);
   }
   .line.added .num,
@@ -348,7 +348,7 @@
     color: inherit;
   }
   .line.noNewline {
-    color: var(--text-4);
+    color: var(--fg-2);
     font-style: italic;
   }
   .pair {
@@ -361,7 +361,7 @@
     padding: 0 12px 0 20px;
     white-space: pre;
     overflow: hidden;
-    color: var(--text-2);
+    color: var(--fg-1);
   }
   .half.right {
     border-left: 1px solid var(--line);
@@ -373,9 +373,9 @@
   .binary-card,
   .truncated {
     margin: 0 20px 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
-    background: var(--rail);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-md);
+    background: var(--bg-1);
   }
   .binary-card {
     padding: 16px;
@@ -387,9 +387,9 @@
     width: 44px;
     height: 44px;
     flex: none;
-    border-radius: var(--radius-control);
-    background: var(--surface-raised);
-    color: var(--text-2);
+    border-radius: var(--r-sm);
+    background: var(--bg-3);
+    color: var(--fg-1);
     display: grid;
     place-items: center;
   }
@@ -405,39 +405,39 @@
     font-weight: 600;
   }
   .tag {
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     padding: 2px 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
-    background: var(--lock-mine-bg);
-    color: var(--lock-mine-text);
+    background: var(--info-soft);
+    color: var(--fg-0);
   }
   .sizes {
     font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
   }
   .hint {
-    font-size: 12px;
-    color: var(--text-3);
+    font-size: var(--fs-sm);
+    color: var(--fg-2);
   }
   .truncated {
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 10px 12px 10px 16px;
-    color: var(--text-2);
-    font-size: 12px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
   }
   .truncated span {
     flex: 1;
   }
   .truncated button {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 6px 12px;
-    color: var(--text);
-    font-size: 12px;
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
   }
 </style>

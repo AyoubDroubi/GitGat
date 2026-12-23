@@ -56,53 +56,54 @@
     gap: 12px;
     padding: 0 20px;
     border-bottom: 1px solid var(--line);
-    background: var(--ground);
+    background: var(--bg-1);
     min-width: 0;
   }
   h1 {
     margin: 0;
-    font-size: 15px;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
     font-weight: 700;
   }
   .branch {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 7px 12px;
-    color: var(--text);
+    color: var(--fg-0);
     font-weight: 600;
     min-width: 0;
   }
   .branch .mono {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .branch-icon {
     display: flex;
-    color: var(--signal);
+    color: var(--volt-text);
   }
   .status {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .switching {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    color: var(--text-2);
+    color: var(--fg-1);
   }
   .spinner {
     width: 12px;
     height: 12px;
     border-radius: 50%;
-    border: 2px solid var(--line-strong);
-    border-top-color: var(--signal);
+    border: 2px solid var(--line-2);
+    border-top-color: var(--volt-text);
     flex: none;
   }
   @media (prefers-reduced-motion: no-preference) {

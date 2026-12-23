@@ -47,35 +47,36 @@
   .tile {
     width: 52px;
     height: 52px;
-    border-radius: var(--radius-panel);
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    color: var(--signal);
+    border-radius: var(--r-md);
+    background: var(--bg-2);
+    border: 1px solid var(--line-2);
+    color: var(--volt-text);
     display: grid;
     place-items: center;
     margin-bottom: 8px;
   }
   h2 {
     margin: 0;
-    font-size: 15px;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   p {
     margin: 0;
     max-width: 380px;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   button {
     margin-top: 12px;
-    background: var(--primary);
+    background: var(--grad-volt) border-box;
     border: 0;
-    border-radius: var(--radius-control);
+    border-radius: var(--r-sm);
     padding: 9px 16px;
-    color: var(--on-signal);
+    color: var(--volt-ink);
     font-weight: 700;
   }
   button:hover:not(:disabled) {
-    background: var(--primary-hover);
+    filter: brightness(1.07);
   }
   button:disabled {
     opacity: 0.6;

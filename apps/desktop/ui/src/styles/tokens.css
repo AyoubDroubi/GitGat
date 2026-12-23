@@ -1,116 +1,199 @@
+/* Barrage Gate design system: https://claude.ai/artifact/GdFHKz9wa7a14YgA5enq4y
+   (Barrage core https://claude.ai/artifact/Jm7k29LwVqiBPncxKPvw8j + the Gate layer).
+   Change a core value in Barrage first, then here. Dark is the default theme;
+   the light block lists only what changes. */
 :root {
   color-scheme: dark;
 
-  --ground: #0e1116;
-  --rail: #12161c;
-  --panel: #10141a;
-  --surface: #151a21;
-  --surface-raised: #1b212a;
-  --line: #222a34;
-  --line-strong: #262e39;
-  --text: #e6eaf0;
-  --text-2: #b7c1cd;
-  --text-3: #9aa6b5;
-  --text-4: #8792a1;
-  --signal: #5ec4b6;
-  --signal-hover: #8adbd0;
+  /* Core: shared by every Barrage tool. */
+  --volt: #ffd23f;
+  --volt-2: #ffb300;
+  --volt-ink: #181300;
+  --volt-text: #ffd23f;
+  --volt-soft: rgba(255, 210, 63, 0.11);
+  --volt-line: rgba(255, 210, 63, 0.38);
+  --volt-glow: rgba(255, 196, 20, 0.34);
+  --bg-app: #07080d;
+  --bg-0: #0a0c13;
+  --bg-1: #0f121b;
+  --bg-2: #151927;
+  --bg-3: #1c2132;
+  --bg-4: #262c42;
+  --hover-soft: rgba(255, 255, 255, 0.035);
+  --sel: rgba(255, 210, 63, 0.22);
+  --overlay: rgba(4, 5, 9, 0.66);
+  --fg-0: #f3f4f9;
+  --fg-1: #c0c5d8;
+  --fg-2: #8790ab;
+  --fg-3: #586080;
+  --line: #1c2132;
+  --line-2: #2a3148;
+  --line-3: #3a4361;
+  --ok: #3fe0a0;
+  --ok-soft: rgba(63, 224, 160, 0.13);
+  --info: #6cb8ff;
+  --info-soft: rgba(108, 184, 255, 0.13);
+  --warn: #ff9a3c;
+  --warn-soft: rgba(255, 154, 60, 0.14);
+  --err: #ff5d73;
+  --err-soft: rgba(255, 93, 115, 0.14);
+  --syn-key: #8fb8ff;
+  --syn-string: #7fe3a6;
+  --syn-num: #ffb86b;
+  --syn-bool: #ff8fa6;
+  --syn-kw: #c3a6ff;
+  --syn-fn: #7fd8ff;
+  --syn-tag: #ff8fa6;
+
+  /* Gate layer: who holds a file, what a diff did, how history draws. */
   --lock-mine: #6ea8fe;
   --lock-mine-text: #9ec6ff;
   --lock-theirs: #f0a35e;
   --lock-theirs-text: #f5b77d;
-  --added: #3fb950;
-  --deleted: #f47067;
-  --modified: #e3b341;
-  --row-selected: #1b2530;
-
-  /* Signal roles: text in the signal colour, and filled primary buttons. */
-  --signal-text: #5ec4b6;
-  --primary: #5ec4b6;
-  --primary-hover: #8adbd0;
-
-  /* Derived surfaces and states (design canvas values). */
-  --nav-active: #1f2a33;
-  --repo-tile: #263241;
-  --on-signal: #0e1116;
-  --field: #0e1116;
-  --field-line: #2c3644;
-  --toggle-active: #232c37;
-  --row-selected-line: #2c3a48;
-  --chip-dashed: #3a4554;
-  --danger-line: #3a2a2a;
-  --lock-mine-bg: rgba(110, 168, 254, 0.14);
-  --lock-theirs-bg: rgba(240, 163, 94, 0.14);
-  --lock-theirs-row: rgba(240, 163, 94, 0.06);
-  --lock-theirs-line: #4a3424;
-  --stale-bg: #1e2630;
-  --status-off: #5b6675;
-  --backdrop: rgba(0, 0, 0, 0.55);
-  --diff-added-bg: rgba(63, 185, 80, 0.11);
-  --diff-deleted-bg: rgba(244, 112, 103, 0.1);
+  --diff-added: #3fb950;
+  --diff-deleted: #f47067;
+  --diff-modified: #e3b341;
+  --diff-added-soft: rgba(63, 185, 80, 0.11);
   --diff-added-text: #8fdc9c;
+  --diff-deleted-soft: rgba(244, 112, 103, 0.1);
   --diff-deleted-text: #f8a49d;
+  --lock-mine-soft: rgba(110, 168, 254, 0.14);
+  --lock-theirs-soft: rgba(240, 163, 94, 0.14);
+  --lock-stale: #a8653f;
+  --lock-stale-text: #d98b62;
+  --lock-stale-soft: rgba(168, 101, 63, 0.18);
+  --lock-lockable: var(--fg-2);
+  --lock-lockable-text: var(--fg-1);
+  --graph-lane-1: var(--volt);
+  --graph-lane-2: var(--lock-mine);
+  --graph-lane-3: var(--lock-theirs);
+  --graph-lane-4: var(--diff-added);
+  --graph-ground: var(--bg-0);
+  --ref-head-soft: var(--volt-soft);
+  --ref-head-text: var(--volt-text);
+  --ref-local-soft: var(--lock-mine-soft);
+  --ref-local-text: var(--lock-mine-text);
+  --ref-remote-soft: var(--bg-3);
+  --ref-remote-text: var(--fg-1);
+  --ref-tag-soft: var(--bg-2);
+  --ref-tag-line: var(--line-3);
+  --status-added: var(--diff-added);
+  --status-modified: var(--diff-modified);
+  --status-deleted: var(--diff-deleted);
+  --status-renamed: var(--diff-modified);
+  --status-untracked: var(--fg-2);
+  --status-conflicted: var(--diff-deleted);
 
-  --radius-badge: 6px;
-  --radius-control: 8px;
-  --radius-panel: 12px;
+  /* Depth: only things that float. */
+  --shadow-pop: 0 18px 50px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shadow-modal: 0 40px 90px -20px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.05);
 
-  --font-ui: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  /* Space, radius, size, type and motion: the same in both themes. */
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-10: 10px;
+  --space-12: 12px;
+  --space-14: 14px;
+  --space-16: 16px;
+  --space-18: 18px;
+  --space-24: 24px;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 9px;
+  --r-lg: 14px;
+  --r-pill: 11px;
+  --h-topbar: 46px;
+  --h-tabs: 36px;
+  --h-status: 24px;
+  --h-row: 30px;
+  --h-control-sm: 26px;
+  --h-control-lg: 38px;
+  --h-list-row: 44px;
+  --w-rail: 232px;
+  --h-diff-line: 22px;
+  --graph-lane-x0: 20px;
+  --graph-lane-gap: 24px;
+  --graph-dot: 5px;
+  --graph-head: 6px;
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 19px;
+  --fs-2xl: 30px;
+  --grad-volt: linear-gradient(135deg, #ffe45c 0%, #ffc414 55%, #ffa400 100%);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-fast: 120ms;
+  --t-med: 260ms;
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Space Grotesk", "IBM Plex Sans Arabic", sans-serif;
+  --font-ui: "Space Grotesk Variable", "Space Grotesk", "IBM Plex Sans Arabic", "Segoe UI Variable Text", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
-/*
- * Light: anchored on the Theme artboard's light sample (ground, surface,
- * line, text, signal, lock chips, modified); the rest is derived so every
- * text/background pair reaches 4.5:1 (styles/contrast.test.ts).
- */
 [data-theme="light"] {
   color-scheme: light;
 
-  --ground: #f7f8fa;
-  --rail: #eef1f5;
-  --panel: #fbfcfd;
-  --surface: #ffffff;
-  --surface-raised: #f0f3f6;
-  --line: #dde2e8;
-  --line-strong: #cdd4dc;
-  --text: #1a2028;
-  --text-2: #36414e;
-  --text-3: #4a5563;
-  --text-4: #57636f;
-  --signal: #0f8a7c;
-  --signal-hover: #0a6a60;
-  --lock-mine: #2f6fd6;
+  /* Core: shared by every Barrage tool. */
+  --volt-text: #8f5e00;
+  --volt-soft: rgba(255, 190, 0, 0.18);
+  --volt-line: rgba(176, 116, 0, 0.5);
+  --volt-glow: rgba(255, 176, 0, 0.32);
+  --bg-app: #e9e5d8;
+  --bg-0: #f9f6ec;
+  --bg-1: #f2eee1;
+  --bg-2: #fbf9f1;
+  --bg-3: #e7e2d2;
+  --bg-4: #dcd6c2;
+  --hover-soft: rgba(40, 32, 0, 0.045);
+  --sel: rgba(255, 190, 0, 0.32);
+  --overlay: rgba(40, 32, 0, 0.32);
+  --fg-0: #1a1912;
+  --fg-1: #403e32;
+  --fg-2: #6d6a58;
+  --fg-3: #9a967f;
+  --line: #ddd7c4;
+  --line-2: #cfc8b0;
+  --line-3: #b9b194;
+  --ok: #0a8f5c;
+  --ok-soft: rgba(10, 143, 92, 0.12);
+  --info: #1d6fc4;
+  --info-soft: rgba(29, 111, 196, 0.12);
+  --warn: #c25a00;
+  --warn-soft: rgba(194, 90, 0, 0.12);
+  --err: #d3263f;
+  --err-soft: rgba(211, 38, 63, 0.11);
+  --syn-key: #1f5fb8;
+  --syn-string: #0b7a45;
+  --syn-num: #b05a00;
+  --syn-bool: #c42c52;
+  --syn-kw: #7a45c9;
+  --syn-fn: #0b6f9c;
+  --syn-tag: #c42c52;
+
+  /* Gate layer: who holds a file, what a diff did, how history draws. */
+  --lock-mine: #1f5fbf;
   --lock-mine-text: #1f5fbf;
-  --lock-theirs: #c76a1a;
+  --lock-theirs: #9a4a0b;
   --lock-theirs-text: #9a4a0b;
-  --added: #1a7f37;
-  --deleted: #c0212c;
-  --modified: #9a6700;
-  --row-selected: #f3f8fc;
+  --diff-added: #0b6b34;
+  --diff-deleted: #b4232f;
+  --diff-modified: #855900;
+  --diff-added-soft: rgba(11, 107, 52, 0.1);
+  --diff-added-text: #0b5a2c;
+  --diff-deleted-soft: rgba(180, 35, 47, 0.08);
+  --diff-deleted-text: #971b27;
+  --lock-mine-soft: rgba(31, 95, 191, 0.08);
+  --lock-theirs-soft: rgba(154, 74, 11, 0.09);
+  --lock-stale: #5c2a0c;
+  --lock-stale-text: #5c2a0c;
+  --lock-stale-soft: rgba(92, 42, 12, 0.1);
+  --graph-lane-1: var(--volt-text);
+  --ref-head-soft: rgba(255, 190, 0, 0.1);
 
-  /* #0F8A7C reaches only 4.2:1 with white text, so text and fills go darker. */
-  --signal-text: #0b7468;
-  --primary: #0c7a6e;
-  --primary-hover: #0a6a60;
-
-  --nav-active: #e3e9ef;
-  --repo-tile: #e3ebf3;
-  --on-signal: #ffffff;
-  --field: #ffffff;
-  --field-line: #c9d1da;
-  --toggle-active: #e6ebf0;
-  --row-selected-line: #b8c6d4;
-  --chip-dashed: #8792a1;
-  --danger-line: #f1c4c0;
-  --lock-mine-bg: #e3eeff;
-  --lock-theirs-bg: #fcebdc;
-  --lock-theirs-row: #fdf5ee;
-  --lock-theirs-line: #e7c4a5;
-  --stale-bg: #eef1f4;
-  --status-off: #707c8a;
-  --backdrop: rgba(26, 32, 40, 0.35);
-  --diff-added-bg: rgba(26, 127, 55, 0.1);
-  --diff-deleted-bg: rgba(207, 34, 46, 0.08);
-  --diff-added-text: #116329;
-  --diff-deleted-text: #a40e26;
+  /* Depth: only things that float. */
+  --shadow-pop: 0 14px 40px -10px rgba(60, 45, 0, 0.28), 0 0 0 1px rgba(60, 45, 0, 0.08);
+  --shadow-modal: 0 30px 80px -20px rgba(60, 45, 0, 0.38), 0 0 0 1px rgba(60, 45, 0, 0.1);
 }

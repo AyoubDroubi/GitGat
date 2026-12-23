@@ -123,19 +123,19 @@
     gap: 10px;
     height: 44px;
     padding: 0 8px;
-    border-radius: var(--radius-control);
+    border-radius: var(--r-sm);
   }
   .row:hover {
-    background: var(--surface);
+    background: var(--hover-soft);
   }
   .row.selected {
-    background: var(--row-selected);
-    box-shadow: inset 0 0 0 1px var(--row-selected-line);
+    background: var(--volt-soft);
+    box-shadow: inset 0 0 0 1px var(--volt-line);
   }
   input[type="checkbox"] {
     flex: none;
     margin: 0;
-    accent-color: var(--signal);
+    accent-color: var(--volt);
     cursor: pointer;
   }
   input[type="checkbox"]:disabled {
@@ -152,28 +152,34 @@
     border: 0;
     background: transparent;
     text-align: left;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
   }
   .main:focus-visible {
     outline-offset: 0;
   }
   .letter {
+    display: grid;
+    place-items: center;
     width: 18px;
+    height: 18px;
+    border: 1px solid currentColor;
+    border-radius: var(--r-xs);
     flex: none;
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-size: 10.5px;
+    font-weight: 700;
   }
   .letter.modified {
-    color: var(--modified);
+    color: var(--status-modified);
   }
   .letter.added {
-    color: var(--added);
+    color: var(--status-added);
   }
   .letter.deleted {
-    color: var(--deleted);
+    color: var(--status-deleted);
   }
   .letter.untracked {
-    color: var(--text-4);
+    color: var(--status-untracked);
   }
   .text {
     display: flex;
@@ -190,11 +196,11 @@
   }
   .name {
     font-weight: 500;
-    color: var(--text);
+    color: var(--fg-0);
   }
   .folder {
-    color: var(--text-4);
-    font-size: 11px;
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
     font-family: var(--font-mono);
   }
 </style>

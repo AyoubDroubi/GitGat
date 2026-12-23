@@ -311,12 +311,14 @@
   }
   h1 {
     margin: 0;
-    font-size: 20px;
+    font-family: var(--font-display);
+    font-size: var(--fs-xl);
+    letter-spacing: -0.02em;
     font-weight: 700;
   }
   .subtitle {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .grow {
     flex: 1;
@@ -341,7 +343,7 @@
   .loading {
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .list {
     flex: 1;
@@ -352,11 +354,11 @@
     display: flex;
     align-items: flex-end;
     padding-bottom: 10px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-4);
+    color: var(--fg-2);
   }
   .side {
     width: 380px;
@@ -368,9 +370,9 @@
     overflow-y: auto;
   }
   .card {
-    background: var(--rail);
+    background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: var(--radius-panel);
+    border-radius: var(--r-md);
     padding: 18px;
     display: flex;
     flex-direction: column;
@@ -378,11 +380,11 @@
   }
   .card-label {
     margin: 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-4);
+    color: var(--fg-2);
   }
   .rules {
     list-style: none;
@@ -396,18 +398,18 @@
     display: flex;
     gap: 10px;
     align-items: flex-start;
-    color: var(--text-2);
+    color: var(--fg-1);
     line-height: 1.5;
   }
   .rules :global(svg) {
-    color: var(--signal);
+    color: var(--volt-text);
     flex: none;
     margin-top: 3px;
   }
   .alert {
-    background: var(--lock-theirs-bg);
-    border: 1px solid var(--lock-theirs);
-    border-radius: var(--radius-panel);
+    background: var(--warn-soft);
+    border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+    border-radius: var(--r-md);
     padding: 18px;
     display: flex;
     flex-direction: column;
@@ -421,77 +423,84 @@
   .alert-title {
     flex: 1;
     font-weight: 600;
-    color: var(--lock-theirs-text);
+    color: var(--fg-0);
   }
   .alert-body {
-    color: var(--text-2);
+    color: var(--fg-1);
     line-height: 1.5;
   }
   .dismiss {
     background: transparent;
     border: 0;
-    color: var(--text-3);
+    color: var(--fg-2);
     padding: 2px;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     display: flex;
   }
   .btn {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 7px 14px;
-    color: var(--text);
-    font-size: 12px;
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .btn:hover:not(:disabled) {
-    background: var(--surface-raised);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .primary {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--on-signal);
+    background: var(--grad-volt) border-box;
+    border-color: transparent;
+    color: var(--volt-ink);
     font-weight: 700;
-    font-size: 13px;
+    font-size: var(--fs-md);
     padding: 8px 16px;
   }
   .primary:hover:not(:disabled) {
-    background: var(--primary-hover);
+    background: var(--grad-volt) border-box;
+    border-color: transparent;
+    filter: brightness(1.07);
   }
   .btn:disabled {
     cursor: not-allowed;
-    color: var(--text-4);
-    background: var(--surface);
-    border-color: var(--line-strong);
+    color: var(--fg-2);
+    background: var(--bg-2);
+    border-color: var(--line-2);
   }
   .danger {
-    background: var(--deleted);
-    border-color: var(--deleted);
-    color: var(--on-signal);
+    background: var(--err);
+    border-color: transparent;
+    color: var(--bg-2);
     font-weight: 700;
   }
-  .danger:hover {
-    background: var(--diff-deleted-text);
+  .danger:hover:not(:disabled) {
+    background: var(--err);
+    border-color: transparent;
+    filter: brightness(1.1);
   }
   .dialog {
     width: min(480px, calc(100vw - 48px));
     padding: 20px;
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
+    background: var(--bg-1);
+    color: var(--fg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-modal);
   }
   .dialog::backdrop {
-    background: var(--backdrop);
+    background: var(--overlay);
   }
   .dialog h2 {
     margin: 0 0 12px;
-    font-size: 15px;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
     overflow-wrap: anywhere;
   }
   .dialog p {
     margin: 0 0 16px;
-    color: var(--text-3);
+    color: var(--fg-2);
     line-height: 1.5;
   }
   .field {
@@ -501,26 +510,29 @@
     margin-bottom: 8px;
   }
   .field span {
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
   }
   .field input {
-    background: var(--field);
-    border: 1px solid var(--field-line);
-    border-radius: var(--radius-control);
+    background: var(--bg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 8px 10px;
-    color: var(--text);
+    color: var(--fg-0);
   }
   .field input[aria-invalid="true"] {
-    border-color: var(--deleted);
+    border-color: var(--err);
   }
   .dialog .field-error {
     margin: 0 0 8px;
-    color: var(--deleted);
-    font-size: 12px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    background: var(--err-soft);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
   }
   .dialog .start {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .dialog-actions {
     display: flex;

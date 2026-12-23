@@ -70,7 +70,7 @@
         <!-- Merged and deleted on the remote: deleting is the usual next step. -->
         <button
           type="button"
-          class="btn primary"
+          class="btn primary-soft"
           disabled={props.disabled}
           title="Delete {local.name} (only when fully merged)"
           onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
@@ -79,7 +79,7 @@
       {#if !local.upstream || local.gone}
         <button
           type="button"
-          class={["btn", local.isHead && "primary"]}
+          class={["btn", local.isHead && "primary-soft"]}
           disabled={props.disabled}
           title="Push {local.name} to origin and track it"
           onclick={() => props.kind === "local" && props.onpush(true)}>Publish</button
@@ -87,7 +87,7 @@
       {:else if local.ahead > 0}
         <button
           type="button"
-          class={["btn", local.isHead && "primary"]}
+          class={["btn", local.isHead && "primary-soft"]}
           disabled={props.disabled}
           onclick={() => props.kind === "local" && props.onpush(false)}>Push</button
         >
@@ -137,38 +137,38 @@
     padding: 0 16px;
     border: 1px solid var(--line);
     border-top-width: 0;
-    background: var(--panel);
+    background: var(--bg-0);
     position: relative;
   }
   .row.first {
     border-top-width: 1px;
-    border-top-left-radius: var(--radius-panel);
-    border-top-right-radius: var(--radius-panel);
+    border-top-left-radius: var(--r-md);
+    border-top-right-radius: var(--r-md);
   }
   .row.last {
-    border-bottom-left-radius: var(--radius-panel);
-    border-bottom-right-radius: var(--radius-panel);
+    border-bottom-left-radius: var(--r-md);
+    border-bottom-right-radius: var(--r-md);
   }
   .row.current {
-    background: var(--row-selected);
+    background: var(--volt-soft);
   }
   .row.current::before {
     content: "";
     position: absolute;
     inset: 0 auto 0 -1px;
     width: 2px;
-    background: var(--signal);
+    background: var(--grad-volt) border-box;
   }
   .row.current.first::before {
-    border-top-left-radius: var(--radius-panel);
+    border-top-left-radius: var(--r-md);
   }
   .icon {
     display: flex;
-    color: var(--text-3);
+    color: var(--fg-2);
     flex: none;
   }
   .current .icon {
-    color: var(--signal);
+    color: var(--volt-text);
   }
   .main {
     flex: 1;
@@ -181,9 +181,10 @@
     border: 0;
     padding: 2px 4px;
     margin-left: -4px;
-    border-radius: var(--radius-badge);
-    color: var(--text);
+    border-radius: var(--r-xs);
+    color: var(--fg-0);
     text-align: left;
+    line-height: 1.3;
   }
   .remote .main {
     flex-direction: row;
@@ -198,39 +199,40 @@
     text-overflow: ellipsis;
   }
   .remote-name {
-    color: var(--text-2);
+    color: var(--fg-1);
     font-weight: 400;
   }
   .current-label {
     margin-left: 6px;
     font-family: var(--font-ui);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--signal-hover);
+    letter-spacing: 0.04em;
+    color: var(--volt-text);
   }
   .meta {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .chip {
     flex: none;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     padding: 3px 8px;
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
     font-weight: 600;
   }
   .ahead {
-    background: color-mix(in srgb, var(--signal) 14%, transparent);
-    color: var(--signal-hover);
+    background: var(--bg-3);
+    color: var(--fg-1);
   }
   .behind {
-    background: var(--stale-bg);
-    color: var(--text-2);
+    background: var(--bg-3);
+    color: var(--fg-1);
   }
   .actions {
     display: flex;
@@ -238,34 +240,38 @@
     flex: none;
   }
   .btn {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 5px 12px;
-    color: var(--text);
-    font-size: 12px;
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .btn:hover:not(:disabled) {
-    background: var(--surface-raised);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
-  .primary {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--on-signal);
-    font-weight: 700;
+  /* One primary per screen (New branch): row actions are primary-soft, label in fg-0 for 4.5:1 in light. */
+  .primary-soft {
+    background: var(--volt-soft);
+    border-color: var(--volt-line);
+    color: var(--fg-0);
+    font-weight: 600;
   }
-  .primary:hover:not(:disabled) {
-    background: var(--primary-hover);
+  .primary-soft:hover:not(:disabled) {
+    background: var(--volt-soft);
+    border-color: var(--volt-text);
+    filter: brightness(1.2);
   }
   .quiet {
     background: transparent;
-    border-color: var(--field-line);
+    border-color: var(--line-2);
   }
   .btn:disabled {
     cursor: not-allowed;
-    color: var(--text-4);
-    background: var(--surface);
-    border-color: var(--line-strong);
+    color: var(--fg-2);
+    background: var(--bg-2);
+    border-color: var(--line-2);
   }
 </style>

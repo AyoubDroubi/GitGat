@@ -76,22 +76,24 @@
     display: grid;
     place-items: center;
     padding: 24px;
-    background: var(--ground);
+    background: var(--bg-app);
   }
   .missing-card {
     max-width: 520px;
     padding: 24px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
-    background: var(--surface);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-md);
+    background: var(--bg-2);
   }
   .missing-card h1 {
-    font-size: 20px;
+    font-family: var(--font-display);
+    font-size: var(--fs-xl);
+    letter-spacing: -0.02em;
     margin: 0 0 8px;
   }
   .missing-card p {
     margin: 0;
-    color: var(--text-2);
+    color: var(--fg-1);
     line-height: 1.5;
   }
   .shell {
@@ -101,7 +103,7 @@
   .content {
     flex: 1;
     min-width: 0;
-    background: var(--panel);
+    background: var(--bg-0);
     overflow: hidden;
   }
 </style>

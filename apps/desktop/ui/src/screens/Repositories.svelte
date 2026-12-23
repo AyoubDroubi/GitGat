@@ -84,7 +84,7 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--panel);
+    background: var(--bg-0);
     min-width: 0;
   }
   .head {
@@ -102,26 +102,28 @@
   }
   h1 {
     margin: 0;
-    font-size: 20px;
+    font-family: var(--font-display);
+    font-size: var(--fs-xl);
+    letter-spacing: -0.02em;
     font-weight: 700;
   }
   .titles p {
     margin: 0;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .primary {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: var(--primary);
-    border: 1px solid var(--primary);
-    border-radius: var(--radius-control);
+    background: var(--grad-volt) border-box;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
     padding: 8px 16px;
-    color: var(--on-signal);
+    color: var(--volt-ink);
     font-weight: 700;
   }
   .primary:hover:not(:disabled) {
-    background: var(--primary-hover);
+    filter: brightness(1.07);
   }
   .primary:disabled {
     opacity: 0.6;
@@ -133,11 +135,11 @@
   }
   .section-label {
     margin: 0 8px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   ul {
     list-style: none;
@@ -156,7 +158,7 @@
     min-height: 52px;
     padding: 8px;
     border: 0;
-    border-radius: var(--radius-control);
+    border-radius: var(--r-sm);
     background: transparent;
     text-align: left;
   }
@@ -169,21 +171,21 @@
     flex: none;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--radius-control);
+    border-radius: var(--r-sm);
     padding: 6px 10px;
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .remove:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--line-strong);
+    color: var(--fg-0);
+    border-color: var(--line-2);
   }
   .recent:hover:not(:disabled) {
-    background: var(--surface);
+    background: var(--hover-soft);
   }
   .recent.current {
-    background: var(--row-selected);
-    box-shadow: inset 0 0 0 1px var(--row-selected-line);
+    background: var(--volt-soft);
+    box-shadow: inset 0 0 0 1px var(--volt-line);
   }
   .recent:disabled {
     cursor: not-allowed;
@@ -192,16 +194,16 @@
     width: 30px;
     height: 30px;
     flex: none;
-    border-radius: var(--radius-control);
-    background: var(--repo-tile);
-    color: var(--signal-hover);
+    border-radius: var(--r-sm);
+    background: var(--bg-3);
+    color: var(--fg-1);
     font-weight: 700;
     display: grid;
     place-items: center;
   }
   .missing .tile {
-    background: var(--surface-raised);
-    color: var(--text-4);
+    background: var(--bg-2);
+    color: var(--fg-2);
   }
   .text {
     flex: 1;
@@ -212,14 +214,14 @@
   }
   .name {
     font-weight: 600;
-    color: var(--text);
+    color: var(--fg-0);
   }
   .missing .name {
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .path {
-    font-size: 11px;
-    color: var(--text-4);
+    font-size: var(--fs-xs);
+    color: var(--fg-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -228,26 +230,29 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     padding: 3px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
-    background: var(--lock-theirs-bg);
-    color: var(--lock-theirs-text);
+    background: var(--warn-soft);
+    color: var(--fg-0);
+  }
+  .missing-badge :global(svg) {
+    color: var(--warn);
   }
   .open-badge {
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     padding: 3px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
-    color: var(--signal-text);
-    border: 1px solid var(--row-selected-line);
+    color: var(--volt-text);
+    border: 1px solid var(--volt-line);
   }
   .when {
     width: 72px;
     flex: none;
     text-align: right;
-    font-size: 11px;
-    color: var(--text-4);
+    font-size: var(--fs-xs);
+    color: var(--fg-2);
   }
 </style>

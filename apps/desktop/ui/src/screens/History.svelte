@@ -211,8 +211,8 @@
     min-width: 0;
   }
   .count {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .panes {
@@ -226,16 +226,16 @@
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--line);
-    background: var(--ground);
+    background: var(--bg-0);
   }
   .columns {
     display: grid;
     padding: 10px 20px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-4);
+    color: var(--fg-2);
     border-bottom: 1px solid var(--line);
     flex: none;
   }
@@ -246,7 +246,7 @@
   .loading {
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .list {
     flex: 1;
@@ -261,22 +261,22 @@
     background: transparent;
     border: 0;
     border-radius: 0;
-    color: var(--text);
+    color: var(--fg-0);
     text-align: left;
     position: relative;
   }
   .row:hover {
-    background: var(--surface);
+    background: var(--hover-soft);
   }
   .row.selected {
-    background: var(--row-selected);
+    background: var(--volt-soft);
   }
   .row.selected::before {
     content: "";
     position: absolute;
     inset: 0 auto 0 0;
     width: 2px;
-    background: var(--signal);
+    background: var(--grad-volt) border-box;
   }
   .row:focus-visible {
     outline-offset: -2px;
@@ -297,7 +297,7 @@
     font-weight: 500;
   }
   .author {
-    color: var(--text-2);
+    color: var(--fg-1);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -305,14 +305,14 @@
   }
   .date,
   .hash {
-    color: var(--text-3);
+    color: var(--fg-2);
     white-space: nowrap;
   }
   .more {
     flex: none;
     padding: 6px 20px;
-    font-size: 12px;
-    color: var(--text-3);
+    font-size: var(--fs-sm);
+    color: var(--fg-2);
     border-top: 1px solid var(--line);
   }
   .details {
@@ -320,7 +320,7 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    background: var(--panel);
+    background: var(--bg-1);
     min-height: 0;
     /* A long commit message pushes the file list down: the column scrolls. */
     overflow-y: auto;
@@ -331,18 +331,19 @@
     display: flex;
     flex-direction: column;
     border-top: 1px solid var(--line);
-    background: var(--ground);
+    background: var(--bg-0);
   }
   .close {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 6px 12px;
-    color: var(--text);
-    font-size: 12px;
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
     flex: none;
   }
   .close:hover {
-    background: var(--surface-raised);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
 </style>

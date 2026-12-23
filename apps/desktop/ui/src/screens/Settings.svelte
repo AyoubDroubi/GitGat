@@ -79,10 +79,10 @@
             {#if versions?.git}
               <code>{versions.git}</code>
             {:else if versions}
-              <span class="missing">Not installed</span>
+              <span class="missing"><Icon name="alert" size={13} />Not installed</span>
               <span class="note">Barrage Gate needs Git 2.45 or newer.</span>
             {:else if versionsError}
-              <span class="missing">{versionsError}</span>
+              <span class="missing"><Icon name="alert" size={13} />{versionsError}</span>
             {:else}
               <span class="note">Checking…</span>
             {/if}
@@ -94,7 +94,7 @@
             {#if versions?.gitLfs}
               <code>{versions.gitLfs}</code>
             {:else if versions}
-              <span class="missing">Not installed</span>
+              <span class="missing"><Icon name="alert" size={13} />Not installed</span>
               <span class="note">
                 File locking requires Git LFS. Install it, run <code>git lfs install</code> once, then restart Barrage
                 Gate.
@@ -183,7 +183,7 @@
     flex-direction: column;
     height: 100%;
     min-width: 0;
-    background: var(--ground);
+    background: var(--bg-0);
   }
   .head {
     flex: none;
@@ -195,14 +195,15 @@
   }
   h1 {
     margin: 0;
-    font-size: 20px;
+    font-family: var(--font-display);
+    font-size: var(--fs-xl);
     font-weight: 700;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
   }
   .sub {
     margin: 0;
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .body {
     flex: 1;
@@ -215,9 +216,9 @@
     max-width: 820px;
   }
   .card {
-    background: var(--rail);
+    background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: var(--radius-panel);
+    border-radius: var(--r-md);
     padding: 16px;
     display: flex;
     flex-direction: column;
@@ -225,11 +226,11 @@
   }
   h2 {
     margin: 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--text-4);
+    color: var(--fg-2);
   }
   .list {
     margin: 0;
@@ -263,7 +264,7 @@
     width: 160px;
     flex: none;
     font-weight: 600;
-    color: var(--text);
+    color: var(--fg-0);
   }
   .item-text {
     flex: 1;
@@ -284,40 +285,47 @@
   }
   code {
     font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-1);
   }
   .missing {
-    color: var(--lock-theirs-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg-0);
     font-weight: 600;
   }
+  .missing :global(svg) {
+    flex: none;
+    color: var(--warn);
+  }
   .note {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
   }
   .segmented {
     display: flex;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 2px;
   }
   .segment {
     display: flex;
     align-items: center;
     padding: 6px 14px;
-    border-radius: var(--radius-badge);
-    color: var(--text-3);
-    font-size: 12px;
+    border-radius: var(--r-xs);
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
     cursor: pointer;
   }
   .segment.active {
-    background: var(--toggle-active);
-    color: var(--text);
+    background: var(--bg-4);
+    color: var(--fg-0);
     font-weight: 600;
   }
   .segment:focus-within {
-    outline: 2px solid var(--signal);
+    outline: 2px solid var(--volt-text);
     outline-offset: 1px;
   }
   .segment input {
@@ -328,78 +336,90 @@
     margin: 0;
   }
   .btn {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 8px 14px;
-    color: var(--text);
+    color: var(--fg-0);
     white-space: nowrap;
     flex: none;
   }
   .btn:hover:not(:disabled) {
-    background: var(--surface-raised);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .btn:disabled {
     cursor: not-allowed;
-    color: var(--text-4);
+    color: var(--fg-2);
+    background: var(--bg-2);
   }
   .btn.primary {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--on-signal);
+    background: var(--grad-volt) border-box;
+    border-color: transparent;
+    color: var(--volt-ink);
     font-weight: 700;
   }
   .btn.primary:hover {
-    background: var(--primary-hover);
+    background: var(--grad-volt) border-box;
+    border-color: transparent;
+    filter: brightness(1.07);
   }
   .result {
     margin: 0;
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .result.ok {
-    color: var(--signal-text);
+    color: var(--fg-0);
   }
   .result.failed {
-    color: var(--lock-theirs-text);
+    color: var(--fg-0);
+  }
+  .result.ok :global(svg) {
+    color: var(--ok);
+  }
+  .result.failed :global(svg) {
+    color: var(--err);
   }
   .confirm {
     width: min(560px, calc(100vw - 48px));
     padding: 20px;
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
+    background: var(--bg-1);
+    color: var(--fg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-modal);
   }
   .confirm::backdrop {
-    background: var(--backdrop);
+    background: var(--overlay);
   }
   .confirm h2 {
     margin: 0 0 8px;
-    font-size: 15px;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
     font-weight: 700;
     letter-spacing: 0;
     text-transform: none;
-    color: var(--text);
+    color: var(--fg-0);
   }
   .confirm p {
     margin: 0 0 12px;
-    color: var(--text-3);
+    color: var(--fg-2);
     line-height: 1.5;
   }
   .confirm ul {
     margin: 0 0 12px;
     padding: 10px 12px 10px 28px;
-    background: var(--field);
+    background: var(--bg-0);
     border: 1px solid var(--line);
-    border-radius: var(--radius-control);
-    color: var(--text-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-1);
     line-height: 1.6;
   }
   .confirm .hint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .dialog-actions {
     display: flex;

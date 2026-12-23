@@ -30,8 +30,8 @@
     maxLanes?: number;
   } = $props();
 
-  /** Lane colours, cycled: signal, lock-mine, lock-theirs, added. */
-  const LANE_TOKENS = ["--signal", "--lock-mine", "--lock-theirs", "--added"] as const;
+  /** Lane colours, cycled (Gate graph-lane-1..4); names read as strings. */
+  const LANE_TOKENS = ["--graph-lane-1", "--graph-lane-2", "--graph-lane-3", "--graph-lane-4"] as const;
   const DOT_RADIUS = 5;
   const HEAD_RADIUS = 6;
 
@@ -43,7 +43,7 @@
     const css = getComputedStyle(el);
     const fallback = css.color || "gray";
     const read = (token: string) => css.getPropertyValue(token).trim() || fallback;
-    return { lanes: LANE_TOKENS.map(read), ground: read("--ground") };
+    return { lanes: LANE_TOKENS.map(read), ground: read("--graph-ground") };
   }
 
   function draw(el: HTMLCanvasElement): void {

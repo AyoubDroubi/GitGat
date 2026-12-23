@@ -34,19 +34,20 @@
     align-items: flex-start;
     gap: 10px;
     padding: 10px 10px 10px 12px;
-    background: var(--surface-raised);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
-    color: var(--text);
+    background: var(--bg-2);
+    border: 1px solid var(--line-3);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    color: var(--fg-0);
   }
   .toast.error {
-    border-color: var(--danger-line);
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
   }
   .toast.success {
-    border-color: var(--row-selected-line);
+    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
   }
   .icon {
-    color: var(--deleted);
+    color: var(--err);
     display: flex;
     padding-top: 2px;
   }
@@ -61,12 +62,12 @@
     width: 22px;
     height: 22px;
     border: 0;
-    border-radius: var(--radius-badge);
+    border-radius: var(--r-xs);
     background: transparent;
-    color: var(--text-3);
+    color: var(--fg-2);
   }
   .close:hover {
-    background: var(--surface);
-    color: var(--text);
+    background: var(--hover-soft);
+    color: var(--fg-0);
   }
 </style>

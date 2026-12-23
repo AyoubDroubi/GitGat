@@ -30,9 +30,9 @@ describe("component styles", () => {
 });
 
 describe("Locks force unlock", () => {
-  it("reads as inert while disabled (text-4, not the warning colour)", () => {
+  it("reads as inert while disabled (fg-2, not the danger colour)", () => {
     const src = readFileSync(join(SRC, "screens", "Locks.svelte"), "utf8");
     const rule = src.match(/\.btn\.force:disabled \{([^}]*)\}/)?.[1] ?? "";
-    expect(rule).toMatch(/color:\s*var\(--text-4\)/);
+    expect(rule).toMatch(/color:\s*var\(--fg-2\)/);
   });
 });

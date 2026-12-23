@@ -35,7 +35,7 @@
   {#each ops as op (op)}
     <button
       type="button"
-      class={["btn", op === "push" && "primary", sync.running === op && "active"]}
+      class={["btn", op === "push" && "primary-soft", sync.running === op && "active"]}
       disabled={disabled(op)}
       aria-busy={sync.running === op ? "true" : undefined}
       title={op === "pull" ? (pullBlocked ?? undefined) : undefined}
@@ -63,45 +63,50 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-control);
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
     padding: 7px 14px;
-    color: var(--text);
+    color: var(--fg-0);
     white-space: nowrap;
   }
   .btn:hover:not(:disabled) {
-    background: var(--surface-raised);
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
-  .primary {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--on-signal);
-    font-weight: 700;
+  /* One primary per screen (Commit, New branch): Push is primary-soft. Its label
+     is fg-0, because volt-text on volt-soft over bg-1 stays under 4.5:1 in light. */
+  .primary-soft {
+    background: var(--volt-soft);
+    border-color: var(--volt-line);
+    color: var(--fg-0);
+    font-weight: 600;
     padding: 7px 16px;
   }
-  .primary:hover:not(:disabled) {
-    background: var(--primary-hover);
+  .primary-soft:hover:not(:disabled) {
+    background: var(--volt-soft);
+    border-color: var(--volt-text);
+    filter: brightness(1.2);
   }
   .btn:disabled {
     cursor: not-allowed;
-    color: var(--text-4);
-    background: var(--surface);
-    border-color: var(--line-strong);
+    color: var(--fg-2);
+    background: var(--bg-2);
+    border-color: var(--line-2);
   }
   .btn.active:disabled {
-    color: var(--text);
+    color: var(--fg-0);
   }
   .cancel {
     background: transparent;
-    border-color: var(--field-line);
+    border-color: var(--line-2);
   }
   .spinner {
     width: 12px;
     height: 12px;
     border-radius: 50%;
-    border: 2px solid var(--line-strong);
-    border-top-color: var(--signal);
+    border: 2px solid var(--line-2);
+    border-top-color: var(--volt-text);
     flex: none;
   }
   @media (prefers-reduced-motion: no-preference) {

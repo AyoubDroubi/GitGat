@@ -10,6 +10,7 @@
 <bdi class={["chip", label.kind]} title="{titles[label.kind]}: {label.name}">{label.name}</bdi>
 
 <style>
+  /* Gate RefChip: head = volt, local = lock-mine tint, remote neutral, tag outlined. */
   .chip {
     display: inline-block;
     flex: none;
@@ -17,22 +18,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    border-radius: var(--radius-badge);
-    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--r-xs);
+    padding: 1px 7px;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 1.4;
-    background: var(--stale-bg);
-    color: var(--text-2);
+    background: var(--ref-remote-soft);
+    color: var(--ref-remote-text);
   }
   .head {
-    background: color-mix(in srgb, var(--signal) 16%, transparent);
-    color: var(--signal-hover);
+    background: var(--ref-head-soft);
+    border-color: var(--volt-line);
+    color: var(--ref-head-text);
     font-weight: 600;
   }
   .local {
-    background: var(--lock-mine-bg);
-    color: var(--lock-mine-text);
+    background: var(--ref-local-soft);
+    color: var(--ref-local-text);
     font-weight: 600;
+  }
+  .tag {
+    background: var(--ref-tag-soft);
+    border-color: var(--ref-tag-line);
   }
 </style>
