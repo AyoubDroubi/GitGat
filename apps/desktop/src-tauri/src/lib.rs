@@ -45,6 +45,8 @@ pub fn run() {
             commands::push,
             commands::cancel_network,
             commands::history_page,
+            commands::commit_files,
+            commands::commit_file_diff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");

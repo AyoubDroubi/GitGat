@@ -1,0 +1,24 @@
+import { render } from "@testing-library/svelte";
+import { beforeEach, describe, expect, it } from "vitest";
+import { MOCK_ROOT, resetMock } from "../mock";
+import { repo } from "../stores/repo.svelte";
+import TopBar from "./TopBar.svelte";
+
+describe("TopBar", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("shows ahead/behind against the upstream remote", () => {
+    const { container } = render(TopBar);
+    expect(container.querySelector(".status")?.textContent?.trim()).toBe("2 ahead · 0 behind origin");
+  });
+
+  it("says the upstream is gone instead of 0 ahead · 0 behind", () => {
+    repo.head = { ...repo.head!, gone: true, ahead: 0, behind: 0 };
+    const { container } = render(TopBar);
+    expect(container.querySelector(".status")?.textContent?.trim()).toBe("Upstream gone");
+  });
+});

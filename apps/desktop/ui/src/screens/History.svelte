@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import CommitDetails from "../lib/components/CommitDetails.svelte";
+  import DiffView from "../lib/components/DiffView.svelte";
+  import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
@@ -18,6 +20,7 @@
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void } | undefined = $state();
+  let diffMode = $state<DiffMode>("unified");
 
   const graphWidth = $derived(
     Math.max(120, Math.min(laneX(MAX_LANES - 1) + 20, laneX(history.lanes - 1) + 20)),
@@ -70,7 +73,8 @@
     return true;
   }
 
-  const rowLabel = (r: HistoryRow) => `${r.summary}, ${r.authorName}, ${r.shortId}`;
+  const rowLabel = (r: HistoryRow) =>
+    [r.summary, ...r.refs.map((x) => x.name), r.authorName, historyDate(r.time), r.shortId].join(", ");
 </script>
 
 {#if !repo.summary}
@@ -120,10 +124,19 @@
               rowHeight={ROW_HEIGHT}
               overscan={10}
               label="Commit list"
-              onrange={(first, last) => history.onRange(first, last)}
+              initialScrollTop={history.scrollTop}
+              onscrolled={(top) => (history.scrollTop = top)}
+              onrange={(first, last) => void history.onRange(first, last)}
             >
               {#snippet overlay(start: number, end: number)}
-                <GraphCanvas rows={history.rows} edges={history.edges} {start} {end} width={graphWidth} />
+                <GraphCanvas
+                  rows={history.rows}
+                  edges={history.edges}
+                  {start}
+                  {end}
+                  width={graphWidth}
+                  maxLanes={MAX_LANES}
+                />
               {/snippet}
               {#snippet row(r: HistoryRow, i: number)}
                 <button
@@ -152,11 +165,36 @@
             <div class="more" aria-live="polite">Loading more commits…</div>
           {/if}
         {/if}
+        {#if history.selectedFile}
+          <section class="diff-panel" aria-label="Diff of {history.selectedFile}">
+            <DiffView
+              bind:mode={diffMode}
+              diff={history.fileDiff}
+              path={history.selectedFile}
+              loading={history.fileDiffLoading}
+              fullLoading={history.fileDiffLoading && !history.fileDiffFull}
+              onshowfull={() => void history.showFullFileDiff()}
+            >
+              {#snippet actions()}
+                <button type="button" class="close" onclick={() => history.closeFile()}>Close</button>
+              {/snippet}
+            </DiffView>
+          </section>
+        {/if}
       </section>
 
       <aside class="details" aria-label="Commit details">
         {#if history.selected}
-          <CommitDetails bind:this={details} row={history.selected} onparent={selectParent} />
+          <CommitDetails
+            bind:this={details}
+            row={history.selected}
+            files={history.files}
+            filesLoading={history.filesLoading}
+            filesError={history.filesError}
+            selectedFile={history.selectedFile}
+            onparent={selectParent}
+            onfile={(path) => void history.selectFile(path)}
+          />
         {:else if history.loaded && history.rows.length > 0}
           <EmptyState icon="history" title="No commit selected" body="Select a commit to see its details." />
         {/if}
@@ -283,6 +321,26 @@
     display: flex;
     flex-direction: column;
     background: var(--panel);
-    overflow-y: auto;
+    min-height: 0;
+  }
+  .diff-panel {
+    flex: 0 0 45%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+    background: var(--ground);
+  }
+  .close {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    padding: 6px 12px;
+    color: var(--text);
+    font-size: 12px;
+    flex: none;
+  }
+  .close:hover {
+    background: var(--surface-raised);
   }
 </style>

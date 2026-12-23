@@ -1,15 +1,21 @@
 import * as api from "../api";
+import { toApiError } from "../api";
 import { GraphLayout } from "../graph";
-import type { HistoryRow } from "../types";
+import type { CommitFiles, FileDiff, HistoryRow } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
 /** Rows per `history_page` request. */
 export const HISTORY_PAGE = 100;
+/** Largest page the backend serves (`history::MAX_PAGE`). */
+const MAX_PAGE = 1000;
 /** The next page loads when the end is within this many viewports. */
 const PREFETCH_VIEWPORTS = 2;
 
-/** Loaded pages of the all-branches history, its graph and the selection. */
+/**
+ * Loaded pages of the all-branches history, its graph, the selection and the
+ * selected commit's files and file diff.
+ */
 class HistoryStore {
   /** Replaced (never mutated) on every page so the list and canvas redraw. */
   rows = $state.raw<HistoryRow[]>([]);
@@ -24,9 +30,26 @@ class HistoryStore {
   /** Edges of `rows`; rebuilt with each page (see `GraphLayout`). */
   edges = $state.raw<GraphLayout["edges"]>([]);
 
+  /** Files of the selected commit. */
+  files = $state.raw<CommitFiles | null>(null);
+  filesLoading = $state(false);
+  filesError = $state<string | null>(null);
+  /** Path of the file whose diff is open. */
+  selectedFile = $state<string | null>(null);
+  fileDiff = $state.raw<FileDiff | null>(null);
+  fileDiffLoading = $state(false);
+  fileDiffFull = $state(false);
+
+  /** Scroll offset of the list, restored when the screen is shown again. */
+  scrollTop = 0;
+
   readonly layout = new GraphLayout();
   private seq = 0;
   private inflight: Promise<void> | null = null;
+  private filesFor: string | null = null;
+  private filesSeq = 0;
+  private filesPromise: Promise<void> = Promise.resolve();
+  private diffSeq = 0;
 
   selected = $derived(this.selectedIndex >= 0 ? (this.rows[this.selectedIndex] ?? null) : null);
   /** Widest lane count among the loaded rows. */
@@ -47,35 +70,38 @@ class HistoryStore {
     this.loaded = false;
     this.error = null;
     this.selectedIndex = -1;
+    this.scrollTop = 0;
+    this.clearFiles();
   }
 
   /** First page, unless one is loaded already. */
   load(): Promise<void> {
     if (this.loaded || this.inflight) return this.inflight ?? Promise.resolve();
-    return this.fetchPage(0, false);
+    return this.track(this.fetchRows(0, HISTORY_PAGE, false));
   }
 
   /** The next page, when there is one and none is loading. */
   loadMore(): Promise<void> {
     if (this.inflight) return this.inflight;
     if (!this.loaded || !this.hasMore) return Promise.resolve();
-    return this.fetchPage(this.rows.length, true);
+    return this.track(this.fetchRows(this.rows.length, HISTORY_PAGE, true));
   }
 
   /**
-   * Reloads from the top (after a commit, sync or branch change), keeping
-   * the selected commit when it is still in the first page.
+   * Reloads from the top after a commit, sync or branch change: as many rows
+   * as are loaded (at least a page), so the list keeps its length and scroll
+   * position, and the selection follows its commit id.
    */
   async refresh(): Promise<void> {
     if (!repo.summary) return;
-    const keep = this.selected?.id ?? null;
+    if (!this.loaded) {
+      this.seq++;
+      this.inflight = null;
+      return this.load();
+    }
     this.seq++;
     this.inflight = null;
-    await this.fetchPage(0, false);
-    if (keep) {
-      const at = this.rows.findIndex((r) => r.id === keep);
-      this.selectedIndex = at;
-    }
+    return this.track(this.fetchRows(0, Math.max(HISTORY_PAGE, this.rows.length), false));
   }
 
   /** Visible rows changed: prefetch when the end is near. */
@@ -88,6 +114,7 @@ class HistoryStore {
   select(index: number): void {
     if (index < 0 || index >= this.rows.length) return;
     this.selectedIndex = index;
+    this.syncFiles();
   }
 
   /** Moves the selection by `delta`; returns the new index. */
@@ -95,6 +122,7 @@ class HistoryStore {
     if (this.rows.length === 0) return -1;
     const from = this.selectedIndex < 0 ? 0 : this.selectedIndex + delta;
     this.selectedIndex = Math.max(0, Math.min(this.rows.length - 1, from));
+    this.syncFiles();
     if (this.rows.length - this.selectedIndex < HISTORY_PAGE / 2) void this.loadMore();
     return this.selectedIndex;
   }
@@ -104,34 +132,130 @@ class HistoryStore {
     return this.rows.findIndex((r) => r.id === id);
   }
 
-  private fetchPage(skip: number, append: boolean): Promise<void> {
-    if (!repo.summary) return Promise.resolve();
+  /** Resolves when the selected commit's file list has loaded (tests). */
+  filesReady(): Promise<void> {
+    return this.filesPromise;
+  }
+
+  /** Opens the diff of `path` in the selected commit. */
+  selectFile(path: string): Promise<void> {
+    this.selectedFile = path;
+    this.fileDiff = null;
+    return this.loadFileDiff(false);
+  }
+
+  closeFile(): void {
+    this.diffSeq++;
+    this.selectedFile = null;
+    this.fileDiff = null;
+    this.fileDiffLoading = false;
+    this.fileDiffFull = false;
+  }
+
+  showFullFileDiff(): Promise<void> {
+    return this.loadFileDiff(true);
+  }
+
+  private track(run: Promise<void>): Promise<void> {
     const seq = this.seq;
     this.loading = true;
-    const run = (async () => {
+    const tracked = run.finally(() => {
+      if (seq === this.seq) {
+        this.loading = false;
+        this.inflight = null;
+      }
+    });
+    this.inflight = tracked;
+    return tracked;
+  }
+
+  /**
+   * Fetches `count` rows from `skip` (in pages of at most 1,000) and either
+   * appends them or replaces the list. Results of an outdated request (repo
+   * switch, newer refresh) are dropped.
+   */
+  private async fetchRows(skip: number, count: number, append: boolean): Promise<void> {
+    if (!repo.summary) return;
+    const seq = this.seq;
+    const keep = this.selected?.id ?? null;
+    try {
+      const got: HistoryRow[] = [];
+      let hasMore = true;
+      while (got.length < count && hasMore) {
+        const page = await api.historyPage(skip + got.length, Math.min(count - got.length, MAX_PAGE));
+        if (seq !== this.seq) return;
+        got.push(...page.rows);
+        hasMore = page.hasMore;
+        if (page.rows.length === 0) break;
+      }
+      if (!append) this.layout.reset();
+      this.layout.append(got);
+      this.rows = append ? [...this.rows, ...got] : got;
+      this.edges = [...this.layout.edges];
+      this.hasMore = hasMore;
+      this.loaded = true;
+      this.error = null;
+      if (!append) {
+        this.selectedIndex = keep ? this.indexOf(keep) : -1;
+        this.syncFiles();
+      }
+    } catch (e) {
+      if (seq !== this.seq) return;
+      if (!this.loaded) this.error = toApiError(e).message;
+      else toasts.error(e);
+    }
+  }
+
+  private clearFiles(): void {
+    this.filesSeq++;
+    this.filesFor = null;
+    this.files = null;
+    this.filesLoading = false;
+    this.filesError = null;
+    this.closeFile();
+  }
+
+  /** Loads the files of the selected commit when the selection moved to another commit. */
+  private syncFiles(): void {
+    const id = this.selected?.id ?? null;
+    if (id === this.filesFor) return;
+    this.clearFiles();
+    if (!id) return;
+    this.filesFor = id;
+    const seq = this.filesSeq;
+    this.filesLoading = true;
+    this.filesPromise = (async () => {
       try {
-        const page = await api.historyPage(skip, HISTORY_PAGE);
-        if (seq !== this.seq) return;
-        if (!append) this.layout.reset();
-        this.layout.append(page.rows);
-        this.rows = append ? [...this.rows, ...page.rows] : page.rows;
-        this.edges = [...this.layout.edges];
-        this.hasMore = page.hasMore;
-        this.loaded = true;
-        this.error = null;
+        const files = await api.commitFiles(id);
+        if (seq !== this.filesSeq) return;
+        this.files = files;
       } catch (e) {
-        if (seq !== this.seq) return;
-        if (!this.loaded) this.error = (e as { message?: string }).message ?? String(e);
-        else toasts.error(e);
+        if (seq !== this.filesSeq) return;
+        this.filesError = toApiError(e).message;
       } finally {
-        if (seq === this.seq) {
-          this.loading = false;
-          this.inflight = null;
-        }
+        if (seq === this.filesSeq) this.filesLoading = false;
       }
     })();
-    this.inflight = run;
-    return run;
+  }
+
+  private async loadFileDiff(full: boolean): Promise<void> {
+    const id = this.filesFor;
+    const path = this.selectedFile;
+    if (!id || !path) return;
+    const seq = ++this.diffSeq;
+    this.fileDiffLoading = true;
+    try {
+      const diff = await api.commitFileDiff(id, path, full);
+      if (seq !== this.diffSeq) return;
+      this.fileDiff = diff;
+      this.fileDiffFull = full;
+    } catch (e) {
+      if (seq !== this.diffSeq) return;
+      this.fileDiff = null;
+      toasts.error(e);
+    } finally {
+      if (seq === this.diffSeq) this.fileDiffLoading = false;
+    }
   }
 }
 

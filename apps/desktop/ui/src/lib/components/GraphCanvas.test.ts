@@ -14,7 +14,7 @@ let calls: Call[];
 
 function fakeContext(): CanvasRenderingContext2D {
   const ctx: Record<string, unknown> = { fillStyle: "", strokeStyle: "", lineWidth: 1 };
-  for (const op of ["clearRect", "beginPath", "moveTo", "lineTo", "bezierCurveTo", "stroke", "fill", "setTransform"]) {
+  for (const op of ["clearRect", "beginPath", "moveTo", "lineTo", "bezierCurveTo", "stroke", "fill", "setTransform", "fillText"]) {
     ctx[op] = (...args: number[]) => calls.push({ op, args });
   }
   ctx.arc = (...args: number[]) => calls.push({ op: "arc", args, style: String(ctx.fillStyle) });
@@ -78,5 +78,25 @@ describe("GraphCanvas", () => {
     expect(calls.find((c) => c.op === "setTransform")?.args).toEqual([2, 0, 0, 2, 0, 0]);
     const ring = calls.find((c) => c.op === "arc")!;
     expect(ring.args[2]).toBe(6);
+  });
+});
+
+describe("GraphCanvas lane overflow", () => {
+  beforeEach(() => {
+    calls = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () => fakeContext() as unknown as ReturnType<HTMLCanvasElement["getContext"]>,
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("clamps dots past the last lane to it with a + marker", () => {
+    const rows = [row(0, 12)];
+    const layout = new GraphLayout();
+    layout.append(rows);
+    render(GraphCanvas, { rows, edges: layout.edges, start: 0, end: 1, width: 236, maxLanes: 9 });
+    const dot = calls.find((c) => c.op === "arc")!;
+    expect(dot.args[0]).toBe(laneX(8));
+    expect(calls.some((c) => c.op === "fillText")).toBe(true);
   });
 });

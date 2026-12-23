@@ -9,8 +9,9 @@
 
 use std::{collections::HashMap, path::Path};
 
+use barrage_core::RepoPath;
 use barrage_core::graph::{CommitNode, GraphRow, layout};
-use barrage_git::CommitSummary;
+use barrage_git::{CommitFiles, CommitSummary, DEFAULT_MAX_LINES, FileDiff};
 use serde::Serialize;
 
 use crate::{api::repo::join_error, error::ApiError, state::AppState};
@@ -316,4 +317,27 @@ pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<History
         rows,
         has_more: win.has_more,
     })
+}
+
+/// Files changed by commit `id` (full hex; against its first parent), at most
+/// [`barrage_git::MAX_COMMIT_FILES`].
+pub async fn files(state: &AppState, id: &str) -> Result<CommitFiles, ApiError> {
+    let repo = state.current().await?;
+    Ok(repo.git.commit_files(id, &repo.cancel).await?)
+}
+
+/// Diff of `path` in commit `id`, capped at 5,000 lines unless `full`.
+pub async fn file_diff(
+    state: &AppState,
+    id: &str,
+    path: &str,
+    full: bool,
+) -> Result<FileDiff, ApiError> {
+    let repo = state.current().await?;
+    let path = RepoPath::parse(path)?;
+    let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
+    Ok(repo
+        .git
+        .commit_file_diff(id, &path, limit, &repo.cancel)
+        .await?)
 }

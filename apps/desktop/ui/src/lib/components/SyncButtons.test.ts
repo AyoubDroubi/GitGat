@@ -86,3 +86,35 @@ describe("SyncButtons", () => {
     expect(toasts.items.every((t) => t.tone === "info")).toBe(true);
   });
 });
+
+describe("SyncButtons without an upstream", () => {
+  beforeEach(async () => {
+    resetMock();
+    toasts.clear();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("disables Pull with a reason when the branch has no upstream", async () => {
+    repo.head = { ...repo.head!, upstream: null };
+    const { getByRole } = render(SyncButtons);
+    const pull = getByRole("button", { name: "Pull" }) as HTMLButtonElement;
+    expect(pull.disabled).toBe(true);
+    expect(pull.title).toContain("no upstream");
+  });
+
+  it("disables Pull when the upstream is gone", async () => {
+    repo.head = { ...repo.head!, gone: true };
+    const { getByRole } = render(SyncButtons);
+    expect((getByRole("button", { name: "Pull" }) as HTMLButtonElement).title).toContain("gone");
+  });
+
+  it("a failed fetch does not refresh status or history", async () => {
+    failMock("fetch", { kind: "process", message: "could not resolve host" });
+    mockCalls.length = 0;
+    await sync.run("fetch");
+    const commands = mockCalls.map((c) => c.command);
+    expect(commands).not.toContain("history_page");
+    expect(commands).not.toContain("get_status");
+  });
+});

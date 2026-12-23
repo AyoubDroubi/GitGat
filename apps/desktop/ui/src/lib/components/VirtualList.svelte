@@ -9,6 +9,8 @@
     row,
     overlay,
     onrange,
+    initialScrollTop = 0,
+    onscrolled,
     label,
     horizontal = false,
     tabindex,
@@ -24,6 +26,10 @@
     overlay?: Snippet<[number, number]>;
     /** Called with the fully or partly visible rows [first, last) on scroll and resize. */
     onrange?: (first: number, last: number) => void;
+    /** Scroll offset applied on mount (a screen shown again). */
+    initialScrollTop?: number;
+    /** Called with the scroll offset after every scroll. */
+    onscrolled?: (top: number) => void;
     /** Accessible name of the scroll region. */
     label?: string;
     /** Rows keep their natural width and the list scrolls sideways. */
@@ -59,6 +65,10 @@
   onMount(() => {
     if (!viewport) return;
     height = viewport.clientHeight;
+    if (initialScrollTop > 0) {
+      viewport.scrollTop = initialScrollTop;
+      scrollTop = viewport.scrollTop;
+    }
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       if (viewport) height = viewport.clientHeight;
@@ -89,7 +99,9 @@
   class={["viewport", horizontal && "horizontal", className]}
   bind:this={viewport}
   onscroll={() => {
-    if (viewport) scrollTop = viewport.scrollTop;
+    if (!viewport) return;
+    scrollTop = viewport.scrollTop;
+    onscrolled?.(scrollTop);
   }}
   role="region"
   aria-label={label}

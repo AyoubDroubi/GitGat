@@ -4,6 +4,8 @@
 //! while one runs fails with kind `busy`. `cancel_network` stops the running
 //! one and leaves every other operation alone.
 
+use std::collections::HashMap;
+
 use barrage_git::GitError;
 use serde::Serialize;
 
@@ -28,26 +30,57 @@ pub struct BranchView {
     pub behind: u32,
     /// The checked-out branch.
     pub is_head: bool,
+    /// The upstream was deleted on the remote (`upstream` keeps its name,
+    /// ahead/behind are 0).
+    pub gone: bool,
+    /// First line of the tip commit's message.
+    pub tip_summary: Option<String>,
 }
 
-/// Local branches, sorted by name.
+/// Local branches, sorted by name, with the tip commit's subject.
 pub async fn list(state: &AppState) -> Result<Vec<BranchView>, ApiError> {
     let repo = state.current().await?;
-    let mut branches: Vec<BranchView> = repo
-        .git
-        .branches(&repo.cancel)
-        .await?
+    let local = repo.git.branches(&repo.cancel).await?;
+    let refs = repo.git.refs(&repo.cancel).await?;
+    let tips: HashMap<String, String> = refs
+        .into_iter()
+        .filter_map(|r| {
+            r.name
+                .strip_prefix("refs/heads/")
+                .map(|n| (n.to_owned(), r.target))
+        })
+        .collect();
+    let ids: Vec<String> = local
+        .iter()
+        .filter_map(|b| tips.get(&b.name).cloned())
+        .collect();
+    let summaries = tip_summaries(&repo, ids).await?;
+    let mut branches: Vec<BranchView> = local
         .into_iter()
         .map(|b| BranchView {
+            tip_summary: tips.get(&b.name).and_then(|id| summaries.get(id).cloned()),
             name: b.name,
             upstream: b.upstream,
             ahead: b.ahead,
             behind: b.behind,
             is_head: b.is_head,
+            gone: b.gone,
         })
         .collect();
     branches.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(branches)
+}
+
+/// Subjects of several commits by id, read with gix opened once.
+async fn tip_summaries(
+    repo: &OpenRepo,
+    ids: Vec<String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    let root = repo.root.clone();
+    let list = tokio::task::spawn_blocking(move || barrage_git::commit_summaries(&root, &ids))
+        .await
+        .map_err(join_error)??;
+    Ok(list.into_iter().map(|c| (c.id, c.summary)).collect())
 }
 
 /// A remote-tracking branch and the commit it points at.
@@ -80,24 +113,21 @@ pub async fn list_remote(state: &AppState) -> Result<Vec<RemoteBranchView>, ApiE
         .collect();
     remote.sort();
     let root = repo.root.clone();
-    let views = tokio::task::spawn_blocking(move || {
-        remote
-            .into_iter()
-            .map(|(name, target)| {
-                let tip = barrage_git::commit_summary(&root, &target)?;
-                Ok(RemoteBranchView {
-                    name,
-                    target,
-                    summary: tip.summary,
-                    author_name: tip.author_name,
-                    time: tip.time,
-                })
-            })
-            .collect::<Result<Vec<_>, GitError>>()
-    })
-    .await
-    .map_err(join_error)??;
-    Ok(views)
+    let ids: Vec<String> = remote.iter().map(|(_, t)| t.clone()).collect();
+    let tips = tokio::task::spawn_blocking(move || barrage_git::commit_summaries(&root, &ids))
+        .await
+        .map_err(join_error)??;
+    Ok(remote
+        .into_iter()
+        .zip(tips)
+        .map(|((name, target), tip)| RemoteBranchView {
+            name,
+            target,
+            summary: tip.summary,
+            author_name: tip.author_name,
+            time: tip.time,
+        })
+        .collect())
 }
 
 /// Appends a journal entry for a finished operation (best effort).

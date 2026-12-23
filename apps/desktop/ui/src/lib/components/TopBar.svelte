@@ -27,7 +27,9 @@
   </button>
   {#if repo.head}
     <span class="status">
-      {#if upstreamRemote}
+      {#if repo.head.gone}
+        Upstream gone
+      {:else if upstreamRemote}
         {repo.head.ahead} ahead · {repo.head.behind} behind {upstreamRemote}
       {:else}
         Not published

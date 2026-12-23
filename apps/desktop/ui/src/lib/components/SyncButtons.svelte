@@ -5,15 +5,27 @@
 
   const head = $derived(repo.head);
   const pushLabel = $derived(
-    head && !head.upstream ? "Publish branch" : head && head.ahead > 0 ? `Push ${head.ahead}` : "Push",
+    head && (!head.upstream || head.gone) ? "Publish branch" : head && head.ahead > 0 ? `Push ${head.ahead}` : "Push",
   );
   const labels = $derived<Record<SyncOp, string>>({ fetch: "Fetch", pull: "Pull", push: pushLabel });
   const ops: SyncOp[] = ["fetch", "pull", "push"];
 
+  /** Why Pull cannot run on this branch (shown as the button title). */
+  const pullBlocked = $derived(
+    !head
+      ? "Detached HEAD: check out a branch to pull"
+      : head.gone
+        ? "The upstream branch is gone on the remote: nothing to pull"
+        : !head.upstream
+          ? "This branch has no upstream yet: publish it first"
+          : null,
+  );
+
   function disabled(op: SyncOp): boolean {
     if (!repo.summary || sync.running) return true;
-    // Pull and push work on a branch; a detached HEAD has none.
-    return op !== "fetch" && !head;
+    if (op === "pull") return pullBlocked !== null;
+    // Push works on a branch; a detached HEAD has none.
+    return op === "push" && !head;
   }
 </script>
 
@@ -24,6 +36,7 @@
       class={["btn", op === "push" && "primary", sync.running === op && "active"]}
       disabled={disabled(op)}
       aria-busy={sync.running === op ? "true" : undefined}
+      title={op === "pull" ? (pullBlocked ?? undefined) : undefined}
       onclick={() => void sync.run(op)}
     >
       {#if sync.running === op}<span class="spinner" aria-hidden="true"></span>{/if}

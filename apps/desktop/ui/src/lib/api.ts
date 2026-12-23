@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   ApiErrorData,
   BranchView,
+  CommitFiles,
   FileDiff,
   HistoryPage,
   RecentEntry,
@@ -114,6 +115,10 @@ export const cancelNetwork = () => call<null>("cancel_network");
 
 export const historyPage = (skip: number, limit: number) =>
   call<HistoryPage>("history_page", { skip, limit });
+/** Files commit `id` changed against its first parent. */
+export const commitFiles = (id: string) => call<CommitFiles>("commit_files", { id });
+export const commitFileDiff = (id: string, path: string, full = false) =>
+  call<FileDiff>("commit_file_diff", { id, path, full });
 
 // ---- events and dialogs ----------------------------------------------------
 

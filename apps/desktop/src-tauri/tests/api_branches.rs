@@ -66,7 +66,7 @@ async fn list_reports_head_upstream_and_counts() {
     assert_eq!((main.ahead, main.behind), (1, 0));
     assert_eq!(
         serde_json::to_value(main).unwrap(),
-        json!({"name":"main","upstream":"origin/main","ahead":1,"behind":0,"isHead":true})
+        json!({"name":"main","upstream":"origin/main","ahead":1,"behind":0,"isHead":true,"gone":false,"tipSummary":"local only"})
     );
 }
 
@@ -270,6 +270,18 @@ async fn every_command_without_a_repo_is_no_repository() {
     );
     assert_eq!(
         kind(history::page(&state, 0, 10).await.unwrap_err()),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(history::files(&state, &"a".repeat(40)).await.unwrap_err()),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            history::file_diff(&state, &"a".repeat(40), "a.txt", false)
+                .await
+                .unwrap_err()
+        ),
         "no_repository"
     );
 }
@@ -788,4 +800,55 @@ async fn pushing_while_behind_is_rejected_and_the_remote_is_unchanged() {
         repo.git(&["ls-remote", "origin", "refs/heads/main"]),
         remote_tip
     );
+}
+
+// ------------------------------------------------------- gone and commits
+
+#[tokio::test]
+async fn a_branch_whose_upstream_was_deleted_is_gone() {
+    let (repo, state) = opened().await;
+    branches::create(&state, "topic", "main").await.unwrap();
+    branches::push(&state, "topic", true).await.unwrap();
+    repo.git(&["push", "origin", "--delete", "topic"]);
+    branches::fetch(&state).await.unwrap();
+    let topic = branches::list(&state)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "topic")
+        .unwrap();
+    assert!(topic.gone);
+    assert_eq!(topic.upstream.as_deref(), Some("origin/topic"));
+    assert_eq!(serde_json::to_value(&topic).unwrap()["gone"], json!(true));
+}
+
+#[tokio::test]
+async fn commit_files_and_their_diffs() {
+    let (repo, state) = opened().await;
+    repo.write(
+        "Docs/مستوى.md",
+        "# مستوى
+"
+        .as_bytes(),
+    );
+    repo.git(&["add", "--", "Docs/مستوى.md"]);
+    repo.git(&["commit", "-m", "arabic doc"]);
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+    let files = history::files(&state, &id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&files).unwrap(),
+        json!({"files":[{"path":"Docs/مستوى.md","status":"A","renamedFrom":null}],"truncated":false})
+    );
+    let diff = history::file_diff(&state, &id, "Docs/مستوى.md", false)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(&diff).unwrap()["kind"]["type"], "text");
+
+    let bad = history::files(&state, "HEAD").await.unwrap_err();
+    assert_eq!(bad.kind, "invalid_input");
+    let bad = history::file_diff(&state, &id, "../x", false)
+        .await
+        .unwrap_err();
+    assert_eq!(bad.kind, "invalid_input");
 }

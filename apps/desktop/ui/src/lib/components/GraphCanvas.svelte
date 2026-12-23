@@ -14,6 +14,7 @@
     end,
     width,
     rowHeight = ROW_HEIGHT,
+    maxLanes = Number.POSITIVE_INFINITY,
   }: {
     rows: readonly HistoryRow[];
     /** `edges[i]` joins row i to row i + 1 (see `GraphLayout`). */
@@ -24,6 +25,8 @@
     /** CSS width of the graph column. */
     width: number;
     rowHeight?: number;
+    /** Lanes past this many are drawn in the last one, marked with "+". */
+    maxLanes?: number;
   } = $props();
 
   /** Lane colours, cycled: signal, lock-mine, lock-theirs, added. */
@@ -56,6 +59,8 @@
     const { lanes, ground } = palette(el);
     const colour = (lane: number) => lanes[lane % lanes.length];
     const mid = (i: number) => (i - start) * rowHeight + rowHeight / 2;
+    const lastLane = Math.max(0, maxLanes - 1);
+    const clamp = (lane: number) => Math.min(lane, lastLane);
 
     // Lines first (from the row above the window, so incoming lines show).
     ctx.lineWidth = 2;
@@ -63,9 +68,9 @@
       const y0 = mid(i);
       const y1 = y0 + rowHeight;
       for (const e of edges[i] ?? []) {
-        const x0 = laneX(e.from);
-        const x1 = laneX(e.to);
-        ctx.strokeStyle = colour(e.lane);
+        const x0 = laneX(clamp(e.from));
+        const x1 = laneX(clamp(e.to));
+        ctx.strokeStyle = colour(clamp(e.lane));
         ctx.beginPath();
         ctx.moveTo(x0, y0);
         if (x0 === x1) ctx.lineTo(x1, y1);
@@ -77,9 +82,10 @@
     // Then the dots on top; the checked-out tip is a ring.
     for (let i = start; i < Math.min(end, rows.length); i++) {
       const row = rows[i];
-      const x = laneX(row.graph.column);
+      const overflow = row.graph.column > lastLane;
+      const x = laneX(clamp(row.graph.column));
       const y = mid(i);
-      const c = colour(row.graph.column);
+      const c = colour(clamp(row.graph.column));
       const isHead = row.refs.some((r) => r.kind === "head");
       ctx.beginPath();
       if (isHead) {
@@ -94,6 +100,12 @@
         ctx.fillStyle = c;
         ctx.arc(x, y, DOT_RADIUS, 0, Math.PI * 2);
         ctx.fill();
+      }
+      if (overflow) {
+        // The commit sits in a lane past the drawn ones.
+        ctx.fillStyle = c;
+        ctx.font = "600 11px Inter, sans-serif";
+        ctx.fillText("+", x + 8, y + 4);
       }
     }
   }

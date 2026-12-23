@@ -60,3 +60,34 @@ describe("history store", () => {
     expect(history.loading).toBe(false);
   });
 });
+
+describe("history refresh keeps what was loaded", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    history.reset();
+  });
+
+  it("reloads every loaded row in one request and keeps the selection by id", async () => {
+    await history.load();
+    await history.loadMore();
+    history.select(150);
+    const id = history.selected!.id;
+    mockCalls.length = 0;
+    await history.refresh();
+    expect(history.rows).toHaveLength(200);
+    expect(history.selected?.id).toBe(id);
+    expect(history.selectedIndex).toBe(150);
+    expect(mockCalls.filter((c) => c.command === "history_page").map((c) => c.args)).toEqual([
+      { skip: 0, limit: 200 },
+    ]);
+  });
+
+  it("loads the files of the selected commit", async () => {
+    await history.load();
+    history.select(1);
+    await history.filesReady();
+    expect(history.files?.files.map((f) => f.path)).toContain("Content/AI/BT_ArcherPatrol.uasset");
+    expect(mockCalls.some((c) => c.command === "commit_files" && c.args.id === history.rows[1].id)).toBe(true);
+  });
+});

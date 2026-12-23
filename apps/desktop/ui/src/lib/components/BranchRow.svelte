@@ -55,7 +55,8 @@
         {#if local.isHead}<span class="current-label">Current</span>{/if}
       </span>
       <span class="meta">
-        {#if local.upstream}tracks <bdi>{local.upstream}</bdi>{:else}no upstream · not published{/if}
+        {#if local.gone}upstream gone{:else if local.upstream}tracks <bdi>{local.upstream}</bdi>{:else}no upstream{/if}{#if local.tipSummary}{" · "}<bdi>{local.tipSummary}</bdi
+          >{:else if !local.upstream}{" · not published"}{/if}
       </span>
     </button>
     {#if local.ahead > 0}
@@ -65,7 +66,17 @@
       <span class="chip behind" aria-label="{local.behind} behind" title="{local.behind} commits to pull">↓ {local.behind}</span>
     {/if}
     <span class="actions">
-      {#if !local.upstream}
+      {#if local.gone && !local.isHead}
+        <!-- Merged and deleted on the remote: deleting is the usual next step. -->
+        <button
+          type="button"
+          class="btn primary"
+          disabled={props.disabled}
+          title="Delete {local.name} (only when fully merged)"
+          onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
+        >
+      {/if}
+      {#if !local.upstream || local.gone}
         <button
           type="button"
           class={["btn", local.isHead && "primary"]}
@@ -88,6 +99,8 @@
           disabled={props.disabled}
           onclick={() => props.kind === "local" && props.onswitch()}>Switch</button
         >
+      {/if}
+      {#if !local.isHead && !local.gone}
         <button
           type="button"
           class="btn quiet"

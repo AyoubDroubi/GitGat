@@ -42,7 +42,7 @@ class SyncStore {
     if (this.running || !repo.summary) return false;
     const target = branch ?? repo.head?.name;
     if (op === "push" && !target) return false;
-    const upstream = setUpstream ?? (op === "push" && branch === undefined && !repo.head?.upstream);
+    const upstream = setUpstream ?? (op === "push" && branch === undefined && (!repo.head?.upstream || repo.head.gone));
     this.running = op;
     this.cancelling = false;
     let ok = false;
@@ -64,7 +64,8 @@ class SyncStore {
     } finally {
       this.running = null;
       this.cancelling = false;
-      await refreshAfterGitChange();
+      // A failed or cancelled fetch changed nothing locally.
+      if (ok || op !== "fetch") await refreshAfterGitChange();
     }
     return ok;
   }

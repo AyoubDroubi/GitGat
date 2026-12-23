@@ -125,3 +125,28 @@ describe("Branches screen", () => {
     ]);
   });
 });
+
+describe("Branches with a gone upstream", () => {
+  beforeEach(async () => {
+    resetMock();
+    branches.reset();
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+    await repo.refreshHead();
+  });
+
+  it("marks the gone upstream, offers Delete first and Publish second", async () => {
+    const { container } = await shown();
+    const gone = rowOf(container, "fix/stairs-collision");
+    expect(gone.textContent).toContain("upstream gone");
+    const buttons = within(gone).getAllByRole("button").filter((b) => !b.hasAttribute("data-row-button"));
+    const del = buttons.find((b) => b.textContent?.trim() === "Delete")!;
+    expect(del.classList.contains("primary")).toBe(true);
+    expect(buttons.some((b) => b.textContent?.trim() === "Publish")).toBe(true);
+  });
+
+  it("shows the tip commit subject on local rows", async () => {
+    const { container } = await shown();
+    expect(rowOf(container, "main").textContent).toContain("chore(level): block out hero arena");
+  });
+});

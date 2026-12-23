@@ -1,17 +1,68 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { splitPath } from "../format";
   import { toasts } from "../stores/toast.svelte";
-  import type { HistoryRow } from "../types";
+  import type { CommitFile, CommitFiles, HistoryRow } from "../types";
   import Icon from "./Icon.svelte";
   import RefChip from "./RefChip.svelte";
+  import VirtualList from "./VirtualList.svelte";
 
   let {
     row,
+    files = null,
+    filesLoading = false,
+    filesError = null,
+    selectedFile = null,
     onparent,
+    onfile,
   }: {
     row: HistoryRow;
+    /** Files of `row` (null while loading). */
+    files?: CommitFiles | null;
+    filesLoading?: boolean;
+    filesError?: string | null;
+    /** Path whose diff is open. */
+    selectedFile?: string | null;
     /** Selects a parent commit when it is loaded; false when it is not. */
     onparent?: (id: string) => boolean;
+    /** Opens the diff of a file. */
+    onfile?: (path: string) => void;
   } = $props();
+
+  /** File rows in the details pane (compact, as in the artboard). */
+  const FILE_ROW = 32;
+  const STATUS_NAME: Record<CommitFile["status"], string> = {
+    A: "added",
+    M: "modified",
+    D: "deleted",
+    R: "renamed",
+    C: "copied",
+    T: "type changed",
+  };
+
+  let fileList: { scrollToIndex(i: number): void } | undefined = $state();
+  let fileListEl: HTMLDivElement | undefined = $state();
+
+  const fileCount = $derived(
+    files ? `${files.files.length.toLocaleString("en-US")}${files.truncated ? "+" : ""}` : null,
+  );
+
+  async function onFileKeydown(e: KeyboardEvent) {
+    if (!files || !(e.target instanceof HTMLElement) || !e.target.matches("[data-file]")) return;
+    const at = Number(e.target.dataset.file);
+    if (e.key === "Enter") {
+      e.preventDefault();
+      onfile?.(files.files[at].path);
+      return;
+    }
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = Math.max(0, Math.min(files.files.length - 1, at + step));
+    fileList?.scrollToIndex(next);
+    await tick();
+    fileListEl?.querySelector<HTMLElement>(`[data-file="${next}"]`)?.focus();
+  }
 
   let title: HTMLHeadingElement | undefined = $state();
   let copied = $state(false);
@@ -87,10 +138,37 @@
 </div>
 
 <div class="files">
-  <span class="label">Files</span>
-  <p class="note">
-    Changed files are not available yet: this version of Barrage Gate can't list the files of a commit.
-  </p>
+  <span class="label files-label">{fileCount === null ? "Files" : `Files · ${fileCount}`}</span>
+  {#if filesError}
+    <p class="note" role="alert">{filesError}</p>
+  {:else if !files}
+    <p class="note" aria-busy={filesLoading ? "true" : undefined}>Reading files…</p>
+  {:else if files.files.length === 0}
+    <p class="note">No file changes (an empty commit, or a merge that took the first parent as is).</p>
+  {:else}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="file-list" bind:this={fileListEl} onkeydown={(e) => void onFileKeydown(e)}>
+      <VirtualList bind:this={fileList} items={files.files} rowHeight={FILE_ROW} overscan={10} label="Changed files">
+        {#snippet row(f: CommitFile, i: number)}
+          <button
+            type="button"
+            class={["file", selectedFile === f.path && "selected"]}
+            data-file={i}
+            aria-current={selectedFile === f.path ? "true" : undefined}
+            title={f.renamedFrom ? `${f.renamedFrom} → ${f.path}` : f.path}
+            onclick={() => onfile?.(f.path)}
+          >
+            <span class={["letter", `s-${f.status}`]} aria-hidden="true">{f.status}</span>
+            <span class="sr-only">{STATUS_NAME[f.status]}:</span>
+            <bdi class="file-path" dir="ltr"><span class="folder">{splitPath(f.path).folder}</span>{splitPath(f.path).name}</bdi>
+          </button>
+        {/snippet}
+      </VirtualList>
+    </div>
+    {#if files.truncated}
+      <p class="note">Only the first 2,000 files are listed.</p>
+    {/if}
+  {/if}
 </div>
 
 <style>
@@ -191,12 +269,68 @@
     border-color: var(--field-line);
   }
   .files {
-    padding: 14px 20px;
+    padding: 14px 12px 12px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
+    flex: 1;
+    min-height: 0;
+  }
+  .files-label {
+    padding: 0 8px;
+  }
+  .file-list {
+    flex: 1;
+    min-height: 120px;
+  }
+  .file {
+    width: 100%;
+    height: 30px;
+    margin: 1px 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px;
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-badge);
+    color: var(--text);
+    font-size: 12.5px;
+    text-align: left;
+  }
+  .file:hover {
+    background: var(--surface);
+  }
+  .file.selected {
+    background: var(--row-selected);
+  }
+  .letter {
+    width: 16px;
+    flex: none;
+    font-family: var(--font-mono);
+    color: var(--modified);
+  }
+  .s-A {
+    color: var(--added);
+  }
+  .s-D {
+    color: var(--deleted);
+  }
+  .s-R,
+  .s-C {
+    color: var(--lock-mine-text);
+  }
+  .file-path {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .folder {
+    color: var(--text-3);
   }
   .note {
+    padding: 0 8px;
     margin: 0;
     color: var(--text-3);
     font-size: 12px;

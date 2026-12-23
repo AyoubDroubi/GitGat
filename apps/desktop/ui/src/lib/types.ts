@@ -108,6 +108,10 @@ export interface BranchView {
   ahead: number;
   behind: number;
   isHead: boolean;
+  /** The upstream was deleted on the remote (`upstream` keeps its name). */
+  gone: boolean;
+  /** First line of the tip commit's message. */
+  tipSummary: string | null;
 }
 
 /** A remote-tracking branch (`list_remote_branches`). */
@@ -148,6 +152,19 @@ export interface HistoryRow {
   time: number;
   refs: RefLabel[];
   graph: GraphView;
+}
+
+/** One file a commit changed (`commit_files`). */
+export interface CommitFile {
+  path: string;
+  status: "A" | "M" | "D" | "R" | "C" | "T";
+  renamedFrom: string | null;
+}
+
+export interface CommitFiles {
+  files: CommitFile[];
+  /** More than 2,000 files changed; the rest were dropped. */
+  truncated: boolean;
 }
 
 export interface HistoryPage {

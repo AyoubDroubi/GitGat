@@ -6,6 +6,8 @@
 import type {
   BranchView,
   ChangeEntry,
+  CommitFile,
+  CommitFiles,
   FileDiff,
   HistoryPage,
   HistoryRow,
@@ -31,6 +33,8 @@ interface MockRepo {
   history: HistoryRow[];
   /** Branch and tag labels by commit id. */
   refs: Map<string, StoredRef[]>;
+  /** Files of commits made in the preview (others are generated). */
+  commitFiles: Map<string, CommitFile[]>;
 }
 
 interface MockState {
@@ -190,6 +194,80 @@ function removeLabel(r: MockRepo, name: string, kind: StoredRef["kind"]): void {
 
 const KIND_ORDER = { head: 0, local: 1, remote: 2, tag: 3 } as const;
 
+function branch(
+  name: string,
+  upstream: string | null,
+  ahead: number,
+  behind: number,
+  isHead: boolean,
+): BranchView {
+  return { name, upstream, ahead, behind, isHead, gone: false, tipSummary: null };
+}
+
+/** The Archer AI merge of the History artboard ("FILES · 6"). */
+const MERGE_FILES: CommitFile[] = [
+  { path: "Content/Blueprints/AI/BP_Enemy_Archer.uasset", status: "M", renamedFrom: null },
+  { path: "Content/AI/BT_ArcherPatrol.uasset", status: "A", renamedFrom: null },
+  { path: "Content/AI/BB_Archer.uasset", status: "A", renamedFrom: null },
+  { path: "Content/Maps/L_Forest.umap", status: "M", renamedFrom: null },
+  { path: "Source/Shafaq/ArcherAIController.cpp", status: "M", renamedFrom: null },
+  { path: "Source/Shafaq/ArcherAIController.h", status: "M", renamedFrom: null },
+];
+
+const FILE_POOL = [
+  "Content/Maps/L_HeroLevel.umap",
+  "Config/DefaultEngine.ini",
+  "Source/Shafaq/HeroDoor.cpp",
+  "Docs/Levels/مستوى_الكهف.md",
+  "Content/Materials/M_Stone.uasset",
+  "Source/Shafaq/HeroDoor.h",
+  "Content/Blueprints/BP_HeroDoor.uasset",
+];
+
+/** Files of a fixture commit: stored, the artboard's merge, or generated. */
+function filesOf(r: MockRepo, id: string): CommitFile[] {
+  const stored = r.commitFiles.get(id);
+  if (stored) return stored;
+  const at = r.history.findIndex((x) => x.id === id);
+  if (at < 0) fail("process", `bad object ${id}`);
+  const row = r.history[at];
+  if (row.summary.startsWith("Merge PR 142")) return MERGE_FILES;
+  const root = row.parents.length === 0;
+  const n = 1 + (at % 3);
+  return Array.from({ length: n }, (_, k) => ({
+    path: FILE_POOL[(at + k * 3) % FILE_POOL.length],
+    status: root ? "A" : k === 1 && at % 5 === 0 ? "A" : "M",
+    renamedFrom: null,
+  }));
+}
+
+function commitDiff(path: string, status: CommitFile["status"], seed: number): FileDiff["kind"] {
+  if (/\.(uasset|umap)$/.test(path)) {
+    const size = 400_000 + (seed % 97) * 13_337;
+    return { type: "binary", oldSize: status === "A" ? null : size - 4_096, newSize: size, isLfs: true };
+  }
+  const name = path.split("/").pop() ?? path;
+  const lines: FileDiff["kind"] = {
+    type: "text",
+    truncated: false,
+    hunks: [
+      {
+        header: "@@ -10,4 +10,5 @@",
+        oldStart: 10,
+        newStart: 10,
+        lines: [
+          { kind: "context", oldNo: 10, newNo: 10, text: `// ${name}` },
+          { kind: "deleted", oldNo: 11, newNo: null, text: "PatrolRadius = 600.f;" },
+          { kind: "added", oldNo: null, newNo: 11, text: "PatrolRadius = 900.f;" },
+          { kind: "added", oldNo: null, newNo: 12, text: "KeepDistance = 450.f;" },
+          { kind: "context", oldNo: 12, newNo: 13, text: "bAutoActivate = true;" },
+        ],
+      },
+    ],
+  };
+  return lines;
+}
+
 function fixture(): MockState {
   const now = Math.floor(Date.now() / 1000);
   const game: MockRepo = {
@@ -213,11 +291,13 @@ function fixture(): MockState {
     ],
     lockability: { state: "ok" },
     branches: [
-      { name: "feature/hero-level", upstream: "origin/feature/hero-level", ahead: 2, behind: 0, isHead: true },
-      { name: "fix/stairs-collision", upstream: null, ahead: 0, behind: 0, isHead: false },
-      { name: "main", upstream: "origin/main", ahead: 0, behind: 2, isHead: false },
-      { name: "spike/lumen-settings", upstream: null, ahead: 0, behind: 0, isHead: false },
+      branch("feature/hero-level", "origin/feature/hero-level", 2, 0, true),
+      // Merged on the remote and deleted there: the upstream is gone.
+      { ...branch("fix/stairs-collision", "origin/fix/stairs-collision", 0, 0, false), gone: true },
+      branch("main", "origin/main", 0, 2, false),
+      branch("spike/lumen-settings", null, 0, 0, false),
     ],
+    commitFiles: new Map(),
     remotes: [],
     ...historyRows(now),
   };
@@ -235,7 +315,8 @@ function fixture(): MockState {
       kind: "no_default_branch",
       message: "origin/HEAD is not set, so the default branch is unknown",
     },
-    branches: [{ name: "main", upstream: null, ahead: 0, behind: 0, isHead: true }],
+    branches: [branch("main", null, 0, 0, true)],
+    commitFiles: new Map(),
     remotes: [],
     ...historyRows(now, 4),
   };
@@ -464,6 +545,9 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const message = str(args, "message");
     if (!message.trim()) fail("invalid_input", "commit message is empty");
     if (!r.entries.some((e) => e.staged)) fail("process", "nothing to commit");
+    const committed: CommitFile[] = r.entries
+      .filter((e) => e.staged)
+      .map((e) => ({ path: e.path, status: e.staged as CommitFile["status"], renamedFrom: e.renamedFrom }));
     for (const e of r.entries) e.staged = null;
     r.entries = r.entries.filter((e) => e.unstaged);
     const head = headBranch(r);
@@ -484,6 +568,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       removeLabel(r, head.name, "local");
       addLabel(r, id, { name: head.name, kind: "local" });
     }
+    r.commitFiles.set(id, committed);
     return id;
   },
 
@@ -499,7 +584,31 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
 
   list_branches() {
-    return clone(repoOrFail().branches);
+    const r = repoOrFail();
+    return clone(r.branches).map((b) => {
+      const tip = tipOf(r, b.name);
+      return { ...b, tipSummary: r.history.find((x) => x.id === tip)?.summary ?? null };
+    });
+  },
+
+  commit_files(args) {
+    const r = repoOrFail();
+    const id = str(args, "id");
+    if (!/^[0-9a-f]{40}$/i.test(id)) fail("invalid_input", `\`${id}\` is not a commit id`);
+    return { files: clone(filesOf(r, id)), truncated: false } satisfies CommitFiles;
+  },
+
+  commit_file_diff(args) {
+    const r = repoOrFail();
+    const id = str(args, "id");
+    const path = str(args, "path");
+    if (!/^[0-9a-f]{40}$/i.test(id)) fail("invalid_input", `\`${id}\` is not a commit id`);
+    checkPaths([path]);
+    const file = filesOf(r, id).find((f) => f.path === path);
+    const kind: FileDiff["kind"] = file
+      ? commitDiff(path, file.status, parseInt(id.slice(0, 6), 16))
+      : { type: "text", truncated: false, hunks: [] };
+    return { path, kind } satisfies FileDiff;
   },
 
   list_remote_branches() {
@@ -518,7 +627,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const tip = from ? tipOf(r, from) : undefined;
     if (!tip) fail("invalid_ref_name", `\`${start}\` is not a valid start point`);
     const remote = r.remotes.find((x) => x.name === start);
-    r.branches.push({ name, upstream: remote ? remote.name : null, ahead: 0, behind: 0, isHead: false });
+    r.branches.push(branch(name, remote ? remote.name : null, 0, 0, false));
     r.branches.sort((a, b) => a.name.localeCompare(b.name));
     addLabel(r, tip, { name, kind: "local" });
     return null;
@@ -570,6 +679,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       fail("process", `the branch ${name} has no upstream branch`);
     }
     b.ahead = 0;
+    b.gone = false;
     const upstream = b.upstream ?? `origin/${name}`;
     b.upstream = upstream;
     const tip = tipOf(r, name);
