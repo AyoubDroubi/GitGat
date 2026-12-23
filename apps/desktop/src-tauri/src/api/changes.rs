@@ -164,7 +164,10 @@ async fn serve(
 async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     let repo = state.current().await?;
     state.count_status_run();
-    let changes = repo.git.status(&repo.cancel).await?;
+    let started = std::time::Instant::now();
+    let changes = repo.git.status(&repo.cancel).await;
+    state.record_status_duration(started.elapsed());
+    let changes = changes?;
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
     let entries = changes

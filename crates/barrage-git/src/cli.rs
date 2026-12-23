@@ -24,7 +24,7 @@ const MIN_VERSION: (u32, u32) = (2, 45);
 /// command. `git switch`/`git restore` run the git-lfs smudge filter (which
 /// may download gigabytes) and `git add` runs the clean filter (hashing big
 /// binaries). User aborts go through the cancellation token instead.
-const LONG_OPERATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const LONG_OPERATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `true` if `<git_dir>/index.lock` exists (git left it behind after being
 /// killed, and will refuse index writes until it is removed).
@@ -172,6 +172,12 @@ impl GitCli {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Absolute git directory: `<root>/.git`, or a linked worktree's own
+    /// gitdir (outside the root).
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
     }
 
     /// Builds a command that runs in the repository root.

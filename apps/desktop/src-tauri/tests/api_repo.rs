@@ -11,7 +11,7 @@ use std::{
 use barrage_gate_lib::{
     AppState,
     api::{changes, repo},
-    watch::{watch, watch_with},
+    watch::{IgnoreSet, WatchSpec, watch, watch_repo, watch_with},
 };
 use barrage_store::Store;
 use serde_json::json;
@@ -560,8 +560,8 @@ async fn watcher_ignores_top_level_gitignored_directories() {
     std::fs::create_dir_all(repo.work.path().join("Saved")).unwrap();
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    assert!(state.ignores().contains("saved"));
-    assert!(!state.ignores().contains("content"));
+    assert!(state.ignores().contains("Saved"));
+    assert!(!state.ignores().contains("Content"));
 
     let (tx, rx) = mpsc::channel();
     let _h = watch_with(
@@ -590,11 +590,11 @@ async fn gitignore_edit_recomputes_the_ignored_directories() {
     std::fs::create_dir_all(repo.work.path().join("Intermediate")).unwrap();
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    assert!(!state.ignores().contains("intermediate"));
+    assert!(!state.ignores().contains("Intermediate"));
 
     repo.write(".gitignore", b"Saved/\nIntermediate/\n");
     repo::refresh_ignored(&state).await.unwrap();
-    assert!(state.ignores().contains("intermediate"));
+    assert!(state.ignores().contains("Intermediate"));
 }
 
 #[test]
@@ -656,8 +656,8 @@ async fn watcher_ignores_gitignored_directories_nested_under_a_uproject_folder()
     std::fs::create_dir_all(repo.work.path().join("Game/Content")).unwrap();
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    assert!(state.ignores().contains("game/saved"));
-    assert!(!state.ignores().contains("game/content"));
+    assert!(state.ignores().contains("Game/Saved"));
+    assert!(!state.ignores().contains("Game/Content"));
 
     let (tx, rx) = mpsc::channel();
     let _h = watch_with(
@@ -676,6 +676,123 @@ async fn watcher_ignores_gitignored_directories_nested_under_a_uproject_folder()
     repo.write("Game/Content/Hero.uasset", b"real\n");
     rx.recv_timeout(Duration::from_secs(2))
         .expect("real change emits");
+}
+
+/// Ignore rules at any depth (a root pattern matching nested folders, a nested
+/// `.gitignore`) keep build churn such as `Plugins/X/Intermediate` quiet.
+#[tokio::test]
+async fn watcher_ignores_nested_gitignored_directories_at_any_depth() {
+    let repo = TestRepo::new();
+    repo.write("Plugins/Weather/.gitignore", b"Cache/\n");
+    repo.git(&["add", "--", "Plugins/Weather/.gitignore"]);
+    commit_gitignore(&repo, "Intermediate/\n");
+    for dir in [
+        "Plugins/Weather/Intermediate/Build",
+        "Plugins/Weather/Cache",
+        "Plugins/Weather/Source",
+    ] {
+        std::fs::create_dir_all(repo.work.path().join(dir)).unwrap();
+    }
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert!(state.ignores().contains("Plugins/Weather/Intermediate"));
+    assert!(state.ignores().contains("Plugins/Weather/Cache"));
+    assert!(!state.ignores().contains("Plugins/Weather/Source"));
+
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_with(
+        repo.work.path(),
+        state.ignores(),
+        move || {
+            let _ = tx.send(());
+        },
+        || {},
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    while rx.try_recv().is_ok() {}
+    repo.write("Plugins/Weather/Intermediate/Build/a.obj", b"churn\n");
+    repo.write("Plugins/Weather/Cache/c.bin", b"churn\n");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(900)).is_err(),
+        "nested ignored folders must not emit"
+    );
+    repo.write("Plugins/Weather/Source/W.cpp", b"real\n");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("real change emits");
+}
+
+/// After an emission the watcher waits `min_gap` before the next one, so a
+/// slow status is not asked for again while it may still be running.
+#[test]
+fn watcher_spaces_emissions_by_the_minimum_gap() {
+    let repo = TestRepo::new();
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_repo(
+        WatchSpec {
+            root: repo.work.path().to_path_buf(),
+            git_dir: None,
+            ignores: IgnoreSet::default(),
+            min_gap: Box::new(|| Duration::from_millis(1500)),
+        },
+        move || {
+            let _ = tx.send(Instant::now());
+        },
+        || {},
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    while rx.try_recv().is_ok() {}
+    // Drain a possible late setup emission and its gap.
+    std::thread::sleep(Duration::from_millis(1600));
+    while rx.try_recv().is_ok() {}
+
+    repo.write("a.txt", b"1\n");
+    let first = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first emits");
+    repo.write("b.txt", b"2\n");
+    let second = rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("second emits");
+    assert!(
+        second.duration_since(first) >= Duration::from_millis(1400),
+        "emissions only {:?} apart",
+        second.duration_since(first)
+    );
+}
+
+/// A linked worktree keeps HEAD and index in its own gitdir outside the
+/// root; a switch there must still wake the watcher.
+#[test]
+fn watcher_sees_head_changes_of_a_linked_worktree() {
+    let repo = TestRepo::new();
+    let holder = tempfile::tempdir().unwrap();
+    let wt = holder.path().join("wt");
+    let wt_str = wt.to_str().unwrap().to_owned();
+    repo.git(&["worktree", "add", "-b", "wt-branch", &wt_str]);
+    let git_dir = repo.work.path().join(".git").join("worktrees").join("wt");
+    assert!(git_dir.join("HEAD").is_file());
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_repo(
+        WatchSpec {
+            root: wt.clone(),
+            git_dir: Some(git_dir),
+            ignores: IgnoreSet::default(),
+            min_gap: Box::new(|| Duration::ZERO),
+        },
+        move || {
+            let _ = tx.send(());
+        },
+        || {},
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    while rx.try_recv().is_ok() {}
+    // Same commit: only HEAD (in the worktree gitdir) changes.
+    repo.git(&["-C", &wt_str, "switch", "-c", "wt-other"]);
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("a switch in the linked worktree emits");
 }
 
 /// Two opens racing each other (both complete, in either order) must leave the
@@ -704,10 +821,10 @@ async fn two_concurrent_opens_leave_the_current_repo_consistent() {
         );
         let current_root = current.root.to_string_lossy().into_owned();
         let (mine, theirs) = if current_root == sa.root {
-            ("saveda", "savedb")
+            ("SavedA", "SavedB")
         } else {
             assert_eq!(current_root, sb.root);
-            ("savedb", "saveda")
+            ("SavedB", "SavedA")
         };
         assert!(
             state.ignores().contains(mine),

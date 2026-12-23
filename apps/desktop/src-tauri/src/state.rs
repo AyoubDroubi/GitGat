@@ -105,6 +105,8 @@ pub struct Inner {
     generation: AtomicU64,
     ignores: IgnoreSet,
     status_runs: AtomicUsize,
+    /// Wall time of the last finished `git status` run, in milliseconds.
+    last_status_ms: AtomicU64,
     flight: Mutex<Flight>,
     history: Mutex<Option<HistoryCache>>,
     history_walks: AtomicUsize,
@@ -174,6 +176,7 @@ impl Inner {
             generation: AtomicU64::new(0),
             ignores: IgnoreSet::default(),
             status_runs: AtomicUsize::new(0),
+            last_status_ms: AtomicU64::new(0),
             flight: Mutex::new(Flight::default()),
             history: Mutex::new(None),
             history_walks: AtomicUsize::new(0),
@@ -218,7 +221,7 @@ impl Inner {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Top-level gitignored directories the watcher skips.
+    /// Ignore rules the watcher applies to working-tree events.
     pub fn ignores(&self) -> IgnoreSet {
         self.ignores.clone()
     }
@@ -230,6 +233,16 @@ impl Inner {
 
     pub(crate) fn count_status_run(&self) {
         self.status_runs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How long the last `git status` run took (zero before the first).
+    pub fn last_status_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.last_status_ms.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn record_status_duration(&self, took: std::time::Duration) {
+        let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        self.last_status_ms.store(ms, Ordering::SeqCst);
     }
 
     /// Makes `repo` current, cancelling work on the previous one and dropping
@@ -251,7 +264,7 @@ impl Inner {
         *lock(&self.lock_cache) = LockCache::default();
         *lock(&self.watcher) = None;
         *lock(&self.history) = None;
-        self.ignores.set(Vec::new());
+        self.ignores.clear();
         repo
     }
 

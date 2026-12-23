@@ -32,6 +32,7 @@ barrage-git = { path = "../../../crates/barrage-git" }
 barrage-lfs = { path = "../../../crates/barrage-lfs" }
 barrage-process = { path = "../../../crates/barrage-process" }
 barrage-store = { path = "../../../crates/barrage-store" }
+ignore = "0.4.35"
 
 [dev-dependencies]
 tempfile = { workspace = true }

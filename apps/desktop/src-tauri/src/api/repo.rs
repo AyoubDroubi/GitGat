@@ -1,8 +1,13 @@
 //! Opening repositories and the recent-repositories list.
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use barrage_git::GitCli;
@@ -13,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::ApiError,
     state::{AppState, OpenRepo},
-    watch::watch_with,
+    watch::{IgnoreRules, WatchSpec, status_gap, watch_repo},
 };
 
 /// Journal entries older than this are deleted whenever a repository opens.
@@ -177,78 +182,94 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     })
 }
 
-/// Most directories examined per level for ignore rules.
-const MAX_SCANNED_DIRS: usize = 2000;
-
-/// Candidate directories to ask `check-ignore` about, relative to `root`: every
-/// top-level directory, plus the sub-directories of any top-level directory
-/// holding a `*.uproject` (the `<repo>/Game/Saved/` layout of Unreal projects).
-fn candidate_dirs(root: &Path) -> Vec<String> {
-    fn dirs_of(path: &Path) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Ok(read) = std::fs::read_dir(path) {
-            for entry in read.flatten().take(MAX_SCANNED_DIRS) {
-                if entry.file_type().is_ok_and(|t| t.is_dir())
-                    && let Some(name) = entry.file_name().to_str()
-                {
-                    out.push(name.to_owned());
-                }
-            }
-        }
-        out
+/// `core.excludesFile` when unset: `$XDG_CONFIG_HOME/git/ignore`, else
+/// `$HOME/.config/git/ignore` (the state's git environment wins over the
+/// process environment, as it does for git itself).
+fn default_excludes_file(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    let var = |key: &str| {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os(key))
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(xdg) = var("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(xdg).join("git").join("ignore"));
     }
-    fn has_uproject(dir: &Path) -> bool {
-        std::fs::read_dir(dir).is_ok_and(|read| {
-            read.flatten().take(MAX_SCANNED_DIRS).any(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("uproject"))
-            })
-        })
-    }
-    let mut names = Vec::new();
-    for top in dirs_of(root) {
-        if top == ".git" {
-            continue;
-        }
-        let top_path = root.join(&top);
-        if has_uproject(&top_path) {
-            for sub in dirs_of(&top_path) {
-                names.push(format!("{top}/{sub}"));
-            }
-        }
-        names.push(top);
-    }
-    names
+    var("HOME").or_else(|| var("USERPROFILE")).map(|home| {
+        PathBuf::from(home)
+            .join(".config")
+            .join("git")
+            .join("ignore")
+    })
 }
 
-/// Recomputes the gitignored directories the watcher skips: top-level ones
-/// and `<dir>/<sub>` under a `*.uproject` folder.
+/// Builds the ignore rules from every `.gitignore` (paths relative to
+/// `root`), `info/exclude` and the excludes file. Blocking (reads files).
+fn build_rules(
+    root: &Path,
+    gitignores: &[String],
+    exclude: Option<&Path>,
+    excludes_file: Option<&Path>,
+) -> IgnoreRules {
+    let mut b = IgnoreRules::builder(root);
+    for rel in gitignores {
+        let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        b.gitignore_file(dir, &root.join(rel));
+    }
+    for file in [exclude, excludes_file].into_iter().flatten() {
+        if file.is_file() {
+            b.exclude_file(file);
+        }
+    }
+    b.build()
+}
+
+/// Recomputes the ignore rules the watcher applies: every `.gitignore`
+/// (tracked, or untracked and not itself ignored), `info/exclude` and
+/// `core.excludesFile`, matched at any depth.
 ///
 /// This only reduces event churn, never correctness (status always asks git).
-/// Ignore rules that apply only to deeper directories, and edits of
-/// `.git/info/exclude` or nested `.gitignore` files, are not tracked; the
-/// worst case is a few extra `repo-changed` events.
+/// The rules are rebuilt when a `.gitignore` or `info/exclude` changes; an
+/// edit of the global excludes file (outside the repository, not watched)
+/// takes effect on the next open.
 ///
 /// A scan for an open that has since been replaced writes nothing.
 async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError> {
+    let gitignores = repo.git.gitignore_files(&repo.cancel).await?;
+    let exclude = repo.git.git_path("info/exclude", &repo.cancel).await.ok();
+    let excludes_file = match repo.git.configured_excludes_file(&repo.cancel).await? {
+        Some(file) => Some(file),
+        None => default_excludes_file(state.git_env()),
+    };
     let root = repo.root.clone();
-    let names = tokio::task::spawn_blocking(move || candidate_dirs(&root))
-        .await
-        .map_err(join_error)?;
-    let ignored = repo.git.ignored_dirs(&names, &repo.cancel).await?;
+    let rules = tokio::task::spawn_blocking(move || {
+        build_rules(
+            &root,
+            &gitignores,
+            exclude.as_deref(),
+            excludes_file.as_deref(),
+        )
+    })
+    .await
+    .map_err(join_error)?;
     if state.current_generation() == repo.generation {
-        state.ignores().set(ignored);
+        state.ignores().replace(rules);
     }
     Ok(())
 }
 
-/// Recomputes the ignored directories of the open repository (call after
-/// `.gitignore` changed).
+/// Recomputes the ignore rules of the open repository (call after an ignore
+/// file changed).
 pub async fn refresh_ignored(state: &AppState) -> Result<(), ApiError> {
     let repo = state.current().await?;
     scan_ignored(state, &repo).await
 }
+
+/// Delay before a rescan, so a burst of `.gitignore` writes (a checkout)
+/// costs one rescan.
+const RESCAN_DELAY: Duration = Duration::from_millis(200);
 
 /// Starts the file watcher for the repository `summary` describes, unless
 /// another open has replaced it in the meantime. Failure becomes a warning
@@ -265,17 +286,40 @@ pub async fn start_watching(
     };
     let ignores = state.ignores();
     let handle = tokio::runtime::Handle::current();
-    // The watcher is stored inside the state, so its callback must not own it.
+    // The watcher is stored inside the state, so its callbacks must not own it.
     let rescan_state = state.downgrade();
+    let gap_state = state.downgrade();
     let rescan_repo = repo.clone();
+    let rescan_pending = Arc::new(AtomicBool::new(false));
     let root = repo.root.clone();
+    let git_dir = repo.git.git_dir().to_path_buf();
     let started = tokio::task::spawn_blocking(move || {
-        watch_with(&root, ignores, on_change, move || {
+        // Same spelling as the root (no `\\?\`, same drive-letter case), so
+        // event paths can be matched against both.
+        let git_dir = dunce::canonicalize(&git_dir).unwrap_or(git_dir);
+        let spec = WatchSpec {
+            root,
+            git_dir: Some(git_dir),
+            ignores,
+            min_gap: Box::new(move || {
+                gap_state
+                    .upgrade()
+                    .map(|s| status_gap(s.last_status_duration()))
+                    .unwrap_or_default()
+            }),
+        };
+        watch_repo(spec, on_change, move || {
+            // One rescan per burst of ignore-file writes.
+            if rescan_pending.swap(true, Ordering::SeqCst) {
+                return;
+            }
             let Some(state) = rescan_state.upgrade() else {
                 return; // the application state is gone
             };
-            let repo = rescan_repo.clone();
+            let (repo, pending) = (rescan_repo.clone(), Arc::clone(&rescan_pending));
             handle.spawn(async move {
+                tokio::time::sleep(RESCAN_DELAY).await;
+                pending.store(false, Ordering::SeqCst);
                 let _ = scan_ignored(&state, &repo).await;
             });
         })

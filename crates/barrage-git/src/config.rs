@@ -1,5 +1,7 @@
 //! Repository defaults: default-branch lookup and large-repo settings.
 
+use std::path::PathBuf;
+
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
@@ -121,6 +123,86 @@ impl GitCli {
                 s.strip_prefix("./").unwrap_or(s).to_owned()
             })
             .collect())
+    }
+
+    /// Every `.gitignore` file (root and nested) that git reads: tracked ones
+    /// plus untracked ones that are not themselves ignored. `/`-separated,
+    /// relative to the root, sorted. Read-only.
+    pub async fn gitignore_files(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        let out = self
+            .run_ok(
+                self.command().args([
+                    "--no-optional-locks",
+                    "ls-files",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    ":(glob,top)**/.gitignore",
+                ]),
+                "git ls-files",
+                cancel,
+            )
+            .await?;
+        let mut files: Vec<String> = out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// The configured `core.excludesFile` (`~` expanded by git), or `None`
+    /// when it is unset (git then reads `$XDG_CONFIG_HOME/git/ignore`).
+    pub async fn configured_excludes_file(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<PathBuf>, GitError> {
+        let out = run(
+            self.command()
+                .args(["config", "--path", "--get", "core.excludesFile"]),
+            cancel,
+        )
+        .await?;
+        // Exit 1: the key is not set.
+        if out.code != 0 {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(&text);
+        Ok(Some(if path.is_absolute() {
+            path
+        } else {
+            self.root().join(path)
+        }))
+    }
+
+    /// `git remote set-head origin --auto`: asks `origin` for its default
+    /// branch and records it as `refs/remotes/origin/HEAD`. Talks to the
+    /// remote. Returns the default branch afterwards (`origin/main`).
+    pub async fn detect_default_branch(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        self.run_ok(
+            self.command()
+                .args(["remote", "set-head", "origin", "--auto"])
+                .timeout(crate::cli::LONG_OPERATION_TIMEOUT),
+            "git remote set-head",
+            cancel,
+        )
+        .await?;
+        self.default_branch(cancel).await
     }
 
     /// Writes one of the known settings to this repository's local config
