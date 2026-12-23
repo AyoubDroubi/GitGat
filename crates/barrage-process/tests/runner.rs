@@ -44,6 +44,82 @@ async fn sets_prompt_free_environment() {
     }
 }
 
+/// Repository-redirecting variables a parent may have exported (e.g. when
+/// Barrage Gate is launched from a git hook or an IDE terminal).
+const POISON_ENV: [(&str, &str); 8] = [
+    ("GIT_DIR", "/elsewhere/.git"),
+    ("GIT_WORK_TREE", "/elsewhere"),
+    ("GIT_INDEX_FILE", "/elsewhere/index"),
+    ("GIT_OBJECT_DIRECTORY", "/elsewhere/objects"),
+    ("GIT_CONFIG_PARAMETERS", "'core.hookspath'='/evil'"),
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+    ("GIT_CONFIG_VALUE_0", "/evil"),
+];
+
+const SCRUB_CHILD: &str = "BARRAGE_SCRUB_CHILD";
+
+/// Runs the real assertions in a re-invocation of this test binary whose
+/// environment carries [`POISON_ENV`], so the test never mutates its own
+/// (multi-threaded) process environment.
+#[test]
+fn inherited_repository_env_is_removed_from_children() {
+    if std::env::var_os(SCRUB_CHILD).is_some() {
+        scrub_child_assertions();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "inherited_repository_env_is_removed_from_children",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .envs(POISON_ENV)
+        .env(SCRUB_CHILD, "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("1 passed"),
+        "child did not run the test: {text}"
+    );
+}
+
+fn scrub_child_assertions() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        for (name, _) in POISON_ENV {
+            assert!(std::env::var_os(name).is_some(), "{name} not inherited");
+            let out = run(
+                CommandSpec::new(helper(), cwd()).args(["env", name]),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("helper runs");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "<unset>", "{name}");
+        }
+        // An explicit CommandSpec value still reaches the child.
+        let out = run(
+            CommandSpec::new(helper(), cwd())
+                .env("GIT_INDEX_FILE", "explicit")
+                .args(["env", "GIT_INDEX_FILE"]),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("helper runs");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "explicit");
+    });
+}
+
 #[tokio::test]
 async fn caller_cannot_override_prompt_free_environment() {
     let out = run(

@@ -32,6 +32,36 @@ const FORCED_ENV: [(&str, &str); 6] = [
     ("LC_ALL", "C"),
 ];
 
+/// Inherited variables that redirect git to another repository, index or
+/// object store, or inject config (`git -c` / `GIT_CONFIG_COUNT` pairs).
+/// They are removed from every child unless the caller sets them explicitly
+/// on the [`CommandSpec`].
+const SCRUBBED_ENV: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+/// Prefixes of the numbered `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` pairs.
+const SCRUBBED_ENV_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// `true` if the inherited variable `key` must not reach a child. Compared
+/// ASCII-case-insensitively (Windows environment names are; on Unix this
+/// only additionally drops lower-case look-alikes git never reads).
+fn is_scrubbed(key: &OsStr) -> bool {
+    let Some(key) = key.to_str() else {
+        return false;
+    };
+    SCRUBBED_ENV.iter().any(|s| key.eq_ignore_ascii_case(s))
+        || SCRUBBED_ENV_PREFIXES.iter().any(|p| {
+            key.get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p))
+        })
+}
+
 /// Windows `CREATE_NO_WINDOW` process creation flag.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -171,6 +201,12 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Removed first, so an explicit `spec.env` entry below still wins.
+        for (key, _) in std::env::vars_os() {
+            if is_scrubbed(&key) {
+                command.env_remove(&key);
+            }
+        }
         for (key, value) in &spec.env {
             command.env(key, value);
         }
