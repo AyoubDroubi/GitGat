@@ -3,9 +3,9 @@
 //!
 //! A client opens the stream, waits for `ready`, and only then lists: a change
 //! made from that point on is in the list, in the stream, or both. `locks`
-//! carries a [`LockEvent`]. After `resync`, which also stands in for an event
-//! too large to send, or after the stream ends and it has
-//! reconnected, a client lists again.
+//! carries a [`LockEvent`]. After `resync`, which also stands in for an event too
+//! large to send, or after the stream ends and it has reconnected, a client
+//! lists again.
 //!
 //! A stream is fed by a task of its own, so that it ends on time whether or
 //! not the client reads. Closing the socket of a client that stops reading is
@@ -79,7 +79,7 @@ impl LockEvent {
 pub struct Announcement {
     repo: Uuid,
     /// The event as JSON. `None` if it was too large: list again instead.
-    pub json: Option<String>,
+    pub json: Option<Box<str>>,
 }
 
 impl Announcement {
@@ -88,7 +88,9 @@ impl Announcement {
             repo: event.repo(),
             json: serde_json::to_string(event)
                 .ok()
-                .filter(|json| json.len() <= MAX_EVENT_BYTES),
+                .filter(|json| json.len() <= MAX_EVENT_BYTES)
+                // Without the room it was written with.
+                .map(String::into_boxed_str),
         }
     }
 }
