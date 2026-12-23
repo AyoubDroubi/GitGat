@@ -100,6 +100,13 @@ impl fmt::Display for RepoPath {
     }
 }
 
+/// Serialises as the display string (`/`-separated, original case).
+impl serde::Serialize for RepoPath {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.display)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

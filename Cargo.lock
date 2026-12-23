@@ -105,6 +105,7 @@ name = "barrage-core"
 version = "0.1.0"
 dependencies = [
  "percent-encoding",
+ "serde",
  "thiserror 2.0.23",
 ]
 
@@ -126,6 +127,8 @@ dependencies = [
  "barrage-core",
  "barrage-process",
  "gix",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.23",
  "tokio",

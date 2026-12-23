@@ -10,7 +10,11 @@ use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_process::{CommandSpec, Output, ProcessError, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitError, porcelain::parse_porcelain_v2_z};
+use crate::{
+    GitError,
+    diff::{DEFAULT_MAX_LINES, DiffKind, FileDiff, parse_unified},
+    porcelain::parse_porcelain_v2_z,
+};
 
 const REQUIRED_GIT: &str = "2.45";
 const MIN_VERSION: (u32, u32) = (2, 45);
@@ -628,6 +632,100 @@ impl GitCli {
             .timeout(LONG_OPERATION_TIMEOUT);
         self.run_ok(spec, "git push", cancel).await?;
         Ok(())
+    }
+
+    /// Diff of one file: `staged` compares index to HEAD, otherwise worktree
+    /// to index. An untracked file (unstaged view only) diffs against
+    /// `/dev/null`. Binary files report both sizes. Output is capped at
+    /// 5,000 lines (`truncated`). Read-only: the default timeout applies.
+    pub async fn diff_file(
+        &self,
+        path: &RepoPath,
+        staged: bool,
+        cancel: &CancellationToken,
+    ) -> Result<FileDiff, GitError> {
+        let rel = path.as_str();
+        let untracked = !staged && !self.is_in_index(rel, cancel).await?;
+        let out = if untracked {
+            // `--no-index` exits 1 when the files differ, which is success here.
+            let out = run(
+                self.command()
+                    .args(["diff", "--no-index", "--no-color", "--no-ext-diff", "-U3"])
+                    .args(["--", "/dev/null", rel]),
+                cancel,
+            )
+            .await?;
+            if out.code > 1 {
+                return Err(out
+                    .ensure_success("git diff --no-index")
+                    .unwrap_err()
+                    .into());
+            }
+            out
+        } else {
+            let mut spec = self.command().args([
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "-U3",
+            ]);
+            if staged {
+                spec = spec.arg("--cached");
+            }
+            self.run_ok(spec.args(["--", rel]), "git diff", cancel)
+                .await?
+        };
+        let mut diff = parse_unified(path, &out.stdout, DEFAULT_MAX_LINES)?;
+        if let DiffKind::Binary { .. } = diff.kind {
+            let old_rev = if staged { "HEAD" } else { "" };
+            let old_size = self
+                .object_size(&format!("{old_rev}:{rel}"), cancel)
+                .await?;
+            let new_size = if staged {
+                self.object_size(&format!(":{rel}"), cancel).await?
+            } else {
+                std::fs::metadata(self.root.join(rel))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+            };
+            diff.kind = DiffKind::Binary { old_size, new_size };
+        }
+        Ok(diff)
+    }
+
+    /// `true` if `rel` has an index entry (tracked, or newly staged).
+    async fn is_in_index(&self, rel: &str, cancel: &CancellationToken) -> Result<bool, GitError> {
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["--no-optional-locks", "--literal-pathspecs"])
+                    .args(["ls-files", "--cached", "-z", "--", rel]),
+                "git ls-files",
+                cancel,
+            )
+            .await?;
+        Ok(!out.stdout.is_empty())
+    }
+
+    /// Size in bytes of the blob at `rev:path` (`git cat-file -s`); `None` if
+    /// there is no such object.
+    async fn object_size(
+        &self,
+        object: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<u64>, GitError> {
+        let out = run(self.command().args(["cat-file", "-s"]).arg(object), cancel).await?;
+        if out.code != 0 {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| GitError::Parse(format!("unexpected cat-file size `{}`", text.trim())))
     }
 
     /// Working-tree status, including renames and every untracked file.

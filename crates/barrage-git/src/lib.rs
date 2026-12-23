@@ -6,12 +6,14 @@
 mod attrs;
 mod cli;
 mod config;
+mod diff;
 mod error;
 mod history;
 mod porcelain;
 
 pub use cli::{Branch, GitCli};
 pub use config::LocalSetting;
+pub use diff::{DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use error::GitError;
 pub use history::{CommitSummary, history};
 pub use porcelain::parse_porcelain_v2_z;
