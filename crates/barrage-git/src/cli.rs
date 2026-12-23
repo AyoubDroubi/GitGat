@@ -43,6 +43,19 @@ pub struct Branch {
     pub is_head: bool,
 }
 
+/// One ref from `git for-each-ref`: branches, remote-tracking branches and tags.
+/// Annotated tags are peeled, so `target` is always a commit (or whatever the
+/// tag points to for a tag of a non-commit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefEntry {
+    /// Full name, e.g. `refs/heads/main`, `refs/remotes/origin/main`, `refs/tags/v1`.
+    pub name: String,
+    /// Object id the ref resolves to after peeling.
+    pub target: String,
+    /// `true` for the checked-out local branch.
+    pub is_head: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct GitCli {
     root: PathBuf,
@@ -465,6 +478,45 @@ impl GitCli {
             });
         }
         Ok(branches)
+    }
+
+    /// Every local branch, remote-tracking branch and tag (`git for-each-ref`),
+    /// with annotated tags peeled to their target. The `refs/remotes/*/HEAD`
+    /// symrefs are skipped: they are pointers, not labels. Read-only.
+    pub async fn refs(&self, cancel: &CancellationToken) -> Result<Vec<RefEntry>, GitError> {
+        let spec = self.command().args([
+            "--no-optional-locks",
+            "for-each-ref",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)",
+        ]);
+        let out = self.run_ok(spec, "git for-each-ref", cancel).await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        // The last element is the empty tail after the final newline, or (when
+        // the output was cut off) a partial record that must not be trusted.
+        lines.pop();
+        let mut refs = Vec::new();
+        for line in lines.into_iter().filter(|l| !l.is_empty()) {
+            let line = line.trim_end_matches('\r');
+            let fields: Vec<&str> = line.split('\0').collect();
+            let [name, object, peeled, head] = fields[..] else {
+                return Err(GitError::Parse(format!(
+                    "incomplete for-each-ref record `{line}`"
+                )));
+            };
+            if name.starts_with("refs/remotes/") && name.ends_with("/HEAD") {
+                continue;
+            }
+            refs.push(RefEntry {
+                name: name.to_owned(),
+                target: if peeled.is_empty() { object } else { peeled }.to_owned(),
+                is_head: head == "*",
+            });
+        }
+        Ok(refs)
     }
 
     /// Creates `name` at `start` without switching to it. `start` resolves as

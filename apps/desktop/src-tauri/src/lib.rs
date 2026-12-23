@@ -35,6 +35,15 @@ pub fn run() {
             commands::discard_paths,
             commands::commit,
             commands::file_diff,
+            commands::list_branches,
+            commands::create_branch,
+            commands::switch_branch,
+            commands::delete_branch,
+            commands::fetch,
+            commands::pull,
+            commands::push,
+            commands::cancel_network,
+            commands::history_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");

@@ -140,11 +140,12 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     let repo = OpenRepo {
         git,
         root: root.clone(),
+        network_cancel: cancel.child_token(),
         cancel,
         info_attributes,
-        generation: state.next_generation(),
+        generation: 0, // assigned by `set_repo`
     };
-    state.set_repo(repo.clone()).await;
+    let repo = state.set_repo(repo).await;
     if let Err(e) = scan_ignored(state, &repo).await {
         warnings.push(ApiError::new(
             "ignore_scan",
@@ -264,12 +265,16 @@ pub async fn start_watching(
     };
     let ignores = state.ignores();
     let handle = tokio::runtime::Handle::current();
-    let rescan_state = state.clone();
+    // The watcher is stored inside the state, so its callback must not own it.
+    let rescan_state = state.downgrade();
     let rescan_repo = repo.clone();
     let root = repo.root.clone();
     let started = tokio::task::spawn_blocking(move || {
         watch_with(&root, ignores, on_change, move || {
-            let (state, repo) = (rescan_state.clone(), rescan_repo.clone());
+            let Some(state) = rescan_state.upgrade() else {
+                return; // the application state is gone
+            };
+            let repo = rescan_repo.clone();
             handle.spawn(async move {
                 let _ = scan_ignored(&state, &repo).await;
             });

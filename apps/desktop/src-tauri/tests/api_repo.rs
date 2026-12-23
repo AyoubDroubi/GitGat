@@ -677,3 +677,58 @@ async fn watcher_ignores_gitignored_directories_nested_under_a_uproject_folder()
     rx.recv_timeout(Duration::from_secs(2))
         .expect("real change emits");
 }
+
+/// Two opens racing each other (both complete, in either order) must leave the
+/// CURRENT repository with the matching generation, its own ignore set and its
+/// own watcher, and the loser must not install anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_opens_leave_the_current_repo_consistent() {
+    for round in 0..6 {
+        let a = TestRepo::new();
+        a.write(".gitignore", b"SavedA/\n");
+        a.write("SavedA/x.txt", b"x");
+        let b = TestRepo::new();
+        b.write(".gitignore", b"SavedB/\n");
+        b.write("SavedB/y.txt", b"y");
+        let state = state_for(&a);
+        let (pa, pb) = (path_str(&a), path_str(&b));
+
+        let (ra, rb) = tokio::join!(repo::open(&state, &pa), repo::open(&state, &pb));
+        let (mut sa, mut sb) = (ra.unwrap(), rb.unwrap());
+
+        let current = state.current().await.unwrap();
+        assert_eq!(
+            current.generation,
+            state.current_generation(),
+            "round {round}: the current repo carries the latest generation"
+        );
+        let current_root = current.root.to_string_lossy().into_owned();
+        let (mine, theirs) = if current_root == sa.root {
+            ("saveda", "savedb")
+        } else {
+            assert_eq!(current_root, sb.root);
+            ("savedb", "saveda")
+        };
+        assert!(
+            state.ignores().contains(mine),
+            "round {round}: ignore set of the current repo ({mine})"
+        );
+        assert!(
+            !state.ignores().contains(theirs),
+            "round {round}: no ignore entries of the other repo ({theirs})"
+        );
+
+        repo::start_watching(&state, &mut sa, || {}).await;
+        repo::start_watching(&state, &mut sb, || {}).await;
+        assert_eq!(
+            [sa.watching, sb.watching].iter().filter(|w| **w).count(),
+            1,
+            "round {round}: exactly one watcher, for the current repo"
+        );
+        let winner = if current_root == sa.root { &sa } else { &sb };
+        assert!(
+            winner.watching,
+            "round {round}: the current repo is watched"
+        );
+    }
+}

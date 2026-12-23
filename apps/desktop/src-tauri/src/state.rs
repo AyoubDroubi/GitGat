@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::SystemTime,
@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tokio::sync::oneshot;
 
 use crate::{
-    api::changes::StatusView,
+    api::{changes::StatusView, history::HistoryCache},
     error::ApiError,
     watch::{IgnoreSet, WatchHandle},
 };
@@ -33,9 +33,14 @@ pub struct OpenRepo {
     pub root: PathBuf,
     /// Cancelled when another repository replaces this one.
     pub cancel: CancellationToken,
+    /// Token of fetch/pull/push: a child of `cancel` (so a repository switch
+    /// still stops them) that `cancel_network` can fire alone and replace.
+    pub network_cancel: CancellationToken,
     /// `$GIT_DIR/info/attributes`, part of the lockability cache key.
     pub info_attributes: PathBuf,
     /// Increases with every open; lets the UI drop results of an older open.
+    /// Assigned by `set_repo` under the repository lock (the value passed in
+    /// is ignored), so the current repository always has the latest one.
     pub generation: u64,
 }
 
@@ -101,6 +106,8 @@ pub struct Inner {
     ignores: IgnoreSet,
     status_runs: AtomicUsize,
     flight: Mutex<Flight>,
+    history: Mutex<Option<HistoryCache>>,
+    history_walks: AtomicUsize,
 }
 
 type StatusResult = Result<StatusView, ApiError>;
@@ -168,7 +175,25 @@ impl Inner {
             ignores: IgnoreSet::default(),
             status_runs: AtomicUsize::new(0),
             flight: Mutex::new(Flight::default()),
+            history: Mutex::new(None),
+            history_walks: AtomicUsize::new(0),
         }
+    }
+
+    /// Runs `f` on the history cache. Hold it only for synchronous work (the
+    /// history walk runs inside `spawn_blocking`, never across an `.await`).
+    pub(crate) fn with_history<R>(&self, f: impl FnOnce(&mut Option<HistoryCache>) -> R) -> R {
+        f(&mut lock(&self.history))
+    }
+
+    /// Number of commit-history walks started so far (diagnostic: tests use
+    /// it to prove pages are served from the cache).
+    pub fn history_walk_count(&self) -> usize {
+        self.history_walks.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn count_history_walk(&self) {
+        self.history_walks.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn git_env(&self) -> &[(OsString, OsString)] {
@@ -208,19 +233,41 @@ impl Inner {
     }
 
     /// Makes `repo` current, cancelling work on the previous one and dropping
-    /// its watcher and lockability cache.
-    pub(crate) async fn set_repo(&self, repo: OpenRepo) {
-        let previous = self.repo.write().await.replace(repo);
+    /// its watcher, caches and ignore set. Returns the repository as stored,
+    /// with its generation.
+    ///
+    /// The generation is assigned here, under the write lock, so of two opens
+    /// racing each other the one that ends up current always holds the latest
+    /// generation (and so keeps its watcher and ignore set); the other's
+    /// late results are refused by the generation checks. The resets run
+    /// after the new generation is visible and still under the lock.
+    pub(crate) async fn set_repo(&self, mut repo: OpenRepo) -> OpenRepo {
+        let mut slot = self.repo.write().await;
+        repo.generation = self.next_generation();
+        let previous = slot.replace(repo.clone());
         if let Some(old) = previous {
             old.cancel.cancel();
         }
         *lock(&self.lock_cache) = LockCache::default();
         *lock(&self.watcher) = None;
+        *lock(&self.history) = None;
         self.ignores.set(Vec::new());
+        repo
+    }
+
+    /// Fires the token of running fetch/pull/push of the open repository and
+    /// installs a fresh one, so later network operations (and every other
+    /// operation, which uses another token) are unaffected.
+    pub(crate) async fn cancel_network(&self) -> Result<(), ApiError> {
+        let mut slot = self.repo.write().await;
+        let repo = slot.as_mut().ok_or_else(ApiError::no_repository)?;
+        repo.network_cancel.cancel();
+        repo.network_cancel = repo.cancel.child_token();
+        Ok(())
     }
 
     /// The generation of the most recent open.
-    pub(crate) fn current_generation(&self) -> u64 {
+    pub fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
@@ -302,6 +349,17 @@ impl Inner {
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
+/// Non-owning counterpart of [`AppState`].
+#[derive(Clone)]
+pub struct WeakState(Weak<Inner>);
+
+impl WeakState {
+    /// The state, or `None` once every strong handle is gone.
+    pub fn upgrade(&self) -> Option<AppState> {
+        self.0.upgrade().map(AppState)
+    }
+}
+
 impl std::ops::Deref for AppState {
     type Target = Inner;
     fn deref(&self) -> &Inner {
@@ -315,13 +373,26 @@ impl AppState {
     }
 
     /// Extra environment for every `GitCli` this state opens (hermetic tests).
-    /// Call before the state is cloned.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the state has already been cloned or downgraded: the
+    /// environment cannot be changed on shared state, and silently ignoring it
+    /// would let a test run against the developer's real git config.
     #[must_use]
     pub fn with_git_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.0) {
-            inner.git_env = env;
-        }
+        let inner = Arc::get_mut(&mut self.0).expect(
+            "AppState::with_git_env must be called before the state is cloned or downgraded",
+        );
+        inner.git_env = env;
         self
+    }
+
+    /// A handle that does not keep the state alive: for callbacks stored
+    /// inside the state itself (the file watcher), which would otherwise form
+    /// an `Arc` cycle and leak the state.
+    pub fn downgrade(&self) -> WeakState {
+        WeakState(Arc::downgrade(&self.0))
     }
 
     /// Single-flight: the first caller leads; later callers wait for a run
@@ -354,5 +425,22 @@ mod tests {
         assert!(state.begin("fetch").is_ok());
         drop(guard);
         assert!(state.begin("push").is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "before the state is cloned")]
+    fn with_git_env_on_shared_state_panics_instead_of_being_ignored() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        let _other = state.clone();
+        let _ = state.with_git_env(Vec::new());
+    }
+
+    #[test]
+    fn weak_handle_does_not_keep_the_state_alive() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        let weak = state.downgrade();
+        assert!(weak.upgrade().is_some());
+        drop(state);
+        assert!(weak.upgrade().is_none());
     }
 }

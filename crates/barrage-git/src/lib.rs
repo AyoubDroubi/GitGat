@@ -11,7 +11,7 @@ mod error;
 mod history;
 mod porcelain;
 
-pub use cli::{Branch, GitCli};
+pub use cli::{Branch, GitCli, RefEntry};
 pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use error::GitError;

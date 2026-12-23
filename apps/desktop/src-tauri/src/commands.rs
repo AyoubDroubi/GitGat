@@ -8,7 +8,9 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     api::{
+        branches::{self, BranchView},
         changes::{self, StatusView},
+        history::{self, HistoryPage},
         repo::{self, RecentEntry, RepoSummary},
     },
     error::ApiError,
@@ -70,4 +72,61 @@ pub async fn file_diff(
     full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
     changes::diff(&state, &path, staged, full.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn list_branches(state: State<'_, AppState>) -> Result<Vec<BranchView>, ApiError> {
+    branches::list(&state).await
+}
+
+#[tauri::command]
+pub async fn create_branch(
+    state: State<'_, AppState>,
+    name: String,
+    start: Option<String>,
+) -> Result<(), ApiError> {
+    branches::create(&state, &name, start.as_deref().unwrap_or("HEAD")).await
+}
+
+#[tauri::command]
+pub async fn switch_branch(state: State<'_, AppState>, name: String) -> Result<(), ApiError> {
+    branches::switch(&state, &name).await
+}
+
+#[tauri::command]
+pub async fn delete_branch(state: State<'_, AppState>, name: String) -> Result<(), ApiError> {
+    branches::delete(&state, &name).await
+}
+
+#[tauri::command]
+pub async fn fetch(state: State<'_, AppState>) -> Result<(), ApiError> {
+    branches::fetch(&state).await
+}
+
+#[tauri::command]
+pub async fn pull(state: State<'_, AppState>) -> Result<(), ApiError> {
+    branches::pull(&state).await
+}
+
+#[tauri::command]
+pub async fn push(
+    state: State<'_, AppState>,
+    branch: String,
+    set_upstream: Option<bool>,
+) -> Result<(), ApiError> {
+    branches::push(&state, &branch, set_upstream.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn cancel_network(state: State<'_, AppState>) -> Result<(), ApiError> {
+    branches::cancel_network(&state).await
+}
+
+#[tauri::command]
+pub async fn history_page(
+    state: State<'_, AppState>,
+    skip: usize,
+    limit: usize,
+) -> Result<HistoryPage, ApiError> {
+    history::page(&state, skip, limit).await
 }

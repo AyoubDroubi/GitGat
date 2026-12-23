@@ -339,3 +339,35 @@ async fn exact_remote_start_tracks_even_with_same_named_tag() {
         Some("origin/main")
     );
 }
+
+#[tokio::test]
+async fn refs_lists_branches_remotes_and_peeled_tags() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["tag", "light"]);
+    repo.git(&["tag", "-a", "annotated", "-m", "release"]);
+    repo.git(&["branch", "other"]);
+
+    let refs = cli.refs(&cancel).await.unwrap();
+    let find = |name: &str| {
+        refs.iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no ref {name}: {refs:?}"))
+    };
+    assert_eq!(find("refs/heads/main").target, head);
+    assert!(find("refs/heads/main").is_head);
+    assert!(!find("refs/heads/other").is_head);
+    assert_eq!(find("refs/remotes/origin/main").target, head);
+    assert_eq!(find("refs/tags/light").target, head);
+    assert_eq!(
+        find("refs/tags/annotated").target,
+        head,
+        "annotated tags are peeled to the commit"
+    );
+    assert!(
+        refs.iter().all(|r| !r.name.ends_with("/HEAD")),
+        "the origin/HEAD symref is not a label: {refs:?}"
+    );
+}

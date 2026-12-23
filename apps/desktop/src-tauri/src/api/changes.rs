@@ -258,7 +258,7 @@ pub async fn diff(
 }
 
 /// Best-effort journal write: a failing journal never fails the operation.
-async fn journal(
+pub(crate) async fn journal(
     state: &AppState,
     repo: &OpenRepo,
     operation: &str,
