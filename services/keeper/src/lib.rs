@@ -1,5 +1,6 @@
 //! Barrage Keeper, the file lock service.
 
+pub mod auth;
 pub mod config;
 pub mod store;
 
