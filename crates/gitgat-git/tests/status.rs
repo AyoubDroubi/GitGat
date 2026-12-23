@@ -18,7 +18,10 @@ async fn open_rejects_non_repository() {
     let err = GitCli::open(dir.path(), &CancellationToken::new())
         .await
         .unwrap_err();
-    assert!(matches!(err, GitError::NotARepository(_)), "{err:?}");
+    match &err {
+        GitError::NotARepository { detail, .. } => assert!(!detail.is_empty(), "{err:?}"),
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 #[tokio::test]

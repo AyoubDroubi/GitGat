@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gitgat_core::FileChange;
+use gitgat_core::{ChangeKind, FileChange, RepoPath};
 use gitgat_process::{CommandSpec, Output, run};
 use tokio_util::sync::CancellationToken;
 
@@ -62,12 +62,20 @@ impl GitCli {
         )
         .await?;
         if top.code != 0 {
-            return Err(GitError::NotARepository(path.to_path_buf()));
+            // stderr is already redacted; surfacing it keeps e.g. "dubious
+            // ownership" from being reported as a plain not-a-repository.
+            return Err(GitError::NotARepository {
+                path: path.to_path_buf(),
+                detail: top.stderr.trim().to_owned(),
+            });
         }
         let text = String::from_utf8_lossy(&top.stdout);
         let line = text.trim_end_matches(['\n', '\r']);
         if line.is_empty() {
-            return Err(GitError::NotARepository(path.to_path_buf()));
+            return Err(GitError::NotARepository {
+                path: path.to_path_buf(),
+                detail: "git returned an empty top-level directory".to_owned(),
+            });
         }
         // git prints forward slashes on Windows; rebuild with native separators.
         let root: PathBuf = Path::new(line).components().collect();
@@ -92,9 +100,115 @@ impl GitCli {
         Ok(run(spec, cancel).await?.ensure_success(what)?)
     }
 
+    /// Runs a path-taking git subcommand with the paths passed NUL-separated
+    /// on stdin (avoids the ~32k Windows command-line limit). Paths are
+    /// matched literally, never as globs or pathspec magic.
+    async fn run_with_paths(
+        &self,
+        subcommand: &[&str],
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut stdin = Vec::new();
+        for path in paths {
+            stdin.extend_from_slice(path.as_str().as_bytes());
+            stdin.push(0);
+        }
+        let spec = self
+            .command()
+            .arg("--literal-pathspecs")
+            .args(subcommand)
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(stdin);
+        let what = format!("git {}", subcommand[0]);
+        self.run_ok(spec, &what, cancel).await?;
+        Ok(())
+    }
+
+    /// Stages the given paths (including deletions).
+    pub async fn stage(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.run_with_paths(&["add"], paths, cancel).await
+    }
+
+    /// Removes the given paths from the index, leaving the working tree alone.
+    pub async fn unstage(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.run_with_paths(&["restore", "--staged"], paths, cancel)
+            .await
+    }
+
+    /// Commits the index. The message goes in on stdin; returns the full sha.
+    pub async fn commit(
+        &self,
+        message: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::Parse("commit message is empty".to_owned()));
+        }
+        let spec = self
+            .command()
+            .args(["commit", "-F", "-"])
+            .stdin(message.as_bytes().to_vec());
+        self.run_ok(spec, "git commit", cancel).await?;
+
+        let head = self
+            .run_ok(
+                self.command().args(["rev-parse", "HEAD"]),
+                "git rev-parse HEAD",
+                cancel,
+            )
+            .await?;
+        let sha = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(GitError::Parse(format!("unexpected HEAD sha `{sha}`")));
+        }
+        Ok(sha)
+    }
+
+    /// Reverts working-tree changes of tracked files. Refuses (before touching
+    /// anything) if any requested path is untracked: discard never deletes.
+    pub async fn discard(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let status = self.status(cancel).await?;
+        let untracked: Vec<RepoPath> = paths
+            .iter()
+            .filter(|p| {
+                status
+                    .iter()
+                    .any(|c| c.path == **p && c.unstaged == Some(ChangeKind::Untracked))
+            })
+            .cloned()
+            .collect();
+        if !untracked.is_empty() {
+            return Err(GitError::UntrackedDiscard(untracked));
+        }
+        self.run_with_paths(&["restore", "--worktree"], paths, cancel)
+            .await
+    }
+
     /// Working-tree status, including renames and every untracked file.
     pub async fn status(&self, cancel: &CancellationToken) -> Result<Vec<FileChange>, GitError> {
         let spec = self.command().args([
+            // Avoids index.lock contention with our own writes and external
+            // tools while polling in the background. Not a speed-up: the poll
+            // does not refresh stat info; write operations refresh the index.
             "--no-optional-locks",
             "status",
             "--porcelain=v2",

@@ -7,8 +7,8 @@ use gitgat_process::ProcessError;
 pub enum GitError {
     #[error(transparent)]
     Process(#[from] ProcessError),
-    #[error("`{}` is not a git repository", .0.display())]
-    NotARepository(PathBuf),
+    #[error("`{}` is not a usable git repository: {detail}", .path.display())]
+    NotARepository { path: PathBuf, detail: String },
     #[error("git {found} is too old; GitGat requires git {required} or newer")]
     GitTooOld {
         found: String,
