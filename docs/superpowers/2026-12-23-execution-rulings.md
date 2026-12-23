@@ -95,3 +95,76 @@ Every decision the controller made on the owner's behalf during subagent-driven 
 - Task 7: minor (deferred): theme.init treats failed get_setting as dark and overwrites cache; start.test order-dependent; README tauri command POSIX-style
 - Final fix wave: minor (deferred): refresh() microtask race can start one overlapping status (results still ordered); IgnoreSet is_dir syscall per event
 - Restyle task: minor (deferred): stamp misses same-tick equal-size edit; stat runs after lockability (could join); error text for common-dir; window bg always dark (light flash)
+
+## 2026-12-23-plan-4a-keeper-lock-core
+
+Executed 2026-12-23 and 2026-12-24, commits `ee8b093..47164d8` plus this document. T1 to T7 are the plan tasks.
+
+### Rulings
+- Ruling: R1 report missing required variables before parsing any value — the test passes "x" for PORT — cost if wrong: none.
+- Ruling: R2 T5 creates src/events.rs with LockEvent and a no-op EventHub — T6 replaces the body — cost if wrong: none.
+- Ruling: R3 T6 adds `access_recheck: Duration` to AppState (main uses 300 s) — tests need 100 ms — cost if wrong: one field.
+- Ruling: R4 over-limit bodies and malformed JSON also use the error envelope (413 too_large, 400 invalid_request) — client parses one shape — cost if wrong: none.
+- Ruling: R5 SIGTERM handling is cfg(unix), Ctrl+C everywhere — Railway is Linux, dev is Windows — cost if wrong: none.
+- Ruling: R6 Keeper is its own workspace (sqlite links conflict, plan's fallback) — all Keeper commands run inside services/keeper; T7 gate runs both workspaces and AGENTS.md says so — cost if wrong: a missed gate.
+- Ruling: R7 fold T1 minors 1-4 (build.rs migrations trigger, silent watchdog, unix cleanup loop, dropped errors) into round 1 — same small files, later tasks depend on them — cost if wrong: none.
+- Ruling: R8 commit trailer names the model that wrote the commit (Sonnet) — accurate attribution, no amend — cost if wrong: none.
+- Ruling: R9 T5 logs StoreError via Display only, never Debug — carry into T5 dispatch — cost if wrong: a leaked host name in logs.
+- Ruling: R10 T3 row locks are taken in `path_key collate "C"` order, matching the byte order lock() sorts by in Rust — one global order whatever the database collation — cost if wrong: none.
+- Ruling: R11 fold T2 minors 1-4 (explicit insert order, explicit read committed, deadlock test ownership + partial overlap, mixed batch + 5,000 paths tests) into T3 — same files, cheap — cost if wrong: none.
+- Ruling: R12 T5 rejects paths over 1,024 bytes with 400 — btree index rejects ~2,700 bytes and would read as an outage — cost if wrong: raise one constant.
+- Ruling: R13 T5 normalises `\` to `/` in path_prefix; list stays without a row limit in 4a (a truncated lock list would read as "unlocked") — cost if wrong: large responses on huge repos, paginate in 4b.
+- Ruling: R14 T5 parses path_prefix through RepoPath (bad prefix → 400; empty or "/" → no filter), supersedes the `\` part of R13 — cost if wrong: none.
+- Ruling: R15 T5 also adds the concurrent unlock/force_unlock opposite-order test and orders lock()'s rows by collate "C" — cost if wrong: none.
+- Ruling: R16 T4 key cache: 24 h, then refresh must succeed or KeysUnavailable; failed fetches retried at most every 5 s; unknown kid inside the 60 s window → Invalid — fail closed without hammering Microsoft — cost if wrong: a longer outage if Entra's key endpoint is down for a day.
+- Ruling: R17 confirm T4: the 60 s window starts on a successful refresh, failures retry after 5 s; an empty key set counts as a failed fetch — matches R16 — cost if wrong: none.
+- Ruling: R18 T7 runs HttpKeySource once against Entra's public `common` key endpoint by hand (ignored test, no identifiers sent) — proves the TLS setup — cost if wrong: none.
+- Ruling: R19 T5 logs key-fetch failures (reason only) — an outage must be diagnosable — cost if wrong: none.
+- Ruling: R20 fold T4 minors into T5: log fetch failure causes, set failed_at when the fetch task panics, honour a declared jwk alg other than RS256 (skip), tests for RS384/PS256 and a realistic Entra key entry — small, same crate — cost if wrong: none.
+- Ruling: R21 T6 treats an already past expires_at (leeway) as ending the stream at once after `ready` — cost if wrong: none, client refreshes its token.
+- Ruling: R22 no squash of 2f2eb5c/1fb5a5a — history stays append-only, HEAD is green — cost if wrong: one flaky commit when bisecting.
+- Ruling: R23 T6 runs each change plus its publish in a spawned task, so a timeout or disconnect cannot commit without publishing — cost if wrong: none; the 60 s poll is the fallback.
+- Ruling: R24 accept T5 calls: non-UUID repo id = 404, wrong content type = 400, LOG_LEVEL, Taken { locks, new } — cost if wrong: small API change before any client exists.
+- Ruling: R25 fold T5 minors 3, 4, 6, 7, 8 into T6 (method "other", catch-panic with envelope, bearer contract test, lock route on a silent database, collation assert) — same files — cost if wrong: none.
+- Ruling: R26 T7 takes minor 5 (firm shutdown bound) and automates start-up failure and log-content checks on the real binary — cost if wrong: none.
+- Ruling: R27 slow/idle connection limits: decide in 4b with Railway's proxy facts; README names it as open — Keeper is not deployed in 4a — cost if wrong: a public service open to slow clients, so 4b must not deploy without it.
+- Ruling: R28 EventHub gets close(); main calls it on shutdown so open streams do not hold every deploy for 10 s — cost if wrong: none.
+- Ruling: R29 T7 sets a Postgres statement_timeout (8 s) on Keeper's pool, not on migrations — a detached change must not hold one of 10 connections forever — cost if wrong: a slow query fails as 503.
+- Ruling: R30 out-of-commit-order events accepted in 4a: badges are advisory, the store decides, the 60 s list corrects — README and Plan 5 must say events are hints — cost if wrong: a badge wrong for up to 60 s.
+- Ruling: R31 closing a stalled socket (write/idle timeout) joins R27 in 4b, required before any deploy; T6 releases bearer, watch and receiver on time — cost if wrong: idle sockets held on an undeployed service.
+- Ruling: R32 fold T6 minors into T7: Arc<LockEvent> in the hub, whole-call timeouts in tests/events.rs, expiry test within 3 s as the brief says, silent-database test pinned near 10 s, a panic inside a change task gives 503 — cost if wrong: none.
+- Ruling: R33 silent database network (statement_timeout is server side) and transaction-mode poolers go to 4b with R27/R31 — cost if wrong: a pool connection held until TCP gives up, on an undeployed service.
+- Ruling: R34 releases name {path, id}; a re-lock issues a new id; a mismatch is 409 `changed` — a late or repeated release must not remove a newer lock; changes spec 10.2 before any client exists — cost if wrong: clients must keep ids, one more error code.
+- Ruling: R35 locks.confirmed_at, refreshed on re-lock — 4b's reconcile needs it — cost if wrong: an unused column.
+- Ruling: R36 events over 64 KiB become `resync`, capacity 256 — bounds memory near 16 MiB — cost if wrong: big batches cause a list instead of a live update, and their force-unlock reason is not pushed live.
+- Ruling: R37 AZDO_ORGANIZATION is lower-cased, not a GUID — Azure names are case-insensitive — cost if wrong: renaming the organization needs a data update.
+- Ruling: R38 forced releases seen by an offline owner: endpoint in 4b — cost if wrong: such an owner learns only from the missing lock until then.
+- Ruling: R39 a release that waited while its path was released and locked anew answers 200 without that path — the newer lock stays, `released` tells the truth — cost if wrong: none.
+- Ruling: R40 confirmed_at is the transaction start, up to seconds before the lock is won; 4b's reconcile must allow a margin — cost if wrong: a lock won just as a PR completes could be released by reconcile.
+- Ruling: R41 a refused lock request briefly row-locks the rows in its way — accepted, bounded by the 8 s timeouts — cost if wrong: short waits for the owner's release.
+
+### Deferred minors
+- Task 1: Ctrl+C under `cargo test` leaves one run directory in `target/tmp`, no processes. Leave.
+- Task 1: the Unix `process_group` branch of the test server is not compiled or tested locally. First Linux build in 4b.
+- Task 3: the 50-round newer-lock test rarely hits its window; a deterministic test covers it. Leave.
+- Task 4: no test for a slow key download or for concurrent requests sharing one failed fetch. When the key code next changes.
+- Task 6: a stream can pass on one more event just after its token expires. Harmless.
+- Task 7: no SIGTERM test. Required in 4b before deploying.
+- Task 7: `free_port` in `tests/binary.rs` releases the port before the binary binds it; a rare false failure is possible.
+- Final: the shutdown limit with a blocked stdout has no test.
+- Final: an empty `locks` body is refused with "no paths were given". Wording only.
+
+### What Plan 4b must take from this
+- Before any deployment: everything under "Before any deployment" in `services/keeper/README.md`, and a client-side limit for a database that goes silent on the network (R33).
+- `AccessError` needs a variant for "sign-in or consent needed". Today every permission failure is 503.
+- Release on merge needs its own audit `kind` and its own release method: only locks of the PR author, confirmed before the PR completed. Do not reuse `force_unlock`.
+- `confirmed_at` is the start of the transaction, up to about 8 seconds before the lock was won. Reconcile must allow a margin (R40).
+- A 5-minute permission cache plus the 5-minute stream re-check can take almost 10 minutes to notice lost access. Decide whether that is acceptable.
+- Keeper accepts a lock on any valid path. The lockable check against `.gitattributes` is 4b.
+- An endpoint for past forced releases, so an owner who was offline learns of them (R38).
+- Check on Railway that `DELETE` with a body passes the proxy.
+
+### What Plan 5 must take from this
+- Follow "Rules for clients" in `services/keeper/README.md`. Events are hints (R30).
+- Apply `unlocked` events by lock id. On an id mismatch list again: a late event can name an older lock, and a re-lock is not announced.
+- A batch of 5,000 long paths can be locked in one request but may need two to release, because release bodies also carry ids and the limit is 2 MiB.
