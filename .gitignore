@@ -2,3 +2,6 @@
 *.db
 node_modules/
 /.superpowers/
+apps/desktop/ui/node_modules
+apps/desktop/ui/dist
+apps/desktop/src-tauri/gen

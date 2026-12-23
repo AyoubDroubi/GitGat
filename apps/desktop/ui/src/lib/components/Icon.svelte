@@ -1,0 +1,75 @@
+<script module lang="ts">
+  export type IconName =
+    | "changes"
+    | "history"
+    | "branches"
+    | "locks"
+    | "pulls"
+    | "lock"
+    | "search"
+    | "chevron"
+    | "shield"
+    | "branch"
+    | "logo";
+</script>
+
+<script lang="ts">
+  let { name, size = 16 }: { name: IconName; size?: number } = $props();
+</script>
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 16 16"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.5"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  focusable="false"
+>
+  {#if name === "changes"}
+    <path d="M3 2.5h6.5L13 6v7.5H3z" />
+    <path d="M9.5 2.5V6H13" />
+    <path d="M5.5 10h5M8 7.5v5" />
+  {:else if name === "history"}
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M8 4.8V8l2.2 1.4" />
+  {:else if name === "branches"}
+    <circle cx="4.5" cy="3.5" r="1.5" />
+    <circle cx="4.5" cy="12.5" r="1.5" />
+    <circle cx="11.5" cy="6" r="1.5" />
+    <path d="M4.5 5v6M11.5 7.5c0 2-2.5 2.5-7 3.2" />
+  {:else if name === "locks"}
+    <rect x="3" y="7" width="10" height="6.5" rx="1.5" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+  {:else if name === "pulls"}
+    <circle cx="4.5" cy="3.5" r="1.5" />
+    <circle cx="4.5" cy="12.5" r="1.5" />
+    <circle cx="11.5" cy="12.5" r="1.5" />
+    <path d="M4.5 5v6M11.5 11V6.5a2 2 0 0 0-2-2H8M9.5 2.5 8 4.5l1.5 2" />
+  {:else if name === "lock"}
+    <rect x="3.5" y="7" width="9" height="6" rx="1.5" />
+    <path d="M5.5 7V5.5a2.5 2.5 0 0 1 5 0V7" />
+    <path d="M8 9.5v1.5" />
+  {:else if name === "search"}
+    <circle cx="7" cy="7" r="4.5" />
+    <path d="m10.5 10.5 3 3" />
+  {:else if name === "chevron"}
+    <path d="m6 3.5 4.5 4.5L6 12.5" />
+  {:else if name === "shield"}
+    <path d="M8 1.8 13 3.6v4c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6v-4z" />
+    <path d="m5.8 8 1.6 1.6 2.8-3" />
+  {:else if name === "branch"}
+    <circle cx="5" cy="3.5" r="1.5" />
+    <circle cx="5" cy="12.5" r="1.5" />
+    <circle cx="11" cy="6" r="1.5" />
+    <path d="M5 5v6M11 7.5c0 2.2-3 2.6-6 3.4" />
+  {:else if name === "logo"}
+    <circle cx="5.5" cy="3.5" r="1.5" />
+    <circle cx="5.5" cy="12.5" r="1.5" />
+    <circle cx="11" cy="6.5" r="1.5" />
+    <path d="M5.5 5v6M11 8c0 2.2-3 2.6-5.5 3.2" />
+  {/if}
+</svg>
