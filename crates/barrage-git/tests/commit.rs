@@ -252,3 +252,33 @@ fn commit_summaries_reads_many_tips_at_once() {
         (first.as_str(), "initial")
     );
 }
+
+#[tokio::test]
+async fn prefix_config_of_the_user_does_not_change_commit_diffs() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "diff.noprefix", "true"]);
+    repo.git(&["config", "diff.mnemonicPrefix", "true"]);
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let root = head(&repo);
+    // Root commit: `diff-tree -p --root`.
+    let diff = cli
+        .commit_file_diff(&root, &rp("README.md"), None, &cancel)
+        .await
+        .unwrap();
+    let DiffKind::Text { hunks, .. } = diff.kind else {
+        panic!("expected text, got {:?}", diff.kind);
+    };
+    assert_eq!(hunks[0].lines[0].text, "# test");
+    // Ordinary commit: `diff <parent> <commit>`.
+    repo.write("README.md", b"# test\nmore\n");
+    repo.git(&["commit", "-am", "more"]);
+    let diff = cli
+        .commit_file_diff(&head(&repo), &rp("README.md"), None, &cancel)
+        .await
+        .unwrap();
+    let DiffKind::Text { hunks, .. } = diff.kind else {
+        panic!("expected text, got {:?}", diff.kind);
+    };
+    assert_eq!(hunks[0].header, "@@ -1 +1,2 @@");
+}

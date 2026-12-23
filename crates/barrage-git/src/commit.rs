@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     GitCli, GitError,
-    diff::{DiffKind, FileDiff, parse_unified},
+    diff::{DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
 };
 
 /// Most files [`GitCli::commit_files`] returns; more set `truncated`.
@@ -146,14 +146,18 @@ impl GitCli {
         let spec = match &parent {
             Some(p) => self
                 .command()
+                .args(DIFF_CONFIG)
                 .args(["--no-optional-locks", "--literal-pathspecs", "diff"])
                 .args(common)
+                .args(DIFF_PREFIXES)
                 .args([p.as_str(), oid, "--", rel]),
             None => self
                 .command()
+                .args(DIFF_CONFIG)
                 .args(["--no-optional-locks", "--literal-pathspecs", "diff-tree"])
                 .args(["-p", "-r", "--root", "--no-commit-id"])
                 .args(common)
+                .args(DIFF_PREFIXES)
                 .args([oid, "--", rel]),
         };
         let out = self.run_ok(spec, "git diff", cancel).await?;

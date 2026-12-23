@@ -196,6 +196,18 @@ pub fn parse_unified(
     })
 }
 
+/// Global options for every `git diff` / `diff-tree -p` whose output
+/// [`parse_unified`] reads, so user config cannot change the header prefixes.
+pub(crate) const DIFF_CONFIG: [&str; 4] = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+];
+
+/// Diff options pinning the header prefixes to `a/` and `b/`.
+pub(crate) const DIFF_PREFIXES: [&str; 2] = ["--src-prefix=a/", "--dst-prefix=b/"];
+
 const LFS_VERSION_LINE: &str = "version https://git-lfs.github.com/spec/v1";
 
 /// An LFS-tracked file diffs as a 3-line text diff of the pointer (git has no

@@ -482,3 +482,53 @@ async fn textconv_is_never_run() {
     let diff = cli.diff_file(&rp("b.foo"), false, &cancel).await.unwrap();
     assert_eq!(text(&diff).0[0].lines.len(), 1);
 }
+
+/// User config that changes the diff header prefixes (`diff.noprefix`,
+/// `diff.mnemonicPrefix`) must not change what the parser sees.
+#[tokio::test]
+async fn prefix_config_of_the_user_does_not_change_parsing() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "diff.noprefix", "true"]);
+    repo.git(&["config", "diff.mnemonicPrefix", "true"]);
+    repo.write("Content/Hero.uasset", b"\x00\x01old");
+    repo.git(&["add", "--", "Content/Hero.uasset"]);
+    repo.git(&["commit", "-m", "add uasset"]);
+    repo.write("README.md", b"# test\nsecond\n");
+    repo.write("Content/Hero.uasset", b"\x00\x01newer");
+    repo.write("notes/new.txt", b"alpha\n");
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+
+    let unstaged = cli
+        .diff_file(&rp("README.md"), false, &cancel)
+        .await
+        .unwrap();
+    let (hunks, _) = text(&unstaged);
+    assert_eq!(hunks[0].lines.last().unwrap().text, "second");
+
+    repo.git(&["add", "--", "README.md"]);
+    let staged = cli
+        .diff_file(&rp("README.md"), true, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(text(&staged).0[0].header, "@@ -1 +1,2 @@");
+
+    let untracked = cli
+        .diff_file(&rp("notes/new.txt"), false, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(text(&untracked).0[0].lines[0].text, "alpha");
+
+    let binary = cli
+        .diff_file(&rp("Content/Hero.uasset"), false, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        binary.kind,
+        DiffKind::Binary {
+            old_size: Some(5),
+            new_size: Some(7),
+            is_lfs: false
+        }
+    );
+}

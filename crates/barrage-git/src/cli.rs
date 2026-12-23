@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     GitError,
-    diff::{DEFAULT_MAX_LINES, DiffKind, FileDiff, parse_unified},
+    diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     porcelain::parse_porcelain_v2_z,
 };
 
@@ -707,6 +707,7 @@ impl GitCli {
             // `--no-index` exits 1 when the files differ, which is success here.
             let out = run(
                 self.command()
+                    .args(DIFF_CONFIG)
                     .args([
                         "diff",
                         "--no-index",
@@ -715,6 +716,7 @@ impl GitCli {
                         "--no-textconv",
                         "-U3",
                     ])
+                    .args(DIFF_PREFIXES)
                     .args(["--", "/dev/null", rel]),
                 cancel,
             )
@@ -727,15 +729,19 @@ impl GitCli {
             }
             out
         } else {
-            let mut spec = self.command().args([
-                "--no-optional-locks",
-                "--literal-pathspecs",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "-U3",
-            ]);
+            let mut spec = self
+                .command()
+                .args(DIFF_CONFIG)
+                .args([
+                    "--no-optional-locks",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "-U3",
+                ])
+                .args(DIFF_PREFIXES);
             if staged {
                 spec = spec.arg("--cached");
             }
