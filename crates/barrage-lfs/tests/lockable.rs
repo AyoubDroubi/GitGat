@@ -256,7 +256,22 @@ async fn lockable_requires_an_object_id() {
         &CancellationToken::new(),
     )
     .await;
-    assert!(matches!(r, Err(GitError::InvalidRefName(_))));
+    assert!(matches!(r, Err(GitError::InvalidInput(_))), "{r:?}");
+}
+
+#[tokio::test]
+async fn attribute_plumbing_rejects_a_bad_attribute_name_as_invalid_input() {
+    let repo = repo_with_lockable();
+    let git = open(repo.work.path()).await;
+    let r = git
+        .check_attr_in_tree(
+            &tree(&git).await,
+            "lock able",
+            &["Content/Hero.uasset".to_owned()],
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(r, Err(GitError::InvalidInput(_))), "{r:?}");
 }
 
 #[tokio::test]

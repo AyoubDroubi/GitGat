@@ -108,7 +108,7 @@ async fn commit_rejects_blank_message() {
     let (cli, cancel) = open(&repo).await;
     for msg in ["", "   \n\t\n"] {
         let err = cli.commit(msg, &cancel).await.unwrap_err();
-        assert!(matches!(err, GitError::Parse(_)), "{err:?}");
+        assert!(matches!(err, GitError::InvalidInput(_)), "{err:?}");
     }
 }
 
@@ -244,6 +244,6 @@ async fn unstage_with_broken_branch_ref_errors_and_keeps_index() {
     let result = cli.unstage(&[rp("README.md")], &cancel).await;
     std::fs::write(&ref_path, good_ref).unwrap();
 
-    assert!(result.is_err(), "{result:?}");
+    assert!(matches!(result, Err(GitError::BrokenHead(_))), "{result:?}");
     assert_eq!(repo.git(&["status", "--porcelain"]), before);
 }

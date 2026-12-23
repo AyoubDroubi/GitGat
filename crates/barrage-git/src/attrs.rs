@@ -17,7 +17,9 @@ fn require_oid(s: &str) -> Result<(), GitError> {
     if is_oid(s) {
         Ok(())
     } else {
-        Err(GitError::InvalidRefName(s.to_owned()))
+        Err(GitError::InvalidInput(format!(
+            "`{s}` is not a tree object id"
+        )))
     }
 }
 
@@ -215,7 +217,9 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
         if key.is_empty() || key.starts_with('-') {
-            return Err(GitError::InvalidRefName(key.to_owned()));
+            return Err(GitError::InvalidInput(format!(
+                "invalid config key `{key}`"
+            )));
         }
         self.run_ok(
             self.command().args(["config", "--local", "--", key, value]),
@@ -289,7 +293,9 @@ impl GitCli {
     ) -> Result<Vec<String>, GitError> {
         require_oid(tree_oid)?;
         if attr.is_empty() || !attr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return Err(GitError::Parse(format!("invalid attribute name `{attr}`")));
+            return Err(GitError::InvalidInput(format!(
+                "invalid attribute name `{attr}`"
+            )));
         }
         if paths.is_empty() {
             return Ok(Vec::new());

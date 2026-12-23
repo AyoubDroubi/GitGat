@@ -18,8 +18,18 @@ pub enum GitError {
     DirtyWorktree,
     #[error("refusing to discard {} untracked file(s)", .0.len())]
     UntrackedDiscard(Vec<RepoPath>),
+    /// A branch or ref name (or a branch start point) that git rejects or
+    /// that does not resolve. Only ever about ref names.
     #[error("invalid ref name `{0}`")]
     InvalidRefName(String),
+    /// A caller-supplied argument that is not a ref name and is malformed
+    /// (empty commit message, bad attribute name, non-OID tree id, ...).
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    /// HEAD exists but does not resolve to a commit (e.g. a corrupt branch
+    /// ref). Distinct from an unborn HEAD, which is handled normally.
+    #[error("HEAD is broken: {0}")]
+    BrokenHead(String),
     #[error("no default branch could be determined; {hint}")]
     NoDefaultBranch { hint: &'static str },
     #[error("`{}` overrides lockable attributes and could hide protection", .file.display())]

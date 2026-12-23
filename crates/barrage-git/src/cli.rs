@@ -216,12 +216,14 @@ impl GitCli {
             }
             // Exit 1 with an existing branch ref (broken ref) or any other
             // code: never guess, an `rm --cached` would corrupt the index.
-            _ => {
-                head.ensure_success("git rev-parse HEAD")?;
-                Err(GitError::Parse(
-                    "HEAD does not resolve to a commit".to_owned(),
-                ))
-            }
+            code => Err(GitError::BrokenHead(format!(
+                "HEAD does not resolve to a commit (git rev-parse exited {code}){}",
+                if head.stderr.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", head.stderr.trim())
+                }
+            ))),
         }
     }
 
@@ -232,7 +234,7 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         if message.trim().is_empty() {
-            return Err(GitError::Parse("commit message is empty".to_owned()));
+            return Err(GitError::InvalidInput("commit message is empty".to_owned()));
         }
         let spec = self
             .command()
