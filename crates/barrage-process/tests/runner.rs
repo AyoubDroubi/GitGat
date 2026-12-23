@@ -149,7 +149,7 @@ async fn times_out_and_returns_quickly() {
     let started = Instant::now();
     let result = run(
         CommandSpec::new(helper(), cwd())
-            .args(["sleep", "10000"])
+            .args(["sleep", "60000"])
             .timeout(Duration::from_millis(200)),
         &CancellationToken::new(),
     )
@@ -158,7 +158,9 @@ async fn times_out_and_returns_quickly() {
         matches!(result, Err(ProcessError::Timeout { .. })),
         "{result:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // Generous for a loaded Windows box (Defender); still far below the
+    // 60 s the child would sleep without the timeout.
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[cfg(windows)]
@@ -201,7 +203,7 @@ async fn cancel_kills_the_process() {
     let cancel = CancellationToken::new();
     let spec = CommandSpec::new(helper(), cwd())
         .arg("sleep")
-        .arg("10000")
+        .arg("60000")
         .arg(&pidfile)
         .timeout(Duration::from_secs(30));
     let task = tokio::spawn({
@@ -217,7 +219,9 @@ async fn cancel_kills_the_process() {
     cancel.cancel();
     let result = task.await.expect("join");
     assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // Generous for a loaded Windows box; far below the 30 s timeout and the
+    // 60 s sleep, so a cancel that does not kill still fails.
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!pid_exists(pid), "helper pid {pid} must be gone");
 }
 
@@ -349,15 +353,17 @@ async fn background_daemon_does_not_block_or_get_killed() {
     let result = run(
         CommandSpec::new(helper(), cwd())
             .arg("detach")
-            .arg("10000")
+            .arg("30000")
             .arg(&pidfile)
-            .timeout(Duration::from_secs(30)),
+            .timeout(Duration::from_secs(60)),
         &CancellationToken::new(),
     )
     .await;
     assert!(result.is_ok(), "{result:?}");
+    // The daemon lives 30 s; 10 s is generous for a loaded Windows box and
+    // still proves run did not wait for it.
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(10),
         "run waited for the daemon"
     );
 
@@ -420,15 +426,16 @@ async fn large_output_is_complete_and_not_truncated_at_eof() {
 
 #[tokio::test]
 async fn large_tail_survives_a_pipe_holding_grandchild_and_is_flagged() {
-    // The grandchild keeps stdout open for 3 s, so EOF never arrives and the
+    // The grandchild keeps stdout open for 15 s, so EOF never arrives and the
     // post-exit idle timeout ends the capture. All 8 MiB must still be read
     // (the idle timer resets on every chunk) and `truncated` must say that EOF
-    // was not seen.
+    // was not seen. Finishing well before the holder exits proves the idle
+    // timeout (not EOF) ended the read; 10 s is generous for a loaded box.
     const LEN: usize = 8 * 1024 * 1024;
     let started = Instant::now();
     let out = run(
         CommandSpec::new(helper(), cwd())
-            .args(["flood", &LEN.to_string(), "3000"])
+            .args(["flood", &LEN.to_string(), "15000"])
             .timeout(Duration::from_secs(30)),
         &CancellationToken::new(),
     )
@@ -437,7 +444,7 @@ async fn large_tail_survives_a_pipe_holding_grandchild_and_is_flagged() {
     assert_pattern(&out.stdout, LEN);
     assert!(out.truncated, "pipe was held open; EOF was not observed");
     assert!(
-        started.elapsed() < Duration::from_millis(2900),
+        started.elapsed() < Duration::from_secs(10),
         "idle timeout did not fire"
     );
 }

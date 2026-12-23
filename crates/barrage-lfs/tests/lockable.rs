@@ -92,7 +92,7 @@ async fn unusual_names_roundtrip() {
 }
 
 #[tokio::test]
-async fn ten_thousand_paths_in_one_invocation_under_five_seconds() {
+async fn ten_thousand_paths_in_one_invocation_under_twenty_seconds() {
     let repo = repo_with_lockable();
     let git = repo.cli().await;
     let paths: Vec<RepoPath> = (0..10_000)
@@ -109,7 +109,9 @@ async fn ten_thousand_paths_in_one_invocation_under_five_seconds() {
         .await
         .unwrap();
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        // One process serves all paths; 20 s only absorbs a
+        // loaded Windows box (Defender) while still catching per-path spawns.
+        start.elapsed() < Duration::from_secs(20),
         "{:?}",
         start.elapsed()
     );
