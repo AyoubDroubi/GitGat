@@ -222,3 +222,28 @@ async fn commit_with_nothing_staged_explains_why() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn unstage_with_broken_branch_ref_errors_and_keeps_index() {
+    let repo = TestRepo::new();
+    repo.write("README.md", b"changed\n");
+    repo.git(&["add", "--", "README.md"]);
+    let before = repo.git(&["status", "--porcelain"]);
+    let (cli, cancel) = open(&repo).await;
+
+    // A broken branch ref makes `rev-parse HEAD` exit 1 like an unborn HEAD,
+    // but the repository does have history: this must not become `rm --cached`.
+    let ref_path = repo.work.path().join(".git/refs/heads/main");
+    let good_ref = std::fs::read(&ref_path).unwrap();
+    std::fs::write(
+        &ref_path,
+        b"garbage
+",
+    )
+    .unwrap();
+    let result = cli.unstage(&[rp("README.md")], &cancel).await;
+    std::fs::write(&ref_path, good_ref).unwrap();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+}

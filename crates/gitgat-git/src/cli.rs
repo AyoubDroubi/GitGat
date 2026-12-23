@@ -140,6 +140,21 @@ impl GitCli {
         self.run_with_paths(&["add"], paths, cancel).await
     }
 
+    /// `true` only if HEAD is a symbolic ref to a branch that does not exist yet.
+    async fn head_is_unborn(&self, cancel: &CancellationToken) -> Result<bool, GitError> {
+        let sym = run(self.command().args(["symbolic-ref", "-q", "HEAD"]), cancel).await?;
+        if sym.code != 0 {
+            return Ok(false);
+        }
+        let target = String::from_utf8_lossy(&sym.stdout).trim().to_owned();
+        let exists = run(
+            self.command().args(["show-ref", "--verify", "-q", &target]),
+            cancel,
+        )
+        .await?;
+        Ok(exists.code == 1)
+    }
+
     /// Removes the given paths from the index, leaving the working tree alone.
     pub async fn unstage(
         &self,
@@ -153,12 +168,23 @@ impl GitCli {
             cancel,
         )
         .await?;
-        if head.code == 0 {
-            self.run_with_paths(&["restore", "--staged"], paths, cancel)
-                .await
-        } else {
-            self.run_with_paths(&["rm", "--cached", "-q"], paths, cancel)
-                .await
+        match head.code {
+            0 => {
+                self.run_with_paths(&["restore", "--staged"], paths, cancel)
+                    .await
+            }
+            1 if self.head_is_unborn(cancel).await? => {
+                self.run_with_paths(&["rm", "--cached", "-q"], paths, cancel)
+                    .await
+            }
+            // Exit 1 with an existing branch ref (broken ref) or any other
+            // code: never guess, an `rm --cached` would corrupt the index.
+            _ => {
+                head.ensure_success("git rev-parse HEAD")?;
+                Err(GitError::Parse(
+                    "HEAD does not resolve to a commit".to_owned(),
+                ))
+            }
         }
     }
 
@@ -179,6 +205,9 @@ impl GitCli {
         let mut out = run(spec, cancel).await?;
         if out.code != 0 && out.stderr.trim().is_empty() {
             out.stderr = String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        if out.code != 0 && out.stderr.trim().is_empty() {
+            out.stderr = format!("git commit exited with code {}", out.code);
         }
         out.ensure_success("git commit")?;
 
