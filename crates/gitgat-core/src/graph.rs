@@ -1,6 +1,7 @@
 //! Commit-graph lane layout.
 
-/// A commit with its parents, in newest-first input order.
+/// A commit with its parents. Slices of nodes passed to [`layout`] must be
+/// topologically ordered: newest first, every child before its parents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitNode {
     pub id: String,
@@ -18,7 +19,12 @@ pub struct GraphRow {
     pub width: usize,
 }
 
-/// Lay out `commits` (newest first) into lanes.
+/// Lay out `commits` into lanes.
+///
+/// The input must be topologically ordered, newest first (every child before
+/// any of its parents). Date-ordered input can place a parent before its
+/// child, which leaves that parent's lane open forever. Parents that are not
+/// in the slice (history cut off) also keep their lane open to the last row.
 pub fn layout(commits: &[CommitNode]) -> Vec<GraphRow> {
     let mut lanes: Vec<Option<&str>> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());
@@ -143,5 +149,39 @@ mod tests {
         assert_eq!(rows[1].column, 1);
         assert_eq!(rows[1].parent_columns, [1, 0]);
         assert_eq!(rows[1].width, 2);
+    }
+
+    #[test]
+    fn octopus_merge_opens_a_lane_per_parent() {
+        let rows = layout(&[
+            node("m", &["a", "b", "c"]),
+            node("a", &[]),
+            node("b", &[]),
+            node("c", &[]),
+        ]);
+        assert_eq!(rows[0].parent_columns, [0, 1, 2]);
+        assert_eq!(rows[0].width, 3);
+    }
+
+    #[test]
+    fn parent_outside_slice_keeps_its_lane() {
+        let rows = layout(&[node("x", &["missing"]), node("y", &[])]);
+        assert_eq!(rows[0].parent_columns, [0]);
+        assert_eq!(rows[0].width, 1);
+        // The lane stays open, so the unrelated root lands next to it.
+        assert_eq!(rows[1].column, 1);
+    }
+
+    #[test]
+    fn freed_lane_is_reused_by_a_later_branch() {
+        let rows = layout(&[
+            node("m", &["a", "b", "d"]),
+            node("b", &[]),
+            node("c", &[]),
+            node("a", &[]),
+            node("d", &[]),
+        ]);
+        assert_eq!(rows[1].column, 1);
+        assert_eq!(rows[2].column, 1);
     }
 }

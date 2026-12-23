@@ -20,11 +20,14 @@ pub enum LockState {
 }
 
 /// Resolve the lock state of `path`. Matching uses the `RepoPath` key, so it
-/// is case-insensitive.
+/// is case-insensitive. Owner ids are GUIDs and compared case-insensitively;
+/// an empty `my_oid` never matches (the lock is `Theirs`).
 pub fn lock_state(path: &RepoPath, locks: &[Lock], my_oid: &str) -> LockState {
     match locks.iter().find(|l| l.path == *path) {
         None => LockState::Unlocked,
-        Some(l) if l.owner_oid == my_oid => LockState::Mine(l.clone()),
+        Some(l) if !my_oid.is_empty() && l.owner_oid.eq_ignore_ascii_case(my_oid) => {
+            LockState::Mine(l.clone())
+        }
         Some(l) => LockState::Theirs(l.clone()),
     }
 }
@@ -78,5 +81,29 @@ mod tests {
             LockState::Theirs(found) => assert_eq!(found.path.as_str(), "Content/Hero.uasset"),
             other => panic!("expected Theirs, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn owner_oid_comparison_ignores_case() {
+        let l = lock(
+            "Content/Hero.uasset",
+            "ABCDEF12-0000-4000-8000-0123456789AB",
+        );
+        let path = RepoPath::parse("Content/Hero.uasset").unwrap();
+        let mine = "abcdef12-0000-4000-8000-0123456789ab";
+        assert_eq!(
+            lock_state(&path, std::slice::from_ref(&l), mine),
+            LockState::Mine(l)
+        );
+    }
+
+    #[test]
+    fn empty_my_oid_never_matches() {
+        let l = lock("Content/Hero.uasset", "");
+        let path = RepoPath::parse("Content/Hero.uasset").unwrap();
+        assert_eq!(
+            lock_state(&path, std::slice::from_ref(&l), ""),
+            LockState::Theirs(l)
+        );
     }
 }
