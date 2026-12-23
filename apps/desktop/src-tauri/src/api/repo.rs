@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::ApiError,
     state::{AppState, OpenRepo},
-    watch::{IgnoreSet, watch_with},
+    watch::watch_with,
 };
 
 /// Journal entries older than this are deleted whenever a repository opens.
@@ -145,7 +145,7 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
         generation: state.next_generation(),
     };
     state.set_repo(repo.clone()).await;
-    if let Err(e) = scan_ignored(&repo, &state.ignores()).await {
+    if let Err(e) = scan_ignored(state, &repo).await {
         warnings.push(ApiError::new(
             "ignore_scan",
             format!("could not scan ignored folders: {}", e.message),
@@ -176,38 +176,77 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     })
 }
 
-/// Most top-level directories examined for ignore rules.
-const MAX_TOP_LEVEL_DIRS: usize = 2000;
+/// Most directories examined per level for ignore rules.
+const MAX_SCANNED_DIRS: usize = 2000;
 
-/// Recomputes the top-level gitignored directories into `ignores`.
-async fn scan_ignored(repo: &OpenRepo, ignores: &IgnoreSet) -> Result<(), ApiError> {
-    let root = repo.root.clone();
-    let names = tokio::task::spawn_blocking(move || {
-        let mut names = Vec::new();
-        if let Ok(read) = std::fs::read_dir(&root) {
-            for entry in read.flatten().take(MAX_TOP_LEVEL_DIRS) {
-                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-                if let (true, Some(name)) = (is_dir, entry.file_name().to_str())
-                    && name != ".git"
+/// Candidate directories to ask `check-ignore` about, relative to `root`: every
+/// top-level directory, plus the sub-directories of any top-level directory
+/// holding a `*.uproject` (the `<repo>/Game/Saved/` layout of Unreal projects).
+fn candidate_dirs(root: &Path) -> Vec<String> {
+    fn dirs_of(path: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(read) = std::fs::read_dir(path) {
+            for entry in read.flatten().take(MAX_SCANNED_DIRS) {
+                if entry.file_type().is_ok_and(|t| t.is_dir())
+                    && let Some(name) = entry.file_name().to_str()
                 {
-                    names.push(name.to_owned());
+                    out.push(name.to_owned());
                 }
             }
         }
-        names
-    })
-    .await
-    .map_err(join_error)?;
+        out
+    }
+    fn has_uproject(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|read| {
+            read.flatten().take(MAX_SCANNED_DIRS).any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("uproject"))
+            })
+        })
+    }
+    let mut names = Vec::new();
+    for top in dirs_of(root) {
+        if top == ".git" {
+            continue;
+        }
+        let top_path = root.join(&top);
+        if has_uproject(&top_path) {
+            for sub in dirs_of(&top_path) {
+                names.push(format!("{top}/{sub}"));
+            }
+        }
+        names.push(top);
+    }
+    names
+}
+
+/// Recomputes the gitignored directories the watcher skips: top-level ones
+/// and `<dir>/<sub>` under a `*.uproject` folder.
+///
+/// This only reduces event churn, never correctness (status always asks git).
+/// Ignore rules that apply only to deeper directories, and edits of
+/// `.git/info/exclude` or nested `.gitignore` files, are not tracked; the
+/// worst case is a few extra `repo-changed` events.
+///
+/// A scan for an open that has since been replaced writes nothing.
+async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError> {
+    let root = repo.root.clone();
+    let names = tokio::task::spawn_blocking(move || candidate_dirs(&root))
+        .await
+        .map_err(join_error)?;
     let ignored = repo.git.ignored_dirs(&names, &repo.cancel).await?;
-    ignores.set(ignored);
+    if state.current_generation() == repo.generation {
+        state.ignores().set(ignored);
+    }
     Ok(())
 }
 
-/// Recomputes the ignored top-level directories of the open repository
-/// (call after `.gitignore` changed).
+/// Recomputes the ignored directories of the open repository (call after
+/// `.gitignore` changed).
 pub async fn refresh_ignored(state: &AppState) -> Result<(), ApiError> {
     let repo = state.current().await?;
-    scan_ignored(&repo, &state.ignores()).await
+    scan_ignored(state, &repo).await
 }
 
 /// Starts the file watcher for the repository `summary` describes, unless
@@ -225,30 +264,23 @@ pub async fn start_watching(
     };
     let ignores = state.ignores();
     let handle = tokio::runtime::Handle::current();
-    let (rescan_repo, rescan_ignores) = (repo.clone(), ignores.clone());
+    let rescan_state = state.clone();
+    let rescan_repo = repo.clone();
     let root = repo.root.clone();
     let started = tokio::task::spawn_blocking(move || {
         watch_with(&root, ignores, on_change, move || {
-            let (repo, ignores) = (rescan_repo.clone(), rescan_ignores.clone());
+            let (state, repo) = (rescan_state.clone(), rescan_repo.clone());
             handle.spawn(async move {
-                let _ = scan_ignored(&repo, &ignores).await;
+                let _ = scan_ignored(&state, &repo).await;
             });
         })
     })
     .await
-    .map_err(join_error)
+    .map_err(|e| ApiError::new("watch", format!("watcher task failed: {e}")))
     .and_then(|r| r);
     match started {
-        Ok(watcher) => {
-            // Re-check: an open may have won while the watcher was starting.
-            match state.current().await {
-                Ok(r) if r.generation == repo.generation => {
-                    state.set_watcher(watcher);
-                    summary.watching = true;
-                }
-                _ => {}
-            }
-        }
+        // Refused (not installed) when a newer open happened meanwhile.
+        Ok(watcher) => summary.watching = state.set_watcher(repo.generation, watcher),
         Err(e) => summary.warnings.push(e),
     }
 }

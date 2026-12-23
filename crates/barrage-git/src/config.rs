@@ -91,6 +91,11 @@ impl GitCli {
         }
         let mut stdin = Vec::new();
         for name in names {
+            // `check-ignore` cannot take `--literal-pathspecs`; a leading `:`
+            // would start pathspec magic, so such names are anchored with `./`.
+            if name.starts_with(':') {
+                stdin.extend_from_slice(b"./");
+            }
             stdin.extend_from_slice(name.as_bytes());
             stdin.push(b'/');
             stdin.push(0);
@@ -110,7 +115,11 @@ impl GitCli {
             .stdout
             .split(|b| *b == 0)
             .filter(|s| !s.is_empty())
-            .map(|s| String::from_utf8_lossy(s).trim_end_matches('/').to_owned())
+            .map(|s| {
+                let s = String::from_utf8_lossy(s);
+                let s = s.trim_end_matches('/');
+                s.strip_prefix("./").unwrap_or(s).to_owned()
+            })
             .collect())
     }
 

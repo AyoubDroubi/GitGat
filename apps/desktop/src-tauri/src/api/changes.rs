@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{DEFAULT_MAX_LINES, FileDiff, GitError};
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 use crate::{
     api::repo::join_error,
     error::{ApiError, git_error_kind},
-    state::{AppState, AttributesStamp, Join, LockKey, OpenRepo},
+    state::{AppState, AttributesStamp, Join, LeaderGuard, LockKey, OpenRepo},
 };
 
 /// Whether lockability could be resolved. Lockability problems never fail the
@@ -120,9 +121,10 @@ async fn resolve_lockable(
 /// Working-tree status with a lockability flag per entry.
 ///
 /// Single-flight per repository: while one `git status` runs, further callers
-/// wait; they are then served by exactly one more run that starts after they
-/// arrived (so a change that landed meanwhile is never missed), however many
-/// of them there are.
+/// wait. The caller that started a run always returns with that run's result;
+/// callers that joined meanwhile are served by one follow-up run (on a detached
+/// task) that starts after they arrived, so a change that landed meanwhile is
+/// never missed and two status processes never overlap.
 pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
     match state.status_join() {
         Join::Wait(rx) => rx
@@ -130,18 +132,32 @@ pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
             .unwrap_or_else(|_| Err(ApiError::new("internal", "status run was abandoned"))),
         Join::Lead(mut guard) => {
             let result = run_status(state).await;
-            loop {
-                let waiters = guard.take_waiters();
-                if waiters.is_empty() {
-                    break;
-                }
-                let again = run_status(state).await;
-                for w in waiters {
-                    let _ = w.send(again.clone());
-                }
+            let waiters = guard.take_waiters();
+            if !waiters.is_empty() {
+                // Callers joined during this run: serve them from a detached task
+                // so this caller is never held back by continuous churn.
+                let state = state.clone();
+                tokio::spawn(async move { serve(state, guard, waiters).await });
             }
             result
         }
+    }
+}
+
+/// One run per round: serves `waiters` with a run that started after they
+/// arrived, then hands off again if more callers joined meanwhile. The flight
+/// (and so the single-process guarantee) ends only when nobody is waiting.
+async fn serve(
+    state: AppState,
+    mut guard: LeaderGuard,
+    mut waiters: Vec<oneshot::Sender<Result<StatusView, ApiError>>>,
+) {
+    while !waiters.is_empty() {
+        let result = run_status(&state).await;
+        for w in waiters {
+            let _ = w.send(result.clone());
+        }
+        waiters = guard.take_waiters();
     }
 }
 

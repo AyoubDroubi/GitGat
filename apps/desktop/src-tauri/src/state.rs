@@ -88,13 +88,14 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
-pub struct AppState {
+#[doc(hidden)]
+pub struct Inner {
     store: Arc<Mutex<Store>>,
     repo: RwLock<Option<OpenRepo>>,
     busy: Mutex<HashSet<&'static str>>,
     lock_cache: Mutex<LockCache>,
     lockable_queries: AtomicUsize,
-    watcher: Mutex<Option<WatchHandle>>,
+    watcher: Mutex<Option<(u64, WatchHandle)>>,
     git_env: Vec<(OsString, OsString)>,
     generation: AtomicU64,
     ignores: IgnoreSet,
@@ -111,23 +112,23 @@ struct Flight {
 }
 
 /// What a `status` caller does: run git itself, or wait for a run in flight.
-pub(crate) enum Join<'a> {
-    Lead(LeaderGuard<'a>),
+pub(crate) enum Join {
+    Lead(LeaderGuard),
     Wait(oneshot::Receiver<StatusResult>),
 }
 
 /// Held by the caller that runs `git status`; if it is dropped before
 /// finishing, the waiters are released with an error instead of hanging.
-pub(crate) struct LeaderGuard<'a> {
-    flight: &'a Mutex<Flight>,
+pub(crate) struct LeaderGuard {
+    state: AppState,
     done: bool,
 }
 
-impl LeaderGuard<'_> {
+impl LeaderGuard {
     /// Callers that arrived during the last run. When there are none the
     /// flight ends atomically, so the next caller becomes the leader.
     pub(crate) fn take_waiters(&mut self) -> Vec<oneshot::Sender<StatusResult>> {
-        let mut f = lock(self.flight);
+        let mut f = lock(&self.state.flight);
         let waiters = std::mem::take(&mut f.waiters);
         if waiters.is_empty() {
             f.running = false;
@@ -137,10 +138,10 @@ impl LeaderGuard<'_> {
     }
 }
 
-impl Drop for LeaderGuard<'_> {
+impl Drop for LeaderGuard {
     fn drop(&mut self) {
         if !self.done {
-            let mut f = lock(self.flight);
+            let mut f = lock(&self.state.flight);
             f.running = false;
             f.waiters.clear();
         }
@@ -153,8 +154,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-impl AppState {
-    pub fn new(store: Store) -> Self {
+impl Inner {
+    fn build(store: Store) -> Self {
         Self {
             store: Arc::new(Mutex::new(store)),
             repo: RwLock::new(None),
@@ -168,13 +169,6 @@ impl AppState {
             status_runs: AtomicUsize::new(0),
             flight: Mutex::new(Flight::default()),
         }
-    }
-
-    /// Extra environment for every `GitCli` this state opens (hermetic tests).
-    #[must_use]
-    pub fn with_git_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
-        self.git_env = env;
-        self
     }
 
     pub(crate) fn git_env(&self) -> &[(OsString, OsString)] {
@@ -213,23 +207,6 @@ impl AppState {
         self.status_runs.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Single-flight: the first caller leads; later callers wait for a run
-    /// that starts after they arrived.
-    pub(crate) fn status_join(&self) -> Join<'_> {
-        let mut f = lock(&self.flight);
-        if f.running {
-            let (tx, rx) = oneshot::channel();
-            f.waiters.push(tx);
-            Join::Wait(rx)
-        } else {
-            f.running = true;
-            Join::Lead(LeaderGuard {
-                flight: &self.flight,
-                done: false,
-            })
-        }
-    }
-
     /// Makes `repo` current, cancelling work on the previous one and dropping
     /// its watcher and lockability cache.
     pub(crate) async fn set_repo(&self, repo: OpenRepo) {
@@ -242,9 +219,21 @@ impl AppState {
         self.ignores.set(Vec::new());
     }
 
-    /// Keeps the watcher of the current repository alive.
-    pub fn set_watcher(&self, handle: WatchHandle) {
-        *lock(&self.watcher) = Some(handle);
+    /// The generation of the most recent open.
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Keeps the watcher of the repository opened as `generation` alive;
+    /// refuses (returns `false`) when a newer open has happened since. The
+    /// check and the store share one lock, and `set_repo` clears under it.
+    pub fn set_watcher(&self, generation: u64, handle: WatchHandle) -> bool {
+        let mut slot = lock(&self.watcher);
+        if self.current_generation() != generation {
+            return false;
+        }
+        *slot = Some((generation, handle));
+        true
     }
 
     /// Marks `operation` as running; `busy` if it already is.
@@ -304,6 +293,51 @@ impl AppState {
         let mut cache = lock(&self.lock_cache);
         if cache.key.as_ref() == Some(key) {
             cache.known.extend(answers);
+        }
+    }
+}
+
+/// Cheap-to-clone handle to the shared application state (an `Arc`), so a
+/// background task can outlive the command that started it.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl AppState {
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Inner::build(store)))
+    }
+
+    /// Extra environment for every `GitCli` this state opens (hermetic tests).
+    /// Call before the state is cloned.
+    #[must_use]
+    pub fn with_git_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.git_env = env;
+        }
+        self
+    }
+
+    /// Single-flight: the first caller leads; later callers wait for a run
+    /// that starts after they arrived.
+    pub(crate) fn status_join(&self) -> Join {
+        let mut f = lock(&self.flight);
+        if f.running {
+            let (tx, rx) = oneshot::channel();
+            f.waiters.push(tx);
+            Join::Wait(rx)
+        } else {
+            f.running = true;
+            Join::Lead(LeaderGuard {
+                state: self.clone(),
+                done: false,
+            })
         }
     }
 }

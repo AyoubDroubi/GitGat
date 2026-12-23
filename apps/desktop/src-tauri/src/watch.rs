@@ -26,7 +26,8 @@ const QUIET: Duration = Duration::from_millis(300);
 /// Continuous churn still emits at least this often.
 const MAX_HOLD: Duration = Duration::from_secs(1);
 
-/// Names (lower-cased) of top-level directories whose events are dropped.
+/// Names (lower-cased, `/`-separated: `Saved` or `Game/Saved`) of directories
+/// whose events are dropped.
 /// Shared between the open repository state and the running watcher, so it
 /// can be recomputed without restarting the watch.
 #[derive(Clone, Default)]
@@ -75,7 +76,11 @@ fn ignored(root: &Path, path: &Path, ignores: &IgnoreSet) -> bool {
         return false;
     };
     if !first.eq_ignore_ascii_case(".git") {
-        return ignores.contains(first);
+        // A top-level directory, or `<dir>/<sub>` for nested UE layouts.
+        return ignores.contains(first)
+            || parts
+                .get(1)
+                .is_some_and(|second| ignores.contains(&format!("{first}/{second}")));
     }
     match parts.get(1) {
         // The `.git` directory entry itself (its mtime moves with every

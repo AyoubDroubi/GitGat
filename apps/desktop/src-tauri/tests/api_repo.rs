@@ -616,3 +616,64 @@ fn watcher_reports_gitignore_edits() {
     rx.recv_timeout(Duration::from_secs(2))
         .expect(".gitignore edit reported");
 }
+
+#[tokio::test]
+async fn single_flight_leader_returns_after_its_own_run_even_under_continuous_joiners() {
+    let repo = TestRepo::new();
+    repo.write("x.txt", b"x\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+
+    let first = {
+        let s = state.clone();
+        tokio::spawn(async move {
+            let r = changes::status(&s).await;
+            (r, s.status_run_count())
+        })
+    };
+    // A new caller keeps arriving while runs are in flight.
+    let mut callers = Vec::new();
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        let s = state.clone();
+        callers.push(tokio::spawn(async move { changes::status(&s).await }));
+    }
+    let (result, runs_at_return) = first.await.unwrap();
+    assert_eq!(result.unwrap().entries.len(), 1);
+    assert_eq!(runs_at_return, 1, "the leader must not serve later joiners");
+    for c in callers {
+        assert_eq!(c.await.unwrap().unwrap().entries.len(), 1);
+    }
+    assert!(state.status_run_count() >= 2, "joiners got a follow-up run");
+}
+
+#[tokio::test]
+async fn watcher_ignores_gitignored_directories_nested_under_a_uproject_folder() {
+    let repo = TestRepo::new();
+    commit_gitignore(&repo, "Saved/\n");
+    repo.write("Game/Game.uproject", b"{}\n");
+    std::fs::create_dir_all(repo.work.path().join("Game/Saved")).unwrap();
+    std::fs::create_dir_all(repo.work.path().join("Game/Content")).unwrap();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert!(state.ignores().contains("game/saved"));
+    assert!(!state.ignores().contains("game/content"));
+
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_with(
+        repo.work.path(),
+        state.ignores(),
+        move || {
+            let _ = tx.send(());
+        },
+        || {},
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    while rx.try_recv().is_ok() {}
+    repo.write("Game/Saved/Logs/a.log", b"churn\n");
+    assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
+    repo.write("Game/Content/Hero.uasset", b"real\n");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("real change emits");
+}
