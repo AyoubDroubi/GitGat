@@ -6,7 +6,7 @@ use std::{
 };
 
 use barrage_core::{ChangeKind, FileChange, RepoPath};
-use barrage_process::{CommandSpec, Output, run};
+use barrage_process::{CommandSpec, Output, ProcessError, run};
 use tokio_util::sync::CancellationToken;
 
 use crate::{GitError, porcelain::parse_porcelain_v2_z};
@@ -14,8 +14,18 @@ use crate::{GitError, porcelain::parse_porcelain_v2_z};
 const REQUIRED_GIT: &str = "2.45";
 const MIN_VERSION: (u32, u32) = (2, 45);
 
-/// Network operations may move large LFS objects.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Timeout for operations that can run for a long time on large LFS repos:
+/// network transfers (fetch/push/pull) and every index- or worktree-writing
+/// command. `git switch`/`git restore` run the git-lfs smudge filter (which
+/// may download gigabytes) and `git add` runs the clean filter (hashing big
+/// binaries). User aborts go through the cancellation token instead.
+const LONG_OPERATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// `true` if `<git_dir>/index.lock` exists (git left it behind after being
+/// killed, and will refuse index writes until it is removed).
+fn index_lock_exists(git_dir: &Path) -> bool {
+    git_dir.join("index.lock").exists()
+}
 
 /// A local branch. For a branch whose upstream is gone, `upstream` is
 /// `Some(name)` and `ahead`/`behind` are 0.
@@ -31,6 +41,8 @@ pub struct Branch {
 #[derive(Debug, Clone)]
 pub struct GitCli {
     root: PathBuf,
+    /// Absolute git directory of this worktree (holds `index.lock`).
+    git_dir: PathBuf,
     git: PathBuf,
 }
 
@@ -94,7 +106,11 @@ impl GitCli {
         check_git_version(&String::from_utf8_lossy(&version.stdout))?;
 
         let top = run(
-            CommandSpec::new(&git, path).args(["rev-parse", "--show-toplevel"]),
+            CommandSpec::new(&git, path).args([
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+            ]),
             cancel,
         )
         .await?;
@@ -107,16 +123,23 @@ impl GitCli {
             });
         }
         let text = String::from_utf8_lossy(&top.stdout);
-        let line = text.trim_end_matches(['\n', '\r']);
-        if line.is_empty() {
+        let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
+        let (Some(top_line), Some(dir_line)) = (lines.next(), lines.next()) else {
             return Err(GitError::NotARepository {
                 path: path.to_path_buf(),
-                detail: "git returned an empty top-level directory".to_owned(),
+                detail: "git returned no top-level or git directory".to_owned(),
+            });
+        };
+        if top_line.is_empty() || dir_line.is_empty() {
+            return Err(GitError::NotARepository {
+                path: path.to_path_buf(),
+                detail: "git returned an empty top-level or git directory".to_owned(),
             });
         }
         // git prints forward slashes on Windows; rebuild with native separators.
-        let root: PathBuf = Path::new(line).components().collect();
-        Ok(GitCli { root, git })
+        let root: PathBuf = Path::new(top_line).components().collect();
+        let git_dir: PathBuf = Path::new(dir_line).components().collect();
+        Ok(GitCli { root, git_dir, git })
     }
 
     pub fn root(&self) -> &Path {
@@ -135,6 +158,27 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<Output, GitError> {
         Ok(run(spec, cancel).await?.ensure_success(what)?)
+    }
+
+    /// Runs an index- or worktree-writing operation. A timeout or a
+    /// cancellation anywhere inside it becomes [`GitError::Interrupted`],
+    /// reporting whether git left `index.lock` behind (killed git never
+    /// removes it, and every later index write then fails).
+    async fn interruptible<T>(
+        &self,
+        operation: &'static str,
+        work: impl Future<Output = Result<T, GitError>>,
+    ) -> Result<T, GitError> {
+        match work.await {
+            Err(GitError::Process(
+                source @ (ProcessError::Timeout { .. } | ProcessError::Cancelled),
+            )) => Err(GitError::Interrupted {
+                operation,
+                index_lock_left: index_lock_exists(&self.git_dir),
+                source,
+            }),
+            other => other,
+        }
     }
 
     /// Runs a path-taking git subcommand with the paths passed NUL-separated
@@ -162,7 +206,9 @@ impl GitCli {
             .arg("--literal-pathspecs")
             .args(subcommand)
             .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
-            .stdin(stdin);
+            .stdin(stdin)
+            // Every caller writes the index or worktree and may run LFS filters.
+            .timeout(LONG_OPERATION_TIMEOUT);
         let what = format!("git {}", subcommand[0]);
         self.run_ok(spec, &what, cancel).await?;
         Ok(())
@@ -174,7 +220,8 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        self.run_with_paths(&["add"], paths, cancel).await
+        self.interruptible("stage", self.run_with_paths(&["add"], paths, cancel))
+            .await
     }
 
     /// `true` only if HEAD is a symbolic ref to a branch that does not exist yet.
@@ -194,6 +241,15 @@ impl GitCli {
 
     /// Removes the given paths from the index, leaving the working tree alone.
     pub async fn unstage(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.interruptible("unstage", self.unstage_impl(paths, cancel))
+            .await
+    }
+
+    async fn unstage_impl(
         &self,
         paths: &[RepoPath],
         cancel: &CancellationToken,
@@ -233,13 +289,24 @@ impl GitCli {
         message: &str,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
+        self.interruptible("commit", self.commit_impl(message, cancel))
+            .await
+    }
+
+    async fn commit_impl(
+        &self,
+        message: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::InvalidInput("commit message is empty".to_owned()));
         }
         let spec = self
             .command()
             .args(["commit", "-F", "-"])
-            .stdin(message.as_bytes().to_vec());
+            .stdin(message.as_bytes().to_vec())
+            // Hooks and LFS clean filters can take a long time.
+            .timeout(LONG_OPERATION_TIMEOUT);
         // git reports "nothing to commit" on stdout with exit 1; keep that text.
         let mut out = run(spec, cancel).await?;
         if out.code != 0 && out.stderr.trim().is_empty() {
@@ -267,6 +334,15 @@ impl GitCli {
     /// Reverts working-tree changes of tracked files. Refuses (before touching
     /// anything) if any requested path is untracked: discard never deletes.
     pub async fn discard(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.interruptible("discard", self.discard_impl(paths, cancel))
+            .await
+    }
+
+    async fn discard_impl(
         &self,
         paths: &[RepoPath],
         cancel: &CancellationToken,
@@ -373,6 +449,19 @@ impl GitCli {
         start: &str,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
+        self.interruptible(
+            "create branch",
+            self.create_branch_impl(name, start, cancel),
+        )
+        .await
+    }
+
+    async fn create_branch_impl(
+        &self,
+        name: &str,
+        start: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         self.validate_branch_name(name, cancel).await?;
         if start.is_empty() || start.starts_with('-') {
             return Err(GitError::InvalidRefName(start.to_owned()));
@@ -425,7 +514,8 @@ impl GitCli {
             // A sha, so a same-named tag cannot make `git branch` ambiguous.
             self.command().arg("branch").arg(name).arg(sha)
         };
-        self.run_ok(spec, "git branch", cancel).await?;
+        self.run_ok(spec.timeout(LONG_OPERATION_TIMEOUT), "git branch", cancel)
+            .await?;
         Ok(())
     }
 
@@ -433,11 +523,22 @@ impl GitCli {
     /// `git switch` DWIM: a name that exists only as `origin/<name>` creates
     /// a local tracking branch.
     pub async fn switch(&self, name: &str, cancel: &CancellationToken) -> Result<(), GitError> {
-        self.validate_branch_name(name, cancel).await?;
-        self.ensure_clean(cancel).await?;
-        self.run_ok(self.command().arg("switch").arg(name), "git switch", cancel)
+        self.interruptible("switch", async {
+            self.validate_branch_name(name, cancel).await?;
+            self.ensure_clean(cancel).await?;
+            // Checkout runs the LFS smudge filter, which may download gigabytes.
+            self.run_ok(
+                self.command()
+                    .arg("switch")
+                    .arg(name)
+                    .timeout(LONG_OPERATION_TIMEOUT),
+                "git switch",
+                cancel,
+            )
             .await?;
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     /// Deletes a fully merged branch (`git branch -d`; never `-D`).
@@ -460,7 +561,7 @@ impl GitCli {
         self.run_ok(
             self.command()
                 .args(["fetch", "--prune", "origin"])
-                .timeout(NETWORK_TIMEOUT),
+                .timeout(LONG_OPERATION_TIMEOUT),
             "git fetch",
             cancel,
         )
@@ -469,16 +570,20 @@ impl GitCli {
     }
 
     /// Fast-forward-only pull of the current branch.
+    /// Updates the index and worktree, so an abort reports `Interrupted`.
     pub async fn pull(&self, cancel: &CancellationToken) -> Result<(), GitError> {
-        self.run_ok(
-            self.command()
-                .args(["pull", "--ff-only"])
-                .timeout(NETWORK_TIMEOUT),
-            "git pull",
-            cancel,
-        )
-        .await?;
-        Ok(())
+        self.interruptible("pull", async {
+            self.run_ok(
+                self.command()
+                    .args(["pull", "--ff-only"])
+                    .timeout(LONG_OPERATION_TIMEOUT),
+                "git pull",
+                cancel,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Pushes `branch` to `origin` with an explicit refspec. Never forces.
@@ -496,7 +601,7 @@ impl GitCli {
         let spec = spec
             .arg("origin")
             .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
-            .timeout(NETWORK_TIMEOUT);
+            .timeout(LONG_OPERATION_TIMEOUT);
         self.run_ok(spec, "git push", cancel).await?;
         Ok(())
     }
@@ -550,6 +655,14 @@ mod tests {
         assert_eq!(parse_track("behind 3").unwrap(), (0, 3));
         assert_eq!(parse_track("ahead 2, behind 3").unwrap(), (2, 3));
         assert!(parse_track("sideways 1").is_err());
+    }
+
+    #[test]
+    fn index_lock_probe_sees_a_planted_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!index_lock_exists(dir.path()));
+        std::fs::write(dir.path().join("index.lock"), b"").unwrap();
+        assert!(index_lock_exists(dir.path()));
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod support;
 
 use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{GitCli, GitError};
+use barrage_process::ProcessError;
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
@@ -100,6 +101,30 @@ async fn commit_returns_full_sha_and_preserves_message() {
         repo.git(&["log", "-1", "--format=%B"]).trim_end(),
         "feat: x\n\nbody"
     );
+}
+
+#[tokio::test]
+async fn cancelled_stage_reports_interrupted_and_the_index_lock_state() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a");
+    let (cli, _) = open(&repo).await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let err = cli.stage(&[rp("a.txt")], &cancel).await.unwrap_err();
+    let lock_exists = repo.work.path().join(".git/index.lock").exists();
+    match err {
+        GitError::Interrupted {
+            operation,
+            index_lock_left,
+            source,
+        } => {
+            assert_eq!(operation, "stage");
+            assert!(matches!(source, ProcessError::Cancelled), "{source:?}");
+            assert_eq!(index_lock_left, lock_exists);
+        }
+        other => panic!("expected Interrupted, got {other:?}"),
+    }
 }
 
 #[tokio::test]

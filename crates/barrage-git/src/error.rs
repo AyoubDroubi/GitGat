@@ -39,6 +39,20 @@ pub enum GitError {
         file: PathBuf,
         source: std::io::Error,
     },
+    /// An index- or worktree-writing operation was cancelled or timed out
+    /// mid-flight. `index_lock_left` reports whether `<git-dir>/index.lock`
+    /// still exists afterwards (git then refuses index writes until it is
+    /// removed); the UI should tell the user either way.
+    #[error(
+        "{operation} was interrupted ({source}){}",
+        if *.index_lock_left { "; `index.lock` was left in the git directory" } else { "" }
+    )]
+    Interrupted {
+        operation: &'static str,
+        index_lock_left: bool,
+        #[source]
+        source: ProcessError,
+    },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("gix error: {0}")]
