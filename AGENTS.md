@@ -19,7 +19,7 @@ Barrage is the project: **Barrage Gate** (desktop Git client, Rust/Tauri) and **
 - Lockability is resolved from the default branch tree, never the working tree. `lfs.setlockablereadonly` is `false`; Barrage Gate manages read-only flags itself.
 - Lock path comparison is case-insensitive; original case is kept for display.
 - No tokens, PATs, or secrets in code, config, tests, or SQLite.
-- Every change passes `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- Every change passes `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, both at the repository root and in `services/keeper`, which is its own workspace.
 
 ## No GitHub Actions (mandatory)
 
