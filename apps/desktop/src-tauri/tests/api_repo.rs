@@ -849,3 +849,31 @@ async fn two_concurrent_opens_leave_the_current_repo_consistent() {
         );
     }
 }
+
+#[tokio::test]
+async fn remove_recent_forgets_an_entry_even_when_its_folder_is_gone() {
+    let kept = TestRepo::new();
+    let gone = TestRepo::new();
+    let state = state_for(&kept);
+    repo::open(&state, &path_str(&gone)).await.unwrap();
+    repo::open(&state, &path_str(&kept)).await.unwrap();
+    let gone_path = repo::recents(&state)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == gone.work.path().file_name().unwrap().to_str().unwrap())
+        .unwrap()
+        .path;
+    drop(gone);
+    let listed = repo::recents(&state).await.unwrap();
+    assert!(listed.iter().any(|r| r.path == gone_path && !r.exists));
+
+    repo::remove_recent(&state, &gone_path).await.unwrap();
+    let listed = repo::recents(&state).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].exists);
+    // Removing something that is not listed is harmless.
+    repo::remove_recent(&state, "Z:/never/opened")
+        .await
+        .unwrap();
+}

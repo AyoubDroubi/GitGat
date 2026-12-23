@@ -87,6 +87,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export const openRepo = (path: string) => call<RepoSummary>("open_repo", { path });
 export const recentRepos = () => call<RecentEntry[]>("recent_repos");
+/** Forgets a recent entry (never touches the folder). */
+export const removeRecent = (path: string) => call<null>("remove_recent", { path });
 
 // ---- changes ---------------------------------------------------------------
 
@@ -113,6 +115,8 @@ export const pull = () => call<null>("pull");
 export const push = (branch: string, setUpstream = false) =>
   call<null>("push", { branch, setUpstream });
 export const cancelNetwork = () => call<null>("cancel_network");
+/** `git remote set-head origin --auto`; resolves with the default branch (`origin/main`). */
+export const detectDefaultBranch = () => call<string>("detect_default_branch");
 
 // ---- history ---------------------------------------------------------------
 

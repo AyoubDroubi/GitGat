@@ -41,6 +41,11 @@ pub async fn recent_repos(state: State<'_, AppState>) -> Result<Vec<RecentEntry>
 }
 
 #[tauri::command]
+pub async fn remove_recent(state: State<'_, AppState>, path: String) -> Result<(), ApiError> {
+    repo::remove_recent(&state, &path).await
+}
+
+#[tauri::command]
 pub async fn get_status(state: State<'_, AppState>) -> Result<StatusView, ApiError> {
     changes::status(&state).await
 }
@@ -123,6 +128,11 @@ pub async fn push(
     set_upstream: Option<bool>,
 ) -> Result<(), ApiError> {
     branches::push(&state, &branch, set_upstream.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn detect_default_branch(state: State<'_, AppState>) -> Result<String, ApiError> {
+    branches::detect_default_branch(&state).await
 }
 
 #[tauri::command]

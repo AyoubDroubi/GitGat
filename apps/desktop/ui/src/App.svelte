@@ -20,12 +20,17 @@
     if (runtimeMissing) return;
     const stopExternal = watchExternalChanges();
     void changes.startWatching();
-    void repo.loadRecents();
-    // Browser preview only: open the fixture so every screen shows data
-    // (`?empty` keeps the no-repository state). Null inside Tauri.
-    void api.mockAutoOpen().then((path) => {
-      if (path) void repo.open(path);
-    });
+    if (api.isMock()) {
+      void repo.loadRecents();
+      // Browser preview only: open the fixture so every screen shows data
+      // (`?empty` keeps the no-repository state).
+      void api.mockAutoOpen().then((path) => {
+        if (path) void repo.open(path);
+      });
+    } else {
+      // The app: reopen the last repository (silently skipped if it fails).
+      void repo.reopenLast();
+    }
     return () => {
       stopExternal();
       changes.stopWatching();

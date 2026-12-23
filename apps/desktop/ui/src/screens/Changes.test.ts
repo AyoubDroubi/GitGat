@@ -91,12 +91,12 @@ describe("Changes screen", () => {
   it("shows a persistent banner when lockability is unavailable", async () => {
     changes.accept({
       ...changes.view!,
-      lockability: { state: "unavailable", kind: "no_default_branch", message: "origin/HEAD is not set" },
+      lockability: { state: "unavailable", kind: "attributes_overridden", message: "info/attributes overrides lockable attributes" },
     });
     const { getByRole } = render(Changes);
     const banner = getByRole("alert");
     expect(banner.textContent).toContain(
-      "Protected-file rules unavailable: origin/HEAD is not set. Lockable files can't be detected; commits of binary assets are not protected.",
+      "Protected-file rules unavailable: info/attributes overrides lockable attributes. Lockable files can't be detected; commits of binary assets are not protected.",
     );
   });
 });
@@ -182,5 +182,49 @@ describe("Changes screen under watcher churn", () => {
     await waitFor(() => expect(getByText("No changes")).toBeTruthy());
     expect(queryByText("Changes · 5")).toBeNull();
     release();
+  });
+});
+
+describe("Changes screen without a default branch", () => {
+  beforeEach(async () => {
+    const { MOCK_TOOLS_ROOT } = await import("../lib/mock");
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_TOOLS_ROOT);
+    await changes.refresh();
+  });
+
+  it("explains a missing origin/HEAD in a neutral banner and detects it on request", async () => {
+    const { mockCalls } = await import("../lib/mock");
+    const { getByRole, queryByRole } = render(Changes);
+    expect(queryByRole("alert")).toBeNull();
+    const banner = getByRole("status", { name: "Protected-file rules" });
+    expect(banner.textContent).toContain("default branch");
+    await fireEvent.click(getByRole("button", { name: "Detect default branch" }));
+    await waitFor(() => expect(queryByRole("status", { name: "Protected-file rules" })).toBeNull());
+    expect(mockCalls.some((c) => c.command === "detect_default_branch")).toBe(true);
+    expect(repo.summary?.defaultBranch).toBe("origin/main");
+  });
+
+  it("offers no detection when the repository has no remote", () => {
+    repo.summary = { ...repo.summary!, remote: null };
+    const { getByRole, queryByRole } = render(Changes);
+    expect(getByRole("status", { name: "Protected-file rules" }).textContent).toContain("no remote");
+    expect(queryByRole("button", { name: "Detect default branch" })).toBeNull();
+  });
+});
+
+describe("Changes screen with no repository open", () => {
+  it("lists the recent repositories next to Open repository", async () => {
+    resetMock();
+    repo.close();
+    await repo.loadRecents();
+    const { getByRole, queryByRole } = render(Changes);
+    expect(getByRole("button", { name: "Open repository" })).toBeTruthy();
+    const recent = getByRole("button", { name: /ShafaqTools/ });
+    // A folder that no longer exists is not offered.
+    expect(queryByRole("button", { name: /PrototypeVR/ })).toBeNull();
+    await fireEvent.click(recent);
+    await waitFor(() => expect(repo.summary?.name).toBe("ShafaqTools"));
   });
 });

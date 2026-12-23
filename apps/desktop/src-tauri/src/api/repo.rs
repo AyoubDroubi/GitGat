@@ -371,6 +371,25 @@ pub async fn recents(state: &AppState) -> Result<Vec<RecentEntry>, ApiError> {
     .map_err(join_error)?
 }
 
+/// Removes `path` (and any other spelling of the same folder) from the
+/// recents list. Never touches the folder itself; unknown paths are fine.
+pub async fn remove_recent(state: &AppState, path: &str) -> Result<(), ApiError> {
+    let store = state.store();
+    let target = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        for recent in store.recents(RECENTS_SCANNED)? {
+            if same_path(&recent.path, &target) {
+                store.remove_recent(&recent.path)?;
+            }
+        }
+        Ok::<(), StoreError>(())
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(())
+}
+
 pub(crate) fn join_error(e: tokio::task::JoinError) -> ApiError {
     ApiError::new("internal", format!("background task failed: {e}"))
 }

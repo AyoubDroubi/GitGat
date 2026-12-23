@@ -41,6 +41,8 @@ class SyncStore {
   cancelling = $state(false);
   /** Unix ms of the last successful fetch or pull this session. */
   lastFetched = $state<number | null>(null);
+  /** "Detect default branch" is running (holds the backend's network slot). */
+  detecting = $state(false);
 
   /**
    * Runs `op`. A second start while one runs does nothing (the buttons are
@@ -48,7 +50,7 @@ class SyncStore {
    * and publishes it (`setUpstream`) when it has no upstream yet.
    */
   async run(op: SyncOp, branch?: string, setUpstream?: boolean): Promise<boolean> {
-    if (this.running || !repo.summary) return false;
+    if (this.running || this.detecting || !repo.summary) return false;
     const target = branch ?? repo.head?.name;
     if (op === "push" && !target) return false;
     const upstream = setUpstream ?? (op === "push" && branch === undefined && (!repo.head?.upstream || repo.head.gone));
@@ -76,6 +78,29 @@ class SyncStore {
       if (ok || op !== "fetch") await refreshAfterGitChange();
     }
     return ok;
+  }
+
+  /**
+   * "Detect default branch": `git remote set-head origin --auto` (a network
+   * operation, so it shares the sync slot and the sync buttons wait for it).
+   * On success the default branch is shown and lockability re-read.
+   */
+  async detectDefaultBranch(): Promise<boolean> {
+    if (this.running || this.detecting || !repo.summary) return false;
+    const root = repo.summary.root;
+    this.detecting = true;
+    try {
+      const branch = await api.detectDefaultBranch();
+      if (repo.summary?.root === root) repo.summary = { ...repo.summary, defaultBranch: branch };
+      toasts.success(`Default branch is ${branch}`);
+      await changes.refresh();
+      return true;
+    } catch (e) {
+      toasts.error(friendly(toApiError(e)));
+      return false;
+    } finally {
+      this.detecting = false;
+    }
   }
 
   /** Stops the running network operation (harmless when none runs). */

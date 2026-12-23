@@ -225,3 +225,20 @@ pub async fn push(state: &AppState, branch: &str, set_upstream: bool) -> Result<
 pub async fn cancel_network(state: &AppState) -> Result<(), ApiError> {
     state.cancel_network().await
 }
+
+/// "Detect default branch": `git remote set-head origin --auto`, which asks
+/// `origin` for its default branch and records `refs/remotes/origin/HEAD`
+/// (lockability is resolved from that branch). Uses the network slot.
+/// `no_remote` when the repository has no `origin`. Returns e.g. `origin/main`.
+pub async fn detect_default_branch(state: &AppState) -> Result<String, ApiError> {
+    let (repo, _busy) = begin_network(state).await?;
+    if repo.git.origin_url(&repo.cancel).await?.is_none() {
+        return Err(ApiError::new(
+            "no_remote",
+            "This repository has no remote named origin.",
+        ));
+    }
+    let result = repo.git.detect_default_branch(&repo.network_cancel).await;
+    record(state, &repo, "detect_default_branch", "", &result).await;
+    Ok(result?)
+}

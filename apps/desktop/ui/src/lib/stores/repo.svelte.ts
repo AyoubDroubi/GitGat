@@ -31,8 +31,8 @@ class RepoStore {
     }
   }
 
-  /** Opens `path`; true on success. Errors are shown as a toast. */
-  async open(path: string): Promise<boolean> {
+  /** Opens `path`; true on success. Errors are shown as a toast unless `silent`. */
+  async open(path: string, { silent = false }: { silent?: boolean } = {}): Promise<boolean> {
     const seq = ++this.openSeq;
     this.opening = true;
     try {
@@ -47,11 +47,39 @@ class RepoStore {
       void this.refreshHead();
       return true;
     } catch (e) {
-      if (seq === this.openSeq) toasts.error(e);
+      if (seq === this.openSeq && !silent) toasts.error(e);
       return false;
     } finally {
       if (seq === this.openSeq) this.opening = false;
     }
+  }
+
+  /**
+   * On launch: reopens the most recent repository whose folder still exists.
+   * Silent: a failure (moved, no longer a repository) just leaves the
+   * no-repository screen with its recents list. False when nothing opened.
+   */
+  async reopenLast(): Promise<boolean> {
+    let list: RecentEntry[];
+    try {
+      list = await api.recentRepos();
+    } catch {
+      return false;
+    }
+    this.recents = list;
+    if (this.summary || this.opening) return false;
+    const last = list.find((r) => r.exists);
+    return last ? this.open(last.path, { silent: true }) : false;
+  }
+
+  /** Forgets a recent entry (any entry, a missing folder included). */
+  async removeRecent(path: string): Promise<void> {
+    try {
+      await api.removeRecent(path);
+    } catch (e) {
+      toasts.error(e);
+    }
+    await this.loadRecents();
   }
 
   /** Folder dialog, then open. */

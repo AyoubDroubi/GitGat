@@ -40,8 +40,8 @@
     <section class="recents" aria-labelledby="recents-label">
       <h2 id="recents-label" class="section-label">Recent</h2>
       <ul>
-        {#each repo.recents as r (r.path)}
-          <li>
+        {#each repo.recents as r, i (r.path)}
+          <li class="row">
             <button
               type="button"
               class={["recent", isCurrent(r) && "current", !r.exists && "missing"]}
@@ -52,7 +52,7 @@
             >
               <span class="tile" aria-hidden="true">{r.name.slice(0, 1).toUpperCase()}</span>
               <span class="text">
-                <bdi class="name">{r.name}</bdi>
+                <bdi class="name" id={`recent-name-${i}`}>{r.name}</bdi>
                 <bdi class="path mono" dir="ltr">{r.path}</bdi>
               </span>
               {#if !r.exists}
@@ -61,6 +61,16 @@
                 <span class="open-badge">Open</span>
               {/if}
               <span class="when">{relativeTime(r.lastOpened)}</span>
+            </button>
+            <button
+              type="button"
+              class="remove"
+              aria-label="Remove from recents"
+              aria-describedby={`recent-name-${i}`}
+              title="Remove from recents (the folder is not touched)"
+              onclick={() => void repo.removeRecent(r.path)}
+            >
+              Remove
             </button>
           </li>
         {/each}
@@ -149,6 +159,24 @@
     border-radius: var(--radius-control);
     background: transparent;
     text-align: left;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .remove {
+    flex: none;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    padding: 6px 10px;
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .remove:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--line-strong);
   }
   .recent:hover:not(:disabled) {
     background: var(--surface);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./Icon.svelte";
 
@@ -9,6 +10,7 @@
     actionLabel,
     onaction,
     busy = false,
+    children,
   }: {
     icon?: IconName;
     title: string;
@@ -16,6 +18,8 @@
     actionLabel?: string;
     onaction?: () => void;
     busy?: boolean;
+    /** Extra content below the action (e.g. a recents list). */
+    children?: Snippet;
   } = $props();
 </script>
 
@@ -26,6 +30,7 @@
   {#if actionLabel && onaction}
     <button type="button" onclick={onaction} disabled={busy}>{actionLabel}</button>
   {/if}
+  {@render children?.()}
 </div>
 
 <style>

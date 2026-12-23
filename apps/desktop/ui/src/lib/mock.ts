@@ -558,6 +558,25 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return clone(state.recents);
   },
 
+  remove_recent(args) {
+    const path = str(args, "path").toLowerCase();
+    state.recents = state.recents.filter((r) => r.path.toLowerCase() !== path);
+    return null;
+  },
+
+  detect_default_branch() {
+    const r = repoOrFail();
+    if (!r.summary.remote) fail("no_remote", "This repository has no remote named origin.");
+    r.summary.defaultBranch = "origin/main";
+    if (r.lockability.state === "unavailable" && r.lockability.kind === "no_default_branch") {
+      r.lockability = { state: "ok" };
+    }
+    if ("kind" in r.lockRules && r.lockRules.kind === "no_default_branch") {
+      r.lockRules = { patterns: ["*.uasset", "*.umap"], source: "origin/main" };
+    }
+    return "origin/main";
+  },
+
   get_status() {
     const r = repoOrFail();
     const view: StatusView = {
@@ -802,7 +821,7 @@ export const mockCalls: { command: string; args: Record<string, unknown> }[] = [
 const holds = new Map<string, Promise<void>>();
 
 /** fetch/pull/push take a while in the preview so progress and Cancel show. */
-const NETWORK = new Set(["fetch", "pull", "push"]);
+const NETWORK = new Set(["fetch", "pull", "push", "detect_default_branch"]);
 const NETWORK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 1500;
 let networkRunning = false;
 let cancelRunning: (() => void) | null = null;
@@ -891,6 +910,11 @@ export function mockListenRepoChanged(handler: () => void): () => void {
 /** Emits `repo-changed` as the watcher would (tests). */
 export function mockEmitRepoChanged(): void {
   for (const h of repoChangedListeners) h();
+}
+
+/** Replaces the recents list (tests). */
+export function mockSetRecents(recents: RecentEntry[]): void {
+  state.recents = recents.map((r) => ({ ...r }));
 }
 
 /** Replaces the `tool_versions` answer (tests). */

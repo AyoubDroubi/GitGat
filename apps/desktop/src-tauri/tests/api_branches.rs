@@ -282,6 +282,10 @@ async fn every_command_without_a_repo_is_no_repository() {
         "no_repository"
     );
     assert_eq!(
+        kind(branches::detect_default_branch(&state).await.unwrap_err()),
+        "no_repository"
+    );
+    assert_eq!(
         kind(history::page(&state, 0, 10).await.unwrap_err()),
         "no_repository"
     );
@@ -900,4 +904,45 @@ async fn an_outside_commit_or_switch_changes_the_tips_signature() {
         .find(|b| b.is_head)
         .unwrap();
     assert_eq!(head.name, "elsewhere");
+}
+
+/// Without `origin/HEAD` lockability is unavailable (`no_default_branch`);
+/// "Detect default branch" runs `git remote set-head origin --auto` and
+/// lockability comes back.
+#[tokio::test]
+async fn detect_default_branch_restores_origin_head() {
+    let (repo, state) = opened().await;
+    repo.write("x.txt", b"x\n");
+    repo.git(&["remote", "set-head", "origin", "-d"]);
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.lockability).unwrap()["kind"],
+        "no_default_branch"
+    );
+
+    assert_eq!(
+        branches::detect_default_branch(&state).await.unwrap(),
+        "origin/main"
+    );
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.lockability).unwrap()["state"],
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn detect_default_branch_without_origin_is_no_remote() {
+    let (repo, state) = opened().await;
+    repo.git(&["remote", "remove", "origin"]);
+    let err = branches::detect_default_branch(&state).await.unwrap_err();
+    assert_eq!(err.kind, "no_remote");
+}
+
+#[tokio::test]
+async fn detect_default_branch_uses_the_network_slot() {
+    let (_repo, state) = opened().await;
+    let _held = state.begin("network").unwrap();
+    let err = branches::detect_default_branch(&state).await.unwrap_err();
+    assert_eq!(err.kind, "busy");
 }

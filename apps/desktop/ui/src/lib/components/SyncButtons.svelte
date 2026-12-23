@@ -24,7 +24,7 @@
 
   function disabled(op: SyncOp): boolean {
     // A branch switch rewrites the working tree: no sync may start meanwhile.
-    if (!repo.summary || sync.running || branches.switching) return true;
+    if (!repo.summary || sync.running || sync.detecting || branches.switching) return true;
     if (op === "pull") return pullBlocked !== null;
     // Push works on a branch; a detached HEAD has none.
     return op === "push" && !head;

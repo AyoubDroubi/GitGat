@@ -9,7 +9,8 @@
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { lockabilityWarning, splitPath } from "../lib/format";
+  import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
+  import { splitPath } from "../lib/format";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -44,6 +45,8 @@
     return out;
   });
 
+  /** Recents offered on the no-repository screen (existing folders only). */
+  const openableRecents = $derived(repo.recents.filter((r) => r.exists).slice(0, 5));
   const selectedEntry = $derived(changes.entry(changes.selected));
   const lockability = $derived(changes.view?.lockability);
   const stagedLockable = $derived(
@@ -156,7 +159,32 @@
     actionLabel="Open repository"
     busy={repo.opening}
     onaction={() => void repo.pickAndOpen()}
-  />
+  >
+    {#if openableRecents.length > 0}
+      <section class="recent-list" aria-labelledby="changes-recent-label">
+        <h3 id="changes-recent-label" class="recent-label">Recent</h3>
+        <ul>
+          {#each openableRecents as r (r.path)}
+            <li>
+              <button
+                type="button"
+                class="recent"
+                disabled={repo.opening}
+                title={r.path}
+                onclick={() => void repo.open(r.path)}
+              >
+                <span class="recent-tile" aria-hidden="true">{r.name.slice(0, 1).toUpperCase()}</span>
+                <span class="recent-text">
+                  <bdi class="recent-name">{r.name}</bdi>
+                  <bdi class="recent-path mono" dir="ltr">{r.path}</bdi>
+                </span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+  </EmptyState>
 {:else}
   <div class="screen">
     <TopBar>
@@ -177,12 +205,7 @@
 
     <div class="panes">
       <section class="list-pane" aria-label="Changed files">
-        {#if lockability?.state === "unavailable"}
-          <div class="banner" role="alert">
-            <Icon name="alert" size={16} />
-            <span>{lockabilityWarning(lockability.message)}</span>
-          </div>
-        {/if}
+        <LockabilityBanner {lockability} />
 
         {#if !changes.view && changes.error}
           <div class="failed" role="alert">
@@ -370,6 +393,70 @@
 {/if}
 
 <style>
+  .recent-list {
+    margin-top: 20px;
+    width: min(420px, 100%);
+    text-align: left;
+  }
+  .recent-label {
+    margin: 0 8px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+  .recent-list ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .recent {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    text-align: left;
+  }
+  .recent:hover:not(:disabled) {
+    background: var(--surface);
+  }
+  .recent-tile {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: var(--radius-control);
+    background: var(--repo-tile);
+    color: var(--signal-hover);
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+  }
+  .recent-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .recent-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .recent-path {
+    font-size: 11px;
+    color: var(--text-4);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .screen {
     display: flex;
     flex-direction: column;
@@ -428,23 +515,6 @@
     border-right: 1px solid var(--line);
     background: var(--panel);
     min-height: 0;
-  }
-  .banner {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
-    margin: 12px 12px 0;
-    padding: 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-panel);
-    background: var(--lock-theirs-bg);
-    color: var(--lock-theirs-text);
-    font-size: 12px;
-    flex: none;
-  }
-  .banner :global(svg) {
-    flex: none;
-    margin-top: 1px;
   }
   .list {
     flex: 1;

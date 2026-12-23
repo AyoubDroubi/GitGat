@@ -3,7 +3,8 @@
   import Icon from "../lib/components/Icon.svelte";
   import LockBadge from "../lib/components/LockBadge.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { lockabilityWarning, relativeTime, splitPath } from "../lib/format";
+  import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
+  import { relativeTime, splitPath } from "../lib/format";
   import { changes } from "../lib/stores/changes.svelte";
   import { locks } from "../lib/stores/locks.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -149,12 +150,7 @@
     </header>
 
     <div class="body">
-      {#if lockability?.state === "unavailable"}
-        <div class="banner warn" role="alert">
-          <Icon name="alert" size={16} />
-          <span>{lockabilityWarning(lockability.message)}</span>
-        </div>
-      {/if}
+      <LockabilityBanner {lockability} page />
 
       {#if !mockLocks}
         <div class="banner keeper" role="status" aria-label="Lock service">
@@ -447,15 +443,6 @@
     border-radius: var(--radius-panel);
     font-size: 12px;
     flex: none;
-  }
-  .warn {
-    background: var(--lock-theirs-bg);
-    color: var(--lock-theirs-text);
-    align-items: flex-start;
-  }
-  .warn :global(svg) {
-    flex: none;
-    margin-top: 1px;
   }
   .keeper {
     background: var(--rail);

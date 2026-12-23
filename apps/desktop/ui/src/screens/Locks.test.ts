@@ -67,11 +67,22 @@ describe("Locks screen", () => {
     }
   });
 
-  it("shows the same warning as Changes when lockability is unavailable", async () => {
+  it("shows the same neutral default-branch banner as Changes", async () => {
     await openAt(MOCK_TOOLS_ROOT);
-    const { getByRole, container } = render(Locks);
-    await waitFor(() => expect(container.textContent).toContain("Protected-file rules unavailable"));
-    expect(getByRole("alert").textContent).toContain("origin/HEAD is not set");
+    const { getByRole, queryByRole } = render(Locks);
+    await waitFor(() => expect(getByRole("status", { name: "Protected-file rules" })).toBeTruthy());
+    expect(queryByRole("alert")).toBeNull();
+    expect(getByRole("button", { name: "Detect default branch" })).toBeTruthy();
+  });
+
+  it("shows the warning when lockability is unavailable for another reason", async () => {
+    await openAt(MOCK_ROOT);
+    changes.accept({
+      ...changes.view!,
+      lockability: { state: "unavailable", kind: "attributes_overridden", message: "info/attributes overrides" },
+    });
+    const { getByRole } = render(Locks);
+    expect(getByRole("alert").textContent).toContain("Protected-file rules unavailable: info/attributes overrides");
   });
 
   it("shows why the rules could not be read", async () => {

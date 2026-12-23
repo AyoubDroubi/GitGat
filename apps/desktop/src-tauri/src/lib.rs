@@ -29,6 +29,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::open_repo,
             commands::recent_repos,
+            commands::remove_recent,
             commands::get_status,
             commands::stage_paths,
             commands::unstage_paths,
@@ -44,6 +45,7 @@ pub fn run() {
             commands::pull,
             commands::push,
             commands::cancel_network,
+            commands::detect_default_branch,
             commands::history_page,
             commands::commit_files,
             commands::commit_file_diff,

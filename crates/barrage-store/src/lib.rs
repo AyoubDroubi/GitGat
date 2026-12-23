@@ -97,6 +97,16 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the recent entry stored under exactly `path`; `false` when
+    /// there was none.
+    pub fn remove_recent(&self, path: &Path) -> Result<bool, StoreError> {
+        let removed = self.conn.execute(
+            "DELETE FROM recent_repos WHERE path = ?1",
+            params![utf8(path)?],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// Most recently opened repositories, newest first.
     pub fn recents(&self, limit: usize) -> Result<Vec<RecentRepo>, StoreError> {
         let mut stmt = self.conn.prepare(

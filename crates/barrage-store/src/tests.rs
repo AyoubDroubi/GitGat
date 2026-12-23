@@ -271,3 +271,14 @@ fn journal_prune_older_than_days_keeps_fresh_entries() {
     s.journal_append(&e).unwrap();
     assert_eq!(s.journal_prune_older_than_days(90).unwrap(), 0);
 }
+
+#[test]
+fn remove_recent_deletes_only_that_entry() {
+    let s = Store::open_in_memory().unwrap();
+    s.touch_recent(Path::new("/a")).unwrap();
+    s.touch_recent(Path::new("/b")).unwrap();
+    assert!(s.remove_recent(Path::new("/a")).unwrap());
+    assert!(!s.remove_recent(Path::new("/missing")).unwrap());
+    let left: Vec<PathBuf> = s.recents(10).unwrap().into_iter().map(|r| r.path).collect();
+    assert_eq!(left, [PathBuf::from("/b")]);
+}

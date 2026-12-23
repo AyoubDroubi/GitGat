@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { resetMock } from "../lib/mock";
 import { repo } from "../lib/stores/repo.svelte";
@@ -35,5 +35,23 @@ describe("Repositories screen", () => {
   it("shows the Open folder action", () => {
     const { getAllByRole } = render(Repositories);
     expect(getAllByRole("button", { name: "Open folder" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Repositories remove", () => {
+  beforeEach(async () => {
+    resetMock();
+    repo.close();
+    await repo.loadRecents();
+  });
+
+  it("Remove forgets a recent, including a missing folder", async () => {
+    const { mockCalls } = await import("../lib/mock");
+    const { getByText, queryByText } = render(Repositories);
+    const item = getByText("PrototypeVR").closest("li")!;
+    await fireEvent.click(within(item).getByRole("button", { name: "Remove from recents" }));
+    await waitFor(() => expect(queryByText("PrototypeVR")).toBeNull());
+    expect(mockCalls).toContainEqual({ command: "remove_recent", args: { path: "E:\\Archive\\PrototypeVR" } });
+    expect(repo.recents.map((r) => r.name)).toEqual(["ShafaqGame", "ShafaqTools"]);
   });
 });
