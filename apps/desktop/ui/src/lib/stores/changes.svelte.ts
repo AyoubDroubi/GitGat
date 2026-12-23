@@ -170,7 +170,8 @@ class ChangesStore {
       this.reloadDiffAfterRefresh();
     } catch (e) {
       if (stale()) return;
-      if (this.view) toasts.error(e);
+      // Status refreshes are mostly watcher-driven: repeats are de-duplicated.
+      if (this.view) toasts.error(e, { background: true });
       else this.error = (e as { message?: string }).message ?? String(e);
     }
   }
@@ -183,7 +184,7 @@ class ChangesStore {
       this.unlisten = await api.onRepoChanged(() => this.scheduleRefresh());
     } catch (e) {
       this.unlisten = null;
-      toasts.error(e);
+      toasts.error(e, { background: true });
     }
   }
 
@@ -239,7 +240,8 @@ class ChangesStore {
     return next;
   }
 
-  async loadDiff(full: boolean): Promise<void> {
+  /** `background`: a reload after a status refresh, not the user's selection. */
+  async loadDiff(full: boolean, background = false): Promise<void> {
     const sel = this.selected;
     const seq = ++this.diffSeq;
     if (!sel) {
@@ -261,7 +263,7 @@ class ChangesStore {
       if (seq !== this.diffSeq) return;
       this.diff = null;
       this.diffFor = null;
-      toasts.error(e);
+      toasts.error(e, { background });
     } finally {
       if (seq === this.diffSeq) this.diffLoading = false;
     }
@@ -288,7 +290,7 @@ class ChangesStore {
       this.diffFor?.key === keyOf(sel) &&
       this.diffFor.sig === signature(e);
     if (keepFull) return;
-    void this.loadDiff(false);
+    void this.loadDiff(false, true);
   }
 
   stage(paths: string[]): Promise<void> {

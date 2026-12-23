@@ -70,7 +70,8 @@ class BranchesStore {
     } catch (e) {
       if (seq !== this.seq) return;
       if (!this.loaded) this.error = toApiError(e).message;
-      else toasts.error(e);
+      // A list reload (after a sync, a switch or outside changes), not a user action.
+      else toasts.error(e, { background: true });
     }
   }
 

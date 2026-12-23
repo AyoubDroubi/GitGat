@@ -38,6 +38,25 @@ async fn open_resolves_toplevel_from_subdirectory() {
 }
 
 #[tokio::test]
+async fn open_reports_the_common_dir_of_a_linked_worktree() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let main = GitCli::open(repo.work.path(), &cancel).await.unwrap();
+    assert_eq!(main.common_dir(), main.git_dir());
+
+    let holder = tempfile::tempdir().unwrap();
+    let wt = holder.path().join("wt");
+    repo.git(&["worktree", "add", "-b", "wt-branch", wt.to_str().unwrap()]);
+    let linked = GitCli::open(&wt, &cancel).await.unwrap();
+    let canon = |p: &std::path::Path| p.canonicalize().unwrap();
+    assert_eq!(
+        canon(linked.common_dir()),
+        canon(&repo.work.path().join(".git"))
+    );
+    assert_ne!(canon(linked.git_dir()), canon(linked.common_dir()));
+}
+
+#[tokio::test]
 async fn status_reports_untracked_and_modified_with_exact_paths() {
     let repo = TestRepo::new();
     repo.write(HERO, b"binary");

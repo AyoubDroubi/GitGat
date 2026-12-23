@@ -30,11 +30,12 @@ impl ApiError {
     }
 
     /// An operation of the same kind is already running. The message names
-    /// the busy slot in words the UI can show as is.
+    /// the running operation (or its busy slot) in words the UI can show as is.
     pub fn busy(operation: &str) -> Self {
         let message = match operation {
             "network" => "Another sync is running".to_owned(),
-            "worktree" => "A branch switch is in progress".to_owned(),
+            "worktree" | "switch" => "A branch switch is in progress".to_owned(),
+            "pull" => "A pull is updating the working tree".to_owned(),
             "commit" => "A commit is in progress".to_owned(),
             other => format!("{other} is already in progress"),
         };

@@ -8,8 +8,17 @@ export interface ToastItem {
   message: string;
 }
 
+export interface ErrorOptions {
+  /**
+   * The error comes from work the user didn't start (a watcher-driven
+   * refresh, a list reload): repeats within 10 s are dropped. Errors of a
+   * user action always show.
+   */
+  background?: boolean;
+}
+
 const LIFETIME_MS = { error: 8000, info: 4000, success: 4000 } as const;
-/** An identical error (same kind and message) within this window shows once. */
+/** An identical background error (same kind and message) within this window shows once. */
 export const ERROR_DEDUP_MS = 10_000;
 
 class ToastStore {
@@ -18,13 +27,17 @@ class ToastStore {
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
   /** `kind|message` → when it was last shown (ms). */
   private recentErrors = new Map<string, number>();
+  /** Toast id → `kind|message` of the error it shows. */
+  private errorKeys = new Map<number, string>();
 
   /**
-   * Shows an error's `message` (never its kind or a debug dump). Repeats of
-   * the same kind and message within 10 s (a failing watcher-driven refresh
-   * every second) are dropped.
+   * Shows an error's `message` (never its kind or a debug dump).
+   * Background errors: repeats of the same kind and message within 10 s (a
+   * failing watcher-driven refresh every second) are dropped. User-initiated
+   * errors always show; an identical one still on screen is bumped (moved to
+   * the newest place with a fresh lifetime) instead of stacking.
    */
-  error(e: ApiErrorData | unknown): void {
+  error(e: ApiErrorData | unknown, { background = false }: ErrorOptions = {}): void {
     const message =
       typeof e === "object" && e !== null && typeof (e as ApiErrorData).message === "string"
         ? (e as ApiErrorData).message
@@ -36,10 +49,12 @@ class ToastStore {
     const key = `${kind}|${message}`;
     const now = Date.now();
     const last = this.recentErrors.get(key);
-    if (last !== undefined && now - last < ERROR_DEDUP_MS) return;
+    if (background && last !== undefined && now - last < ERROR_DEDUP_MS) return;
     for (const [k, at] of this.recentErrors) if (now - at >= ERROR_DEDUP_MS) this.recentErrors.delete(k);
     this.recentErrors.set(key, now);
-    this.push("error", message);
+    const shown = this.items.find((t) => this.errorKeys.get(t.id) === key);
+    if (shown) this.dismiss(shown.id);
+    this.errorKeys.set(this.push("error", message), key);
   }
 
   info(message: string): void {
@@ -54,6 +69,7 @@ class ToastStore {
     const t = this.timers.get(id);
     if (t) clearTimeout(t);
     this.timers.delete(id);
+    this.errorKeys.delete(id);
     this.items = this.items.filter((x) => x.id !== id);
   }
 
@@ -61,17 +77,20 @@ class ToastStore {
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
     this.recentErrors.clear();
+    this.errorKeys.clear();
     this.items = [];
   }
 
-  private push(tone: ToastTone, message: string): void {
+  private push(tone: ToastTone, message: string): number {
     const id = this.next++;
     // Keep the newest few; an error storm must not fill the screen.
-    this.items = [...this.items.slice(-3), { id, tone, message }];
+    for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
+    this.items = [...this.items, { id, tone, message }];
     this.timers.set(
       id,
       setTimeout(() => this.dismiss(id), LIFETIME_MS[tone]),
     );
+    return id;
   }
 }
 

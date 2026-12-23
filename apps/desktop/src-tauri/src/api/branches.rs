@@ -167,7 +167,7 @@ pub async fn create(state: &AppState, name: &str, start: &str) -> Result<(), Api
 /// (`dirty_worktree`).
 pub async fn switch(state: &AppState, name: &str) -> Result<(), ApiError> {
     let repo = state.current().await?;
-    let _busy = state.begin(WORKTREE)?;
+    let _busy = state.begin_as(WORKTREE, "switch")?;
     let result = repo.git.switch(name, &repo.cancel).await;
     record(state, &repo, "switch", name, &result).await;
     Ok(result?)
@@ -203,7 +203,7 @@ pub async fn fetch(state: &AppState) -> Result<(), ApiError> {
 /// cancel is reported as `interrupted` (it may leave `index.lock` behind).
 pub async fn pull(state: &AppState) -> Result<(), ApiError> {
     let (repo, _busy) = begin_network(state).await?;
-    let _worktree = state.begin(WORKTREE)?;
+    let _worktree = state.begin_as(WORKTREE, "pull")?;
     let result = repo.git.pull(&repo.network_cancel).await;
     record(state, &repo, "pull", "", &result).await;
     Ok(result?)

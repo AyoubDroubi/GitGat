@@ -14,6 +14,8 @@
 //!   noise, notably the cookie files the fsmonitor daemon writes on every
 //!   `git status` (`.git/.fsmonitor-daemon-*`, `fsmonitor--daemon/**`),
 //!   which would otherwise refresh the UI forever.
+//! - A linked worktree also watches the common dir, for its `refs/**` and
+//!   `packed-refs` only (commits, branches and fetches made elsewhere).
 //! - In the working tree, paths ignored by the repository's ignore rules
 //!   ([`IgnoreRules`]: root and nested `.gitignore`, `info/exclude`,
 //!   `core.excludesFile`) are dropped at any depth.
@@ -305,10 +307,34 @@ fn git_dir_allows(parts: &[String]) -> bool {
     }
 }
 
+/// The shared part of a linked worktree's common dir: `refs/**` and
+/// `packed-refs` (a commit, branch or fetch made in another worktree). The
+/// rest (the main worktree's HEAD and index, objects, other worktrees) is
+/// not ours.
+fn common_dir_allows(parts: &[String]) -> bool {
+    match parts {
+        [one] => one.eq_ignore_ascii_case("packed-refs"),
+        [first, _, ..] => first.eq_ignore_ascii_case("refs"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+fn ignored(root: &Path, git_dir: Option<&Path>, path: &Path, ignores: &IgnoreSet) -> bool {
+    ignored_in(root, git_dir, None, path, ignores)
+}
+
 /// `true` for paths whose changes never affect the UI: everything in the git
 /// directory outside the allowlist (also in `git_dir`, a linked worktree's
-/// gitdir outside the root) and ignored working-tree paths.
-fn ignored(root: &Path, git_dir: Option<&Path>, path: &Path, ignores: &IgnoreSet) -> bool {
+/// gitdir outside the root), everything in `common_dir` but its refs, and
+/// ignored working-tree paths.
+fn ignored_in(
+    root: &Path,
+    git_dir: Option<&Path>,
+    common_dir: Option<&Path>,
+    path: &Path,
+    ignores: &IgnoreSet,
+) -> bool {
     if let Some(parts) = components(root, path) {
         let Some(first) = parts.first() else {
             return false;
@@ -318,8 +344,12 @@ fn ignored(root: &Path, git_dir: Option<&Path>, path: &Path, ignores: &IgnoreSet
         }
         return ignores.is_ignored(&parts, path);
     }
+    // The gitdir first: a linked worktree's gitdir lies inside the common dir.
     if let Some(parts) = git_dir.and_then(|g| components(g, path)) {
         return !git_dir_allows(&parts);
+    }
+    if let Some(parts) = common_dir.and_then(|c| components(c, path)) {
+        return !common_dir_allows(&parts);
     }
     false
 }
@@ -350,6 +380,7 @@ fn is_ignore_source(root: &Path, git_dir: Option<&Path>, path: &Path, ignores: &
 fn relevant(
     root: &Path,
     git_dir: Option<&Path>,
+    common_dir: Option<&Path>,
     ignores: &IgnoreSet,
     event: &notify::Result<Event>,
 ) -> bool {
@@ -366,10 +397,9 @@ fn relevant(
             // event itself arrives separately.
             let modify = matches!(ev.kind, EventKind::Modify(_));
             ev.paths.is_empty()
-                || ev
-                    .paths
-                    .iter()
-                    .any(|p| !ignored(root, git_dir, p, ignores) && !(modify && p.is_dir()))
+                || ev.paths.iter().any(|p| {
+                    !ignored_in(root, git_dir, common_dir, p, ignores) && !(modify && p.is_dir())
+                })
         }
     }
 }
@@ -382,6 +412,10 @@ pub struct WatchSpec {
     /// it lies outside `root`, as for a linked worktree; `<root>/.git` is
     /// covered by the root watch.
     pub git_dir: Option<PathBuf>,
+    /// The common dir (`git rev-parse --git-common-dir`). Watched for its
+    /// `refs/**` and `packed-refs` only when it differs from `git_dir` and
+    /// lies outside `root`, as for a linked worktree.
+    pub common_dir: Option<PathBuf>,
     pub ignores: IgnoreSet,
     /// Pause after every emission (see [`status_gap`]).
     pub min_gap: Box<dyn Fn() -> Duration + Send>,
@@ -406,6 +440,7 @@ pub fn watch_with(
         WatchSpec {
             root: root.to_path_buf(),
             git_dir: None,
+            common_dir: None,
             ignores,
             min_gap: Box::new(|| Duration::ZERO),
         },
@@ -423,12 +458,14 @@ pub fn watch_repo(
     let WatchSpec {
         root,
         git_dir,
+        common_dir,
         ignores,
         min_gap,
     } = spec;
     let outside = git_dir.filter(|g| !g.starts_with(&root));
+    let common = common_dir.filter(|c| !c.starts_with(&root) && Some(c) != outside.as_ref());
     let (tx, rx) = mpsc::channel::<()>();
-    let (watched, extra) = (root.clone(), outside.clone());
+    let (watched, extra, shared) = (root.clone(), outside.clone(), common.clone());
     let on_ignore_source_change = Mutex::new(on_ignore_source_change);
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         if let Ok(ev) = &event
@@ -442,7 +479,13 @@ pub fn watch_repo(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()))();
         }
-        if relevant(&watched, extra.as_deref(), &ignores, &event) {
+        if relevant(
+            &watched,
+            extra.as_deref(),
+            shared.as_deref(),
+            &ignores,
+            &event,
+        ) {
             let _ = tx.send(());
         }
     })
@@ -454,6 +497,16 @@ pub fn watch_repo(
         watcher
             .watch(dir, RecursiveMode::Recursive)
             .map_err(|e| ApiError::new("watch", format!("cannot watch the git directory: {e}")))?;
+    }
+    // A linked worktree's gitdir sits inside the common dir, so this watch
+    // also covers it; `ignored_in` checks the gitdir allowlist first.
+    if let Some(dir) = &common {
+        watcher.watch(dir, RecursiveMode::Recursive).map_err(|e| {
+            ApiError::new(
+                "watch",
+                format!("cannot watch the shared git directory: {e}"),
+            )
+        })?;
     }
 
     std::thread::Builder::new()
@@ -571,6 +624,31 @@ mod tests {
         ));
         // The `.git` file of a linked worktree is not a git directory.
         assert!(ignored(root, Some(gd), &root.join(".git"), &none));
+    }
+
+    #[test]
+    fn the_common_dir_of_a_linked_worktree_wakes_only_for_refs() {
+        let root = Path::new("/wt");
+        let gd = Path::new("/main/.git/worktrees/wt");
+        let common = Path::new("/main/.git");
+        let none = IgnoreSet::default();
+        let ig = |p: &Path| ignored_in(root, Some(gd), Some(common), p, &none);
+        assert!(!ig(&common.join("refs").join("heads").join("main")));
+        assert!(!ig(&common
+            .join("refs")
+            .join("remotes")
+            .join("origin")
+            .join("main")));
+        assert!(!ig(&common.join("packed-refs")));
+        // The main worktree's own state and the object store are not ours.
+        assert!(ig(&common.join("HEAD")));
+        assert!(ig(&common.join("index")));
+        assert!(ig(&common.join("objects").join("ab").join("cdef")));
+        assert!(ig(&common.join("worktrees").join("other").join("HEAD")));
+        // Our own gitdir (inside the common dir) keeps its full allowlist.
+        assert!(!ig(&gd.join("HEAD")));
+        assert!(!ig(&gd.join("index")));
+        assert!(ig(&gd.join("index.lock")));
     }
 
     #[test]

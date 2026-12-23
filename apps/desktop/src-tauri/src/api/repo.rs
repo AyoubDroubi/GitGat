@@ -293,12 +293,16 @@ pub async fn start_watching(
     let rescan_pending = Arc::new(AtomicBool::new(false));
     let root = repo.root.clone();
     let git_dir = repo.git.git_dir().to_path_buf();
+    let common_dir = repo.git.common_dir().to_path_buf();
     let started = tokio::task::spawn_blocking(move || {
         // Same spelling as the root (no `\\?\`, same drive-letter case), so
         // event paths can be matched against both.
         let git_dir = dunce::canonicalize(&git_dir).unwrap_or(git_dir);
+        let common_dir = dunce::canonicalize(&common_dir).unwrap_or(common_dir);
         let spec = WatchSpec {
             root,
+            // Differs from the gitdir only in a linked worktree (shared refs).
+            common_dir: (common_dir != git_dir).then_some(common_dir),
             git_dir: Some(git_dir),
             ignores,
             min_gap: Box::new(move || {

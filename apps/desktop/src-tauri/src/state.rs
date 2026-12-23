@@ -1,7 +1,7 @@
 //! Application state shared by every command.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -83,7 +83,7 @@ pub(crate) struct LockCache {
 
 /// Held while a long operation of one kind runs; released on drop.
 pub struct BusyGuard<'a> {
-    set: &'a Mutex<HashSet<&'static str>>,
+    set: &'a Mutex<HashMap<&'static str, &'static str>>,
     operation: &'static str,
 }
 
@@ -97,7 +97,8 @@ impl Drop for BusyGuard<'_> {
 pub struct Inner {
     store: Arc<Mutex<Store>>,
     repo: RwLock<Option<OpenRepo>>,
-    busy: Mutex<HashSet<&'static str>>,
+    /// Busy slot → the operation holding it (`worktree` → `switch` or `pull`).
+    busy: Mutex<HashMap<&'static str, &'static str>>,
     lock_cache: Mutex<LockCache>,
     lockable_queries: AtomicUsize,
     watcher: Mutex<Option<(u64, WatchHandle)>>,
@@ -168,7 +169,7 @@ impl Inner {
         Self {
             store: Arc::new(Mutex::new(store)),
             repo: RwLock::new(None),
-            busy: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashMap::new()),
             lock_cache: Mutex::new(LockCache::default()),
             lockable_queries: AtomicUsize::new(0),
             watcher: Mutex::new(None),
@@ -298,14 +299,25 @@ impl Inner {
 
     /// Marks `operation` as running; `busy` if it already is.
     pub fn begin(&self, operation: &'static str) -> Result<BusyGuard<'_>, ApiError> {
-        if lock(&self.busy).insert(operation) {
-            Ok(BusyGuard {
-                set: &self.busy,
-                operation,
-            })
-        } else {
-            Err(ApiError::busy(operation))
+        self.begin_as(operation, operation)
+    }
+
+    /// Takes the busy `slot` for `holder` (`worktree` is shared by switch and
+    /// pull); the `busy` error names the operation that holds the slot.
+    pub fn begin_as(
+        &self,
+        slot: &'static str,
+        holder: &'static str,
+    ) -> Result<BusyGuard<'_>, ApiError> {
+        let mut busy = lock(&self.busy);
+        if let Some(running) = busy.get(slot) {
+            return Err(ApiError::busy(running));
         }
+        busy.insert(slot, holder);
+        Ok(BusyGuard {
+            set: &self.busy,
+            operation: slot,
+        })
     }
 
     /// Number of lockability queries (`check-attr` + `ls-tree` rounds) run so
@@ -452,6 +464,21 @@ mod tests {
         );
         let err = state.begin("network").err().unwrap();
         assert_eq!(err.message, "Another sync is running");
+    }
+
+    #[test]
+    fn a_busy_worktree_names_the_operation_holding_it() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        let pull = state.begin_as("worktree", "pull").unwrap();
+        let err = state.begin_as("worktree", "switch").err().unwrap();
+        assert_eq!(
+            (err.kind.as_str(), err.message.as_str()),
+            ("busy", "A pull is updating the working tree")
+        );
+        drop(pull);
+        let _switch = state.begin_as("worktree", "switch").unwrap();
+        let err = state.begin_as("worktree", "pull").err().unwrap();
+        assert_eq!(err.message, "A branch switch is in progress");
     }
 
     #[test]

@@ -808,6 +808,7 @@ fn watcher_spaces_emissions_by_the_minimum_gap() {
         WatchSpec {
             root: repo.work.path().to_path_buf(),
             git_dir: None,
+            common_dir: None,
             ignores: IgnoreSet::default(),
             min_gap: Box::new(|| Duration::from_millis(1500)),
         },
@@ -854,6 +855,7 @@ fn watcher_sees_head_changes_of_a_linked_worktree() {
         WatchSpec {
             root: wt.clone(),
             git_dir: Some(git_dir),
+            common_dir: None,
             ignores: IgnoreSet::default(),
             min_gap: Box::new(|| Duration::ZERO),
         },
@@ -869,6 +871,41 @@ fn watcher_sees_head_changes_of_a_linked_worktree() {
     repo.git(&["-C", &wt_str, "switch", "-c", "wt-other"]);
     rx.recv_timeout(Duration::from_secs(2))
         .expect("a switch in the linked worktree emits");
+}
+
+/// A linked worktree shares refs with the main one: a commit or fetch made
+/// in the main worktree updates `refs/**` in the common dir, which must
+/// still wake this worktree's watcher (R13).
+#[test]
+fn watcher_sees_ref_changes_in_the_common_dir_of_a_linked_worktree() {
+    let repo = TestRepo::new();
+    let holder = tempfile::tempdir().unwrap();
+    let wt = holder.path().join("wt");
+    let wt_str = wt.to_str().unwrap().to_owned();
+    repo.git(&["worktree", "add", "-b", "wt-branch", &wt_str]);
+    let common = repo.work.path().join(".git");
+    let git_dir = common.join("worktrees").join("wt");
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_repo(
+        WatchSpec {
+            root: wt.clone(),
+            git_dir: Some(git_dir),
+            common_dir: Some(common),
+            ignores: IgnoreSet::default(),
+            min_gap: Box::new(|| Duration::ZERO),
+        },
+        move || {
+            let _ = tx.send(());
+        },
+        || {},
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    while rx.try_recv().is_ok() {}
+    // A branch created elsewhere: only refs/heads in the common dir changes.
+    repo.git(&["branch", "made-in-main"]);
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("a ref change in the common dir emits");
 }
 
 /// Two opens racing each other (both complete, in either order) must leave the

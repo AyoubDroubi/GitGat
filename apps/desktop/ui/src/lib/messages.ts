@@ -10,8 +10,9 @@ export const KIND_MESSAGE: Record<string, string> = {
   diverged: "Your branch and the remote have both changed. Fast-forward isn't possible.",
 };
 
-/** `busy` names its slot in the message: worktree (switch/pull), commit or network. */
+/** `busy` names the running operation: a switch or a pull (worktree), a commit, or a sync. */
 function busyMessage(message: string): string {
+  if (/pull/i.test(message)) return "A pull is updating the working tree";
   if (/switch|worktree/i.test(message)) return "A branch switch is in progress";
   if (/commit/i.test(message)) return "A commit is in progress";
   return "Another sync is running";

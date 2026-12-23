@@ -242,7 +242,9 @@ class HistoryStore {
     } catch (e) {
       if (seq !== this.seq) return;
       if (!this.loaded) this.error = toApiError(e).message;
-      else toasts.error(e);
+      // A reload from the top follows a commit, sync or outside change; a page
+      // the user scrolled to is their action.
+      else toasts.error(e, { background: !append });
     }
   }
 

@@ -64,6 +64,9 @@ pub struct GitCli {
     root: PathBuf,
     /// Absolute git directory of this worktree (holds `index.lock`).
     git_dir: PathBuf,
+    /// Absolute common directory (shared `refs/`, `packed-refs`); equals
+    /// `git_dir` outside linked worktrees.
+    common_dir: PathBuf,
     git: PathBuf,
     /// Extra environment applied to every git invocation (see `with_env`).
     env: Vec<(OsString, OsString)>,
@@ -133,6 +136,8 @@ impl GitCli {
                 "rev-parse",
                 "--show-toplevel",
                 "--absolute-git-dir",
+                "--path-format=absolute",
+                "--git-common-dir",
             ]),
             cancel,
         )
@@ -147,13 +152,15 @@ impl GitCli {
         }
         let text = String::from_utf8_lossy(&top.stdout);
         let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
-        let (Some(top_line), Some(dir_line)) = (lines.next(), lines.next()) else {
+        let (Some(top_line), Some(dir_line), Some(common_line)) =
+            (lines.next(), lines.next(), lines.next())
+        else {
             return Err(GitError::NotARepository {
                 path: path.to_path_buf(),
-                detail: "git returned no top-level or git directory".to_owned(),
+                detail: "git returned no top-level, git or common directory".to_owned(),
             });
         };
-        if top_line.is_empty() || dir_line.is_empty() {
+        if top_line.is_empty() || dir_line.is_empty() || common_line.is_empty() {
             return Err(GitError::NotARepository {
                 path: path.to_path_buf(),
                 detail: "git returned an empty top-level or git directory".to_owned(),
@@ -162,9 +169,11 @@ impl GitCli {
         // git prints forward slashes on Windows; rebuild with native separators.
         let root: PathBuf = Path::new(top_line).components().collect();
         let git_dir: PathBuf = Path::new(dir_line).components().collect();
+        let common_dir: PathBuf = Path::new(common_line).components().collect();
         Ok(GitCli {
             root,
             git_dir,
+            common_dir,
             git,
             env: Vec::new(),
         })
@@ -178,6 +187,13 @@ impl GitCli {
     /// gitdir (outside the root).
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// Absolute common directory (`git rev-parse --git-common-dir`): the same
+    /// as [`Self::git_dir`] except in a linked worktree, where it is the main
+    /// repository's git directory holding the shared `refs/` and `packed-refs`.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     /// Builds a command that runs in the repository root.

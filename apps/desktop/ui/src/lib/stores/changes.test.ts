@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MOCK_ROOT, mockCalls, resetMock, mockEditFile } from "../mock";
+import { MOCK_ROOT, failMock, mockCalls, mockEditFile, resetMock } from "../mock";
+import { toasts } from "./toast.svelte";
 import type { StatusView } from "../types";
 import { changes } from "./changes.svelte";
 import { repo } from "./repo.svelte";
@@ -211,5 +212,36 @@ describe("changes store under watcher churn", () => {
     // One per status that landed (a refresh queued by the churn tests may land too).
     expect(loads.length).toBeGreaterThanOrEqual(1);
     expect(loads.every((full) => full === false)).toBe(true);
+  });
+});
+
+describe("changes store toast origin (R13)", () => {
+  beforeEach(async () => {
+    resetMock();
+    toasts.clear();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("a failing watcher-driven status shows one toast for repeats", async () => {
+    const err = { kind: "process", message: "git status failed" };
+    failMock("get_status", err);
+    await changes.refresh();
+    failMock("get_status", err);
+    await changes.refresh();
+    expect(toasts.items.filter((t) => t.message === err.message)).toHaveLength(1);
+  });
+
+  it("a user action that fails again shows its toast again (bumped, not dropped)", async () => {
+    const err = { kind: "busy", message: "A commit is in progress" };
+    failMock("stage_paths", err);
+    await changes.stage(["Config/DefaultEngine.ini"]);
+    const first = toasts.items.find((t) => t.message === err.message)!.id;
+    failMock("stage_paths", err);
+    await changes.stage(["Config/DefaultEngine.ini"]);
+    const shown = toasts.items.filter((t) => t.message === err.message);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].id).not.toBe(first);
   });
 });
