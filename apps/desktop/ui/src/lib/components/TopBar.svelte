@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { route } from "../route.svelte";
+  import { branches } from "../stores/branches.svelte";
   import { repo } from "../stores/repo.svelte";
   import Icon from "./Icon.svelte";
   import SyncButtons from "./SyncButtons.svelte";
@@ -25,7 +26,12 @@
     <bdi class="mono">{repo.summary?.branch ?? "detached HEAD"}</bdi>
     <Icon name="caret-down" size={12} />
   </button>
-  {#if repo.head}
+  {#if branches.switching}
+    <span class="status switching" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      Switching to <bdi class="mono">{branches.switching}</bdi>…
+    </span>
+  {:else if repo.head}
     <span class="status">
       {#if repo.head.gone}
         Upstream gone
@@ -84,6 +90,30 @@
     color: var(--text-3);
     font-size: 12px;
     white-space: nowrap;
+  }
+  .switching {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-2);
+  }
+  .spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--line-strong);
+    border-top-color: var(--signal);
+    flex: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .spinner {
+      animation: spin 0.8s linear infinite;
+    }
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .grow {
     flex: 1;

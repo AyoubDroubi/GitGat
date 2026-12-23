@@ -1,5 +1,6 @@
 import * as api from "../api";
 import { toApiError } from "../api";
+import { friendly } from "../messages";
 import type { BranchView, RemoteBranchView } from "../types";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
@@ -31,6 +32,8 @@ class BranchesStore {
   /** A switch/create/delete is running. */
   busy = $state(false);
   blocked = $state<SwitchBlock | null>(null);
+  /** Branch a running switch goes to (shown as progress in the top bar). */
+  switching = $state<string | null>(null);
 
   private seq = 0;
 
@@ -51,6 +54,7 @@ class BranchesStore {
     this.error = null;
     this.busy = false;
     this.blocked = null;
+    this.switching = null;
   }
 
   async refresh(): Promise<void> {
@@ -75,6 +79,7 @@ class BranchesStore {
     if (this.busy) return false;
     this.busy = true;
     this.blocked = null;
+    this.switching = name;
     try {
       await api.switchBranch(name);
       toasts.success(`Switched to ${name}`);
@@ -88,10 +93,11 @@ class BranchesStore {
           from: repo.head?.name ?? repo.summary?.branch ?? null,
           count: entries ? entries.filter((x) => x.staged !== null || (x.unstaged !== null && x.unstaged !== "?")).length : null,
         };
-      } else toasts.error(err);
+      } else toasts.error(friendly(err));
       return false;
     } finally {
       this.busy = false;
+      this.switching = null;
       await this.afterChange();
     }
   }
@@ -124,7 +130,7 @@ class BranchesStore {
       toasts.success(`Deleted ${name}`);
       return true;
     } catch (e) {
-      toasts.error(e);
+      toasts.error(friendly(toApiError(e)));
       return false;
     } finally {
       this.busy = false;

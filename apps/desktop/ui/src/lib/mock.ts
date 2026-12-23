@@ -808,7 +808,7 @@ let networkRunning = false;
 let cancelRunning: (() => void) | null = null;
 
 async function networkDelay(command: string): Promise<void> {
-  if (networkRunning) fail("busy", "network is already in progress");
+  if (networkRunning) fail("busy", "Another sync is running");
   networkRunning = true;
   try {
     const cancelled = await new Promise<boolean>((resolve) => {

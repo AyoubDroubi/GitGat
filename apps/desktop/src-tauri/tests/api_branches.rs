@@ -154,15 +154,20 @@ async fn bad_names_and_unmerged_deletes_are_rejected() {
             .kind,
         "invalid_ref_name"
     );
-    // `-d` only: an unmerged branch is refused (git exits non-zero).
+    // `-d` only: an unmerged branch is refused with its own kind, and the
+    // message never suggests git's `-D`.
     branches::create(&state, "wip", "main").await.unwrap();
     branches::switch(&state, "wip").await.unwrap();
     repo.commit_at("wip work", 1_700_000_200);
     branches::switch(&state, "main").await.unwrap();
+    let err = branches::delete(&state, "wip").await.unwrap_err();
+    assert_eq!(err.kind, "not_fully_merged");
     assert_eq!(
-        branches::delete(&state, "wip").await.unwrap_err().kind,
-        "process"
+        err.message,
+        "This branch has commits that aren't merged. Merge it first — Barrage Gate never force-deletes."
     );
+    assert!(!err.message.contains("-D"));
+    assert!(repo.git(&["branch", "--list", "wip"]).contains("wip"));
 }
 
 #[tokio::test]
@@ -214,7 +219,15 @@ async fn diverged_pull_is_refused_not_merged() {
     other.git(&["push", "origin", "main"]);
     repo.commit_at("mine", 1_700_000_500);
     let err = branches::pull(&state).await.unwrap_err();
-    assert_eq!(err.kind, "process", "ff-only pull must fail on divergence");
+    assert_eq!(err.kind, "diverged", "ff-only pull must fail on divergence");
+    assert_eq!(
+        err.message,
+        "Your branch and the remote have both changed. Fast-forward isn't possible."
+    );
+    for hint in ["rebase", "merge", "hint:"] {
+        assert!(!err.message.contains(hint), "{hint} in {}", err.message);
+    }
+    assert!(!repo.work.path().join("theirs.txt").exists());
 }
 
 #[tokio::test]

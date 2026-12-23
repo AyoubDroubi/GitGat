@@ -118,3 +118,47 @@ describe("SyncButtons without an upstream", () => {
     expect(commands).not.toContain("get_status");
   });
 });
+
+describe("SyncButtons messages and worktree operations", () => {
+  beforeEach(async () => {
+    resetMock();
+    toasts.clear();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("a diverged pull says fast-forward isn't possible, never git's merge/rebase hints", async () => {
+    failMock("pull", {
+      kind: "diverged",
+      message: "hint: git rebase … fatal: Not possible to fast-forward, aborting.",
+    });
+    const { getByRole } = render(SyncButtons);
+    await fireEvent.click(getByRole("button", { name: "Pull" }));
+    await waitFor(() =>
+      expect(toasts.items.map((t) => t.message)).toContain(
+        "Your branch and the remote have both changed. Fast-forward isn't possible.",
+      ),
+    );
+    expect(toasts.items.some((t) => t.message.includes("rebase"))).toBe(false);
+  });
+
+  it("busy from the worktree slot says a branch switch is in progress", async () => {
+    failMock("pull", { kind: "busy", message: "A branch switch is in progress" });
+    const { getByRole } = render(SyncButtons);
+    await fireEvent.click(getByRole("button", { name: "Pull" }));
+    await waitFor(() => expect(toasts.items.map((t) => t.message)).toContain("A branch switch is in progress"));
+  });
+
+  it("disables every sync button while a branch switch runs", async () => {
+    const { branches } = await import("../stores/branches.svelte");
+    const release = holdMock("switch_branch");
+    const { getByRole } = render(SyncButtons);
+    const switching = branches.switchTo("main");
+    await waitFor(() => expect((getByRole("button", { name: "Fetch" }) as HTMLButtonElement).disabled).toBe(true));
+    expect((getByRole("button", { name: "Pull" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole("button", { name: /^Push/ }) as HTMLButtonElement).disabled).toBe(true);
+    release();
+    await switching;
+    await waitFor(() => expect((getByRole("button", { name: "Fetch" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});

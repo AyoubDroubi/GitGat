@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { branches } from "../stores/branches.svelte";
   import { repo } from "../stores/repo.svelte";
   import { RUNNING_LABEL, sync } from "../stores/sync.svelte";
   import type { SyncOp } from "../stores/sync.svelte";
@@ -22,7 +23,8 @@
   );
 
   function disabled(op: SyncOp): boolean {
-    if (!repo.summary || sync.running) return true;
+    // A branch switch rewrites the working tree: no sync may start meanwhile.
+    if (!repo.summary || sync.running || branches.switching) return true;
     if (op === "pull") return pullBlocked !== null;
     // Push works on a branch; a detached HEAD has none.
     return op === "push" && !head;

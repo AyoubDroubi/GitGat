@@ -441,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn busy_messages_name_the_slot() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        let _w = state.begin("worktree").unwrap();
+        let _n = state.begin("network").unwrap();
+        let err = state.begin("worktree").err().unwrap();
+        assert_eq!(
+            (err.kind.as_str(), err.message.as_str()),
+            ("busy", "A branch switch is in progress")
+        );
+        let err = state.begin("network").err().unwrap();
+        assert_eq!(err.message, "Another sync is running");
+    }
+
+    #[test]
     #[should_panic(expected = "before the state is cloned")]
     fn with_git_env_on_shared_state_panics_instead_of_being_ignored() {
         let state = AppState::new(Store::open_in_memory().unwrap());

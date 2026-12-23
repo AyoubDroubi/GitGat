@@ -29,9 +29,16 @@ impl ApiError {
         Self::new("no_repository", "no repository is open")
     }
 
-    /// An operation of the same kind is already running.
+    /// An operation of the same kind is already running. The message names
+    /// the busy slot in words the UI can show as is.
     pub fn busy(operation: &str) -> Self {
-        Self::new("busy", format!("{operation} is already in progress"))
+        let message = match operation {
+            "network" => "Another sync is running".to_owned(),
+            "worktree" => "A branch switch is in progress".to_owned(),
+            "commit" => "A commit is in progress".to_owned(),
+            other => format!("{other} is already in progress"),
+        };
+        Self::new("busy", message)
     }
 
     pub fn invalid_input(message: impl Into<String>) -> Self {
@@ -47,7 +54,28 @@ fn is_push_rejected(what: &str, stderr: &str) -> bool {
         && (stderr.contains("non-fast-forward") || stderr.contains("fetch first"))
 }
 
-/// The `kind` of a git error: the snake_case variant name.
+/// `git branch -d` refused a branch with unmerged commits
+/// (`error: the branch 'x' is not fully merged`).
+fn is_not_fully_merged(what: &str, stderr: &str) -> bool {
+    what == "git branch -d" && stderr.to_ascii_lowercase().contains("not fully merged")
+}
+
+/// `git pull --ff-only` refused because both sides have new commits
+/// (`fatal: Not possible to fast-forward, aborting.`).
+fn is_diverged(what: &str, stderr: &str) -> bool {
+    let s = stderr.to_ascii_lowercase();
+    what == "git pull"
+        && (s.contains("not possible to fast-forward") || s.contains("diverging branches"))
+}
+
+/// Messages Barrage Gate shows instead of git's text for kinds whose git
+/// output suggests unsafe follow-ups (`git branch -D`, merge, rebase).
+const NOT_FULLY_MERGED_MESSAGE: &str = "This branch has commits that aren't merged. Merge it first — Barrage Gate never force-deletes.";
+const DIVERGED_MESSAGE: &str =
+    "Your branch and the remote have both changed. Fast-forward isn't possible.";
+
+/// The `kind` of a git error: the snake_case variant name, or a narrower
+/// kind for git failures the UI explains itself.
 pub fn git_error_kind(e: &GitError) -> &'static str {
     match e {
         GitError::Process(ProcessError::Cancelled) => "cancelled",
@@ -55,6 +83,16 @@ pub fn git_error_kind(e: &GitError) -> &'static str {
             if is_push_rejected(what, stderr) =>
         {
             "rejected_non_fast_forward"
+        }
+        GitError::Process(ProcessError::Failed { what, stderr, .. })
+            if is_not_fully_merged(what, stderr) =>
+        {
+            "not_fully_merged"
+        }
+        GitError::Process(ProcessError::Failed { what, stderr, .. })
+            if is_diverged(what, stderr) =>
+        {
+            "diverged"
         }
         GitError::Process(ProcessError::Timeout { .. }) => "timeout",
         GitError::Process(_) => "process",
@@ -76,7 +114,13 @@ pub fn git_error_kind(e: &GitError) -> &'static str {
 
 impl From<GitError> for ApiError {
     fn from(e: GitError) -> Self {
-        Self::new(git_error_kind(&e), e.to_string())
+        let kind = git_error_kind(&e);
+        let message = match kind {
+            "not_fully_merged" => NOT_FULLY_MERGED_MESSAGE.to_owned(),
+            "diverged" => DIVERGED_MESSAGE.to_owned(),
+            _ => e.to_string(),
+        };
+        Self::new(kind, message)
     }
 }
 
@@ -94,5 +138,37 @@ impl From<StoreError> for ApiError {
 impl From<PathError> for ApiError {
     fn from(e: PathError) -> Self {
         Self::invalid_input(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(what: &str, stderr: &str) -> GitError {
+        GitError::Process(ProcessError::Failed {
+            what: what.to_owned(),
+            code: 1,
+            stderr: stderr.to_owned(),
+        })
+    }
+
+    #[test]
+    fn unmerged_delete_and_diverged_pull_get_their_own_kinds_and_safe_text() {
+        let e = ApiError::from(failed(
+            "git branch -d",
+            "error: the branch 'wip' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D wip'",
+        ));
+        assert_eq!(e.kind, "not_fully_merged");
+        assert!(!e.message.contains("-D"));
+        let e = ApiError::from(failed(
+            "git pull",
+            "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:   git merge --no-ff\nhint: or:\nhint:   git rebase\nfatal: Not possible to fast-forward, aborting.",
+        ));
+        assert_eq!(e.kind, "diverged");
+        assert!(!e.message.contains("rebase") && !e.message.contains("merge"));
+        // Other failures keep git's (redacted) text.
+        let e = ApiError::from(failed("git branch -d", "error: branch 'x' not found"));
+        assert_eq!(e.kind, "process");
     }
 }

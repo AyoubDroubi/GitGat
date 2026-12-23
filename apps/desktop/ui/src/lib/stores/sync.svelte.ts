@@ -1,5 +1,6 @@
 import * as api from "../api";
 import { toApiError } from "../api";
+import { friendly } from "../messages";
 import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
@@ -12,12 +13,6 @@ export const RUNNING_LABEL: Record<SyncOp, string> = {
   fetch: "Fetching…",
   pull: "Pulling…",
   push: "Pushing…",
-};
-
-/** Messages for the error kinds the user can act on. */
-const KIND_MESSAGE: Record<string, string> = {
-  busy: "Another sync is running",
-  rejected_non_fast_forward: "Remote has new commits — pull first",
 };
 
 /** Refreshes everything a sync or a branch change can move. */
@@ -73,8 +68,7 @@ class SyncStore {
       const err = toApiError(e);
       if (err.kind === "cancelled") toasts.info(`${op[0].toUpperCase()}${op.slice(1)} cancelled`);
       else if (err.kind === "interrupted") toasts.info(err.message);
-      else if (KIND_MESSAGE[err.kind]) toasts.error({ message: KIND_MESSAGE[err.kind] });
-      else toasts.error(err);
+      else toasts.error(friendly(err));
     } finally {
       this.running = null;
       this.cancelling = false;
