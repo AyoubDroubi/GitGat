@@ -120,10 +120,10 @@ pub fn hide_panic_text() {
     }));
 }
 
-/// A database error reduced to a word that is safe to log. Its message and
-/// source can describe the connection.
-pub fn database_cause(error: &sqlx::Error) -> &'static str {
-    match error {
+/// A database error reduced to what is safe to log: a word, and the SQLSTATE if
+/// the database gave one. Its message and source can describe the connection.
+pub fn database_cause(error: &sqlx::Error) -> String {
+    let category = match error {
         sqlx::Error::Configuration(_) => "configuration",
         sqlx::Error::Database(_) => "database",
         sqlx::Error::Io(_) => "io",
@@ -132,6 +132,10 @@ pub fn database_cause(error: &sqlx::Error) -> &'static str {
         sqlx::Error::PoolTimedOut => "pool_timeout",
         sqlx::Error::PoolClosed => "pool_closed",
         _ => "other",
+    };
+    match error.as_database_error().and_then(|error| error.code()) {
+        Some(sqlstate) => format!("{category} {sqlstate}"),
+        None => category.into(),
     }
 }
 

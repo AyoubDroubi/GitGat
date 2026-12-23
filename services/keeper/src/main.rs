@@ -38,9 +38,9 @@ enum Failure {
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("could not connect to the database ({0})")]
-    Database(&'static str),
+    Database(String),
     #[error("could not migrate the database ({0})")]
-    Migration(&'static str),
+    Migration(String),
     #[error(transparent)]
     Keys(#[from] AuthError),
     #[error("could not serve HTTP: {0}")]
@@ -105,11 +105,12 @@ async fn run() -> Result<(), Failure> {
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
-            tracing::info!("shutting down");
-            // Armed first: nothing after this may keep the process alive.
+            // Armed first: nothing after this may keep the process alive, not
+            // even a log line that nobody reads.
             exit_after(SHUTDOWN_LIMIT);
             // Open event streams would otherwise hold up the shutdown.
             events.close();
+            tracing::info!("shutting down");
         })
         .await?;
     Ok(())
@@ -128,7 +129,7 @@ async fn migrate(database_url: &str) -> Result<(), Failure> {
             MigrateError::Execute(cause) | MigrateError::ExecuteMigration(cause, _) => {
                 database_cause(cause)
             }
-            _ => "the migrations do not match the database",
+            _ => "the migrations do not match the database".into(),
         })
     })?;
     pool.close().await;
@@ -137,11 +138,11 @@ async fn migrate(database_url: &str) -> Result<(), Failure> {
 
 /// Ends the process `limit` from now, whatever still runs then: a connection
 /// that stays open, or a blocking task, which dropping the runtime would wait
-/// for. It waits on a thread of its own, which no stuck runtime can delay.
+/// for. It waits on a thread of its own, which no stuck runtime can delay, and
+/// logs nothing: writing to a full pipe would block it.
 fn exit_after(limit: Duration) {
     thread::spawn(move || {
         thread::sleep(limit);
-        tracing::warn!("still running at the shutdown limit");
         process::exit(0);
     });
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, MatchedPath, Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -65,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
         .layer(middleware::from_fn(catch_panic))
         .layer(middleware::from_fn(log_request))
+        .layer(middleware::map_response(no_store))
         .with_state(state)
 }
 
@@ -358,6 +359,14 @@ async fn time_limit(request: Request, next: Next) -> Response {
             tracing::warn!("a request timed out");
             ApiError::Unavailable.into_response()
         })
+}
+
+/// Who holds a lock can change at any moment, and errors pass: no answer is for
+/// a cache.
+async fn no_store(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// A panic in a handler is answered like any other failure.

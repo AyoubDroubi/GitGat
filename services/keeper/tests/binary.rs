@@ -273,7 +273,7 @@ async fn a_wrong_password_stops_the_start() {
     let port = free_port().to_string();
     let output = refused(&variables(&url, &port), &right).await;
     assert!(
-        output.contains("could not connect to the database (database)"),
+        output.contains("could not connect to the database (database 28P01)"),
         "{output}"
     );
 }

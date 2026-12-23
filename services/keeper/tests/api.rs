@@ -596,6 +596,47 @@ async fn unknown_routes_and_methods_use_the_envelope() {
 }
 
 #[tokio::test]
+async fn every_v1_answer_is_not_to_be_stored() {
+    let pool = common::pool().await;
+    let access = Arc::new(SwitchAccess::default());
+    let state = AppState {
+        access: access.clone(),
+        ..state(pool)
+    };
+    state.store.enroll(REPO, "game").await.unwrap();
+    let app = router(state);
+    let events = format!("/v1/repos/{REPO}/events");
+    let mut answers = Vec::new();
+    for (method, url, token, status) in [
+        (Method::GET, locks_url(), Some("sara"), 200),
+        (Method::GET, events.clone(), Some("sara"), 200),
+        (Method::POST, locks_url(), Some("sara"), 400),
+        (Method::GET, locks_url(), None, 401),
+        (Method::GET, events, None, 401),
+        (Method::POST, force_url(), Some("sara"), 403),
+        (Method::GET, locks_url(), Some("stranger"), 404),
+        (Method::GET, "/v1/nothing".into(), None, 404),
+        (Method::PUT, locks_url(), Some("sara"), 405),
+        (Method::GET, locks_url(), Some("outage"), 503),
+    ] {
+        let request = request(method, &url, token, None);
+        answers.push((status, app.clone().oneshot(request).await.unwrap()));
+    }
+    access.switch(Answer::Panic);
+    let panicking = request(Method::GET, &locks_url(), Some("sara"), None);
+    answers.push((503, app.clone().oneshot(panicking).await.unwrap()));
+    for (status, answer) in answers {
+        assert_eq!(answer.status(), status);
+        let stored: Vec<_> = answer
+            .headers()
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .collect();
+        assert_eq!(stored, ["no-store"], "{status}");
+    }
+}
+
+#[tokio::test]
 async fn healthz_needs_no_token() {
     let (app, _pool) = app().await;
     let healthy = request(Method::GET, "/healthz", None, None);
@@ -811,7 +852,9 @@ async fn a_stuck_statement_is_503_and_gives_its_connection_back() {
     hold.rollback().await.unwrap();
 
     let log = String::from_utf8(LOG.take()).unwrap();
-    assert!(log.contains("cause=\"database\""), "{log}");
+    // The SQLSTATE of a statement that ran out of time, and no message.
+    assert!(log.contains("cause=\"database 57014\""), "{log}");
+    assert!(!log.contains("canceling"), "{log}");
 }
 
 /// Stops changes halfway: the audit table is held, so their transactions wait
