@@ -4,7 +4,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { mockInvoke, mockPickFolder } from "./mock";
 import type {
   ApiErrorData,
   BranchView,
@@ -51,9 +50,18 @@ export function isMock(): boolean {
   return typeof window === "undefined" || !("__TAURI_INTERNALS__" in window);
 }
 
+/** The fixture backend is only bundled for dev and tests, never in production. */
+const MOCK_ALLOWED = import.meta.env.DEV || import.meta.env.MODE === "test";
+
+async function loadMock(): Promise<typeof import("./mock")> {
+  // Written as `if (constant)` so the production build drops the import.
+  if (import.meta.env.DEV || import.meta.env.MODE === "test") return import("./mock");
+  throw new ApiError("internal", "Tauri runtime not available");
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
-    if (isMock()) return (await mockInvoke(command, args ?? {})) as T;
+    if (isMock()) return (await (await loadMock()).mockInvoke(command, args ?? {})) as T;
     return await invoke<T>(command, args);
   } catch (e) {
     throw toApiError(e);
@@ -103,10 +111,16 @@ export async function onRepoChanged(handler: () => void): Promise<() => void> {
   return listen("repo-changed", () => handler());
 }
 
+/** Browser preview only: the path to open on start (null in Tauri or with `?empty`). */
+export async function mockAutoOpen(): Promise<string | null> {
+  if (!isMock() || !MOCK_ALLOWED) return null;
+  return (await loadMock()).mockAutoOpenPath();
+}
+
 /** Folder picker; `null` when the user cancels. */
 export async function pickFolder(): Promise<string | null> {
-  if (isMock()) return mockPickFolder();
   try {
+    if (isMock()) return (await loadMock()).mockPickFolder();
     const { open } = await import("@tauri-apps/plugin-dialog");
     const picked = await open({ directory: true, multiple: false, title: "Open repository" });
     return typeof picked === "string" ? picked : null;

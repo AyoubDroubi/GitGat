@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, resetMock } from "../lib/mock";
+import { MOCK_ROOT, holdMock, resetMock } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import Changes from "./Changes.svelte";
@@ -98,5 +98,42 @@ describe("Changes screen", () => {
     expect(banner.textContent).toContain(
       "Protected-file rules unavailable: origin/HEAD is not set. Lockable files can't be detected; commits of binary assets are not protected.",
     );
+  });
+});
+
+describe("Changes screen while the first status loads", () => {
+  it("shows a busy state, not a clean tree, until the status arrives", async () => {
+    resetMock();
+    changes.filter = "";
+    const release = holdMock("get_status");
+    await repo.open(MOCK_ROOT);
+    const { queryByText, container, getByText } = render(Changes);
+    expect(queryByText("Working tree clean")).toBeNull();
+    expect(queryByText(/Changes · 0/)).toBeNull();
+    expect(container.querySelector("[aria-busy='true']")).not.toBeNull();
+    expect(getByText("Reading status…")).toBeTruthy();
+    release();
+    await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
+    expect(queryByText("Reading status…")).toBeNull();
+  });
+});
+
+describe("Changes list keys outside rows", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("arrows on Stage all do not move the selection, Enter is left to the button", async () => {
+    const { getByRole } = render(Changes);
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    const stageAll = getByRole("button", { name: "Stage all" });
+    stageAll.focus();
+    await fireEvent.keyDown(stageAll, { key: "ArrowDown" });
+    expect(changes.selected).toEqual({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    // fireEvent returns false when the handler called preventDefault.
+    expect(await fireEvent.keyDown(stageAll, { key: "Enter" })).toBe(true);
   });
 });

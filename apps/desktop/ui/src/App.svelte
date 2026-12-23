@@ -4,7 +4,6 @@
   import EmptyState from "./lib/components/EmptyState.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
-  import { MOCK_ROOT } from "./lib/mock";
   import { route } from "./lib/route.svelte";
   import { changes } from "./lib/stores/changes.svelte";
   import { repo } from "./lib/stores/repo.svelte";
@@ -29,11 +28,12 @@
   onMount(() => {
     void changes.startWatching();
     void repo.loadRecents();
-    // Browser preview: open the fixture so every screen shows data.
-    // `?empty` keeps the no-repository state for checking it.
-    if (api.isMock() && !new URLSearchParams(location.search).has("empty")) {
-      void repo.open(MOCK_ROOT);
-    }
+    // Browser preview only: open the fixture so every screen shows data
+    // (`?empty` keeps the no-repository state). Null inside Tauri.
+    void api.mockAutoOpen().then((path) => {
+      if (path) void repo.open(path);
+    });
+    return () => changes.stopWatching();
   });
 </script>
 

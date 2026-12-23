@@ -11,6 +11,9 @@ export interface Selection {
 /** Debounce for the backend's `repo-changed` event. */
 export const REPO_CHANGED_DEBOUNCE_MS = 250;
 
+const keyOf = (s: Selection) => `${s.side}:${s.path}`;
+const signature = (e: ChangeEntry) => `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}`;
+
 function matches(e: ChangeEntry, filter: string): boolean {
   return !filter || e.path.toLowerCase().includes(filter.toLowerCase());
 }
@@ -47,12 +50,16 @@ class ChangesStore {
   private diffSeq = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private unlisten: (() => void) | null = null;
+  /** Entry state when the user asked for the full diff of the selection. */
+  private fullFor: { key: string; sig: string } | null = null;
 
   constructor() {
     repo.onOpen((summary) => {
       this.reset();
       if (summary) void this.refresh();
     });
+    // A repository opened before this store existed still gets its status.
+    if (repo.summary) void this.refresh();
   }
 
   /** Selectable rows in display order: staged section, then changes. */
@@ -76,6 +83,7 @@ class ChangesStore {
     this.selected = null;
     this.diff = null;
     this.diffFull = false;
+    this.fullFor = null;
     this.loading = false;
   }
 
@@ -101,7 +109,7 @@ class ChangesStore {
       if (seq !== this.statusSeq) return;
       if (!this.accept(view)) return;
       this.reconcileSelection();
-      void this.loadDiff(this.diffFull);
+      this.reloadDiffAfterRefresh();
     } catch (e) {
       if (seq === this.statusSeq) toasts.error(e);
     } finally {
@@ -119,6 +127,15 @@ class ChangesStore {
       this.unlisten = null;
       toasts.error(e);
     }
+  }
+
+  /** Drops the `repo-changed` subscription (App teardown). */
+  stopWatching(): void {
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = null;
+    const off = this.unlisten;
+    this.unlisten = null;
+    off?.();
   }
 
   scheduleRefresh(): void {
@@ -175,7 +192,25 @@ class ChangesStore {
   }
 
   showFullDiff(): Promise<void> {
+    const sel = this.selected;
+    const e = this.entry(sel);
+    this.fullFor = sel && e ? { key: keyOf(sel), sig: signature(e) } : null;
     return this.loadDiff(true);
+  }
+
+  /**
+   * After a status refresh: an unlimited diff the user asked for is kept
+   * while its entry is unchanged (no re-fetch of a huge diff on every
+   * repo-changed); otherwise the diff reloads capped.
+   */
+  private reloadDiffAfterRefresh(): void {
+    const sel = this.selected;
+    const e = this.entry(sel);
+    const keepFull =
+      !!sel && !!e && this.diffFull && this.fullFor?.key === keyOf(sel) && this.fullFor.sig === signature(e);
+    if (keepFull) return;
+    this.fullFor = null;
+    void this.loadDiff(false);
   }
 
   stage(paths: string[]): Promise<void> {

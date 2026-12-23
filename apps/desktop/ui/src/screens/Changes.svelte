@@ -33,6 +33,8 @@
 
   const items = $derived.by<Item[]>(() => {
     const out: Item[] = [];
+    // Headers only once a status exists: no "Changes · 0" while loading.
+    if (!changes.view) return out;
     if (changes.staged.length > 0) {
       out.push({ t: "header", side: "staged", label: "Staged", count: changes.staged.length });
       for (const entry of changes.staged) out.push({ t: "row", side: "staged", entry });
@@ -91,6 +93,8 @@
 
   function onListKeydown(e: KeyboardEvent) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    // Only rows navigate; section buttons (Stage all) keep their own keys.
+    if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
     let delta = 0;
     if (e.key === "ArrowDown") delta = 1;
     else if (e.key === "ArrowUp") delta = -1;
@@ -203,7 +207,21 @@
           </div>
         {/if}
 
-        {#if changes.total === 0 && changes.view}
+        {#if !changes.view}
+          <div class="loading" aria-busy="true" aria-live="polite">
+            <div class="loading-label">Reading status…</div>
+            {#each [0, 1, 2, 3, 4] as i (i)}
+              <div class="skeleton" aria-hidden="true">
+                <span class="sk-box"></span>
+                <span class="sk-letter"></span>
+                <span class="sk-text">
+                  <span class="sk-line" style:width="{[62, 48, 70, 40, 55][i]}%"></span>
+                  <span class="sk-line short" style:width="{[34, 40, 28, 22, 36][i]}%"></span>
+                </span>
+              </div>
+            {/each}
+          </div>
+        {:else if changes.total === 0}
           <div class="clean">
             <EmptyState icon="changes" title="No changes" body="The working tree matches the last commit." />
           </div>
@@ -326,12 +344,10 @@
               {/if}
             {/snippet}
           </DiffView>
-        {:else}
-          <EmptyState
-            icon="file"
-            title={changes.total === 0 ? "Working tree clean" : "No file selected"}
-            body={changes.total === 0 ? "Nothing to commit." : "Select a file to see its changes."}
-          />
+        {:else if changes.view && changes.total === 0}
+          <EmptyState icon="file" title="Working tree clean" body="Nothing to commit." />
+        {:else if changes.view}
+          <EmptyState icon="file" title="No file selected" body="Select a file to see its changes." />
         {/if}
       </section>
     </div>
@@ -479,6 +495,70 @@
     flex: 1;
     min-height: 0;
   }
+  .loading {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 8px 0;
+  }
+  .loading-label {
+    height: 46px;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 8px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-4);
+  }
+  .skeleton {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    margin-bottom: 2px;
+    padding: 0 8px;
+    opacity: 0.7;
+  }
+  .sk-box,
+  .sk-letter,
+  .sk-line {
+    background: var(--surface-raised);
+    border-radius: 4px;
+  }
+  .sk-box {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+  .sk-letter {
+    width: 10px;
+    height: 12px;
+    flex: none;
+    margin-right: 8px;
+  }
+  .sk-text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sk-line {
+    height: 10px;
+  }
+  .sk-line.short {
+    height: 8px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .skeleton {
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
   .section {
     height: 100%;
     display: flex;
@@ -568,7 +648,7 @@
   .lock-tile {
     width: 44px;
     height: 44px;
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     background: var(--lock-theirs-bg);
     color: var(--lock-theirs-text);
     display: grid;

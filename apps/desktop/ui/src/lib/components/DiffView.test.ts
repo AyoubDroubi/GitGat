@@ -88,3 +88,19 @@ describe("DiffView", () => {
     expect(queryByRole("button", { name: "Show full diff" })).toBeNull();
   });
 });
+
+describe("DiffView focus", () => {
+  it("focusBody focuses the binary card when there are no lines, with a focus ring", () => {
+    const { component, container } = render(DiffView, {
+      diff: { path: "a.uasset", kind: { type: "binary", oldSize: 1, newSize: 2, isLfs: true } },
+    });
+    (component as unknown as { focusBody(): void }).focusBody();
+    expect(document.activeElement).toBe(container.querySelector(".binary-card"));
+  });
+
+  it("focusBody focuses the line list when there are lines", () => {
+    const { component, container } = render(DiffView, { diff: textDiff });
+    (component as unknown as { focusBody(): void }).focusBody();
+    expect(document.activeElement).toBe(container.querySelector("[aria-label='Diff lines']"));
+  });
+});

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, resetMock } from "../mock";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MOCK_ROOT, mockCalls, resetMock } from "../mock";
 import type { StatusView } from "../types";
 import { changes } from "./changes.svelte";
 import { repo } from "./repo.svelte";
@@ -63,5 +63,49 @@ describe("changes store", () => {
       "Docs/Levels/مستوى_الكهف.md",
     ]);
     changes.filter = "";
+  });
+});
+
+describe("changes store diff reloads", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("a watcher refresh does not re-fetch an unlimited diff", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await changes.showFullDiff();
+    expect(changes.diffFull).toBe(true);
+    mockCalls.length = 0;
+    await changes.refresh();
+    await Promise.resolve();
+    expect(mockCalls.filter((c) => c.command === "file_diff" && c.args.full === true)).toHaveLength(0);
+    expect(changes.diffFull).toBe(true);
+  });
+
+  it("a changed entry reloads the diff capped", async () => {
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await changes.showFullDiff();
+    mockCalls.length = 0;
+    await changes.stage(["Config/DefaultEngine.ini"]);
+    await vi.waitFor(() =>
+      expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === false)).toBe(true),
+    );
+    expect(mockCalls.some((c) => c.command === "file_diff" && c.args.full === true)).toBe(false);
+    expect(changes.diffFull).toBe(false);
+  });
+});
+
+describe("repo store listeners", () => {
+  it("onOpen returns an unsubscribe", async () => {
+    resetMock();
+    let calls = 0;
+    const off = repo.onOpen(() => calls++);
+    await repo.open(MOCK_ROOT);
+    off();
+    await repo.open(MOCK_ROOT);
+    expect(calls).toBe(1);
   });
 });

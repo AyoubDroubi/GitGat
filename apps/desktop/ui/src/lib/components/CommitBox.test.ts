@@ -66,3 +66,33 @@ describe("CommitBox", () => {
     await vi.waitFor(() => expect(summary.value).toBe(""));
   });
 });
+
+describe("CommitBox with a dialog open", () => {
+  it("Ctrl+Enter does not commit while a <dialog> is open", async () => {
+    const oncommit = vi.fn().mockResolvedValue(true);
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.appendChild(dialog);
+    try {
+      const { getByLabelText } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit });
+      const summary = getByLabelText("Summary");
+      await fireEvent.input(summary, { target: { value: "feat: x" } });
+      await fireEvent.keyDown(dialog, { key: "Enter", ctrlKey: true });
+      expect(oncommit).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it("Ctrl+Enter already handled elsewhere is ignored", async () => {
+    const oncommit = vi.fn().mockResolvedValue(true);
+    const { getByLabelText } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit });
+    const summary = getByLabelText("Summary");
+    await fireEvent.input(summary, { target: { value: "feat: x" } });
+    const stop = (e: Event) => e.preventDefault();
+    summary.addEventListener("keydown", stop);
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    summary.removeEventListener("keydown", stop);
+    expect(oncommit).not.toHaveBeenCalled();
+  });
+});

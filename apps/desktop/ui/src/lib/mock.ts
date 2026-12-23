@@ -151,6 +151,8 @@ let state: MockState = fixture();
 /** Restores the fixture (tests). */
 export function resetMock(): void {
   state = fixture();
+  mockCalls.length = 0;
+  holds.clear();
 }
 
 const DIFFS: Record<string, FileDiff["kind"]> = {
@@ -458,12 +460,41 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
 const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
 
+/** Every call the mock answered, in order (tests inspect and clear it). */
+export const mockCalls: { command: string; args: Record<string, unknown> }[] = [];
+
+const holds = new Map<string, Promise<void>>();
+
+/** Makes `command` wait until the returned release is called (tests). */
+export function holdMock(command: string): () => void {
+  let release!: () => void;
+  holds.set(
+    command,
+    new Promise<void>((r) => {
+      release = () => {
+        holds.delete(command);
+        r();
+      };
+    }),
+  );
+  return release;
+}
+
 /** Answers `command` like the Rust backend would. */
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
+  mockCalls.push({ command, args });
+  const hold = holds.get(command);
+  if (hold) await hold;
   if (DELAY_MS) await new Promise((r) => setTimeout(r, DELAY_MS));
   const handler = handlers[command];
   if (!handler) throw `command ${command} not found`;
   return handler(args);
+}
+
+/** Browser preview: opens the game fixture unless the URL has `?empty`. */
+export function mockAutoOpenPath(): string | null {
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).has("empty")) return null;
+  return MOCK_ROOT;
 }
 
 /** The browser has no folder dialog: "picking" opens the game fixture. */

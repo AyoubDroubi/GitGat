@@ -16,8 +16,11 @@ class RepoStore {
   private openSeq = 0;
 
   /** Called after every successful open (and on close with `null`). */
-  onOpen(listener: OpenListener): void {
+  onOpen(listener: OpenListener): () => void {
     this.listeners.push(listener);
+    return () => {
+      this.listeners = this.listeners.filter((l) => l !== listener);
+    };
   }
 
   async loadRecents(): Promise<void> {

@@ -94,10 +94,17 @@
   let list: { focus(): void } | undefined = $state();
   let body: HTMLDivElement | undefined = $state();
 
-  /** Moves keyboard focus into the diff (Enter in the file list). */
+  /**
+   * Moves keyboard focus into the diff (Enter in the file list): the line
+   * list when there is one, else the binary card / message, else the body.
+   */
   export function focusBody(): void {
-    if (list) list.focus();
-    else body?.focus();
+    if (list) {
+      list.focus();
+      return;
+    }
+    const target = body?.querySelector<HTMLElement>("[data-focus-target]");
+    (target ?? body)?.focus();
   }
 
   const marker = (kind: DiffLine["kind"]) =>
@@ -128,7 +135,7 @@
   {#if !diff}
     <p class="placeholder">{loading ? "Loading diff…" : "Select a file to see its changes."}</p>
   {:else if binary}
-    <div class="binary-card">
+    <div class="binary-card" tabindex="-1" data-focus-target>
       <div class="tile" aria-hidden="true">
         <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
           ><path d="M4 1.8h5.2L12.5 5v9.2H4z" /><path d="M9 1.8V5h3.5" /><path
@@ -165,7 +172,7 @@
       </div>
     {/if}
     {#if text.hunks.length === 0}
-      <p class="placeholder">No line changes (mode, rename or empty file).</p>
+      <p class="placeholder" tabindex="-1" data-focus-target>No line changes (mode, rename or empty file).</p>
     {:else}
       <div class="lines">
         {#if mode === "unified"}
@@ -279,7 +286,12 @@
     display: flex;
     flex-direction: column;
     padding: 12px 0 0;
-    outline: none;
+  }
+  .body:focus-visible,
+  [data-focus-target]:focus-visible,
+  [data-focus-target]:focus {
+    outline: 2px solid var(--signal);
+    outline-offset: -2px;
   }
   .notice-slot {
     padding: 0 20px 12px;
@@ -375,7 +387,7 @@
     width: 44px;
     height: 44px;
     flex: none;
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     background: var(--surface-raised);
     color: var(--text-2);
     display: grid;

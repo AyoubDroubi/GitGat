@@ -36,3 +36,13 @@ describe("EmptyState", () => {
     expect(clicked).toBe(1);
   });
 });
+
+describe("Toast live region", () => {
+  it("uses one live region without nested alerts", () => {
+    toasts.clear();
+    toasts.error({ kind: "x", message: "Broken" });
+    const { container } = render(Toast);
+    expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
+    expect(container.querySelector("[aria-live] [role='alert'], [aria-live] [role='status']")).toBeNull();
+  });
+});

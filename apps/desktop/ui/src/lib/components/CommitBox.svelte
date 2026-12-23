@@ -41,6 +41,9 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
+    // A modal (e.g. the discard confirmation) or a handler that already took
+    // the key wins: never commit behind a dialog.
+    if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       void submit();

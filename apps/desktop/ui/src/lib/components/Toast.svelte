@@ -3,11 +3,12 @@
   import Icon from "./Icon.svelte";
 </script>
 
-<div class="stack" aria-live="polite">
+<!-- One polite live region announces every toast; no nested alert roles. -->
+<div class="stack" aria-live="polite" aria-atomic="false">
   {#each toasts.items as t (t.id)}
-    <div class={["toast", t.tone]} role={t.tone === "error" ? "alert" : "status"}>
+    <div class={["toast", t.tone]}>
       {#if t.tone === "error"}<span class="icon"><Icon name="alert" size={14} /></span>{/if}
-      <span class="msg">{t.message}</span>
+      <span class="msg">{#if t.tone === "error"}<span class="sr-only">Error: </span>{/if}{t.message}</span>
       <button type="button" class="close" aria-label="Dismiss" onclick={() => toasts.dismiss(t.id)}>
         <Icon name="close" size={12} />
       </button>
