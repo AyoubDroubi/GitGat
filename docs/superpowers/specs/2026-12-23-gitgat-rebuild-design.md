@@ -197,7 +197,9 @@ commit/PR.
 
 ### 9.2 Lock model
 
-- Lock = `(repository_id, path, owner_oid, owner_display_name, created_at, note)`.
+- Lock = `(id, repository_id, path, owner_oid, owner_display_name, created_at, confirmed_at, note)`.
+- `id` names one grant. When the owner locks the path again, the lock gets a new `id` and
+  `confirmed_at`, and the rest stays.
 - `path` is repo-relative, forward slashes, case-folded for comparison
   (Windows/UE are case-insensitive), original case kept for display.
 - `owner_oid` is the Entra object ID — never a display name or git `user.name`.
@@ -282,15 +284,17 @@ lock/unlock/force-unlock is appended to an audit table.
 ```
 GET    /v1/repos/{repoId}/locks?path_prefix=&owner=
 POST   /v1/repos/{repoId}/locks            { paths: [...], note? }  → all-or-nothing
-DELETE /v1/repos/{repoId}/locks            { paths: [...] }          → own locks
-POST   /v1/repos/{repoId}/locks/force-unlock { paths, reason }       → admin
+DELETE /v1/repos/{repoId}/locks            { locks: [{ path, id }] } → own locks
+POST   /v1/repos/{repoId}/locks/force-unlock { locks, reason }       → admin
 GET    /v1/repos/{repoId}/events            (SSE)
 POST   /v1/hooks/azure                      (service hook receiver)
 GET    /healthz
 ```
 
 `repoId` is the Azure DevOps repository GUID. Batch lock is atomic: either all
-paths lock or none, and the response names the conflicts.
+paths lock or none, and the response names the conflicts. A release is atomic too and removes only
+the locks it names by `path` and `id`: if a path now holds another lock, nothing is released and the
+answer is `409` `changed` with the current ones.
 
 ### 10.3 Auth
 
