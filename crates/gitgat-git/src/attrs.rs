@@ -20,6 +20,70 @@ fn require_oid(s: &str) -> Result<(), GitError> {
     }
 }
 
+/// Attributes that cannot affect `lockable`. Anything else (including an
+/// unknown name, which might be a macro defined in the tree that expands to
+/// `-lockable`) makes `info/attributes` untrustworthy.
+const HARMLESS_ATTRS: [&[u8]; 13] = [
+    b"text",
+    b"eol",
+    b"crlf",
+    b"diff",
+    b"merge",
+    b"filter",
+    b"binary",
+    b"whitespace",
+    b"export-ignore",
+    b"export-subst",
+    b"delta",
+    b"encoding",
+    b"working-tree-encoding",
+];
+
+/// Byte-level allowlist check of `$GIT_DIR/info/attributes`: every
+/// non-blank, non-comment line must be `pattern attr...` with only
+/// [`HARMLESS_ATTRS`] (optionally `-`/`!` prefixed or `=value`d).
+fn info_attributes_are_harmless(bytes: &[u8]) -> bool {
+    const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
+    for line in bytes.split(|b| *b == 10) {
+        let line = line.trim_ascii();
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        if line.starts_with(b"[attr]") {
+            return false;
+        }
+        // Skip the pattern (possibly a quoted one containing spaces).
+        let rest = if line[0] == b'"' {
+            let mut i = 1;
+            while i < line.len() && line[i] != b'"' {
+                i += if line[i] == 92u8 { 2 } else { 1 };
+            }
+            line.get(i + 1..).unwrap_or(&[])
+        } else {
+            let end = line
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(line.len());
+            &line[end..]
+        };
+        for token in rest
+            .split(u8::is_ascii_whitespace)
+            .filter(|t| !t.is_empty())
+        {
+            let token = token
+                .strip_prefix(b"-")
+                .or_else(|| token.strip_prefix(b"!"))
+                .unwrap_or(token);
+            let name = token.split(|b| *b == b'=').next().unwrap_or(token);
+            if !HARMLESS_ATTRS.contains(&name) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl GitCli {
     /// Absolute path of a file inside the git dir (`rev-parse --git-path`),
     /// e.g. `info/attributes`. The file need not exist.
@@ -133,14 +197,16 @@ impl GitCli {
         // `$GIT_DIR/info/attributes` outranks every tree attribute and cannot
         // be disabled, so a local override means the answer cannot be trusted.
         let info = self.git_path("info/attributes", cancel).await?;
-        if let Ok(text) = std::fs::read_to_string(&info) {
-            let overrides = text.lines().map(str::trim).any(|l| {
-                !l.is_empty()
-                    && !l.starts_with('#')
-                    && (l.starts_with("[attr]") || l.contains(attr))
-            });
-            if overrides {
-                return Err(GitError::AttributesOverridden { file: info });
+        // Fail closed: only "no such file" means "no overrides".
+        match std::fs::read(&info) {
+            Ok(bytes) => {
+                if !info_attributes_are_harmless(&bytes) {
+                    return Err(GitError::AttributesOverridden { file: info });
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(GitError::AttributesUnreadable { file: info, source });
             }
         }
         let mut stdin = Vec::new();

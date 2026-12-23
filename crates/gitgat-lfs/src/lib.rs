@@ -35,39 +35,53 @@ pub async fn lockable_paths(
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let dirs: HashMap<String, String> = git
-        .list_tree_dirs(tree_oid, cancel)
-        .await?
-        .into_iter()
-        .map(|d| (d.to_lowercase(), d))
-        .collect();
-    let query: Vec<String> = paths.iter().map(|p| canonical(&dirs, p)).collect();
+    let mut dirs: HashMap<String, Vec<String>> = HashMap::new();
+    for d in git.list_tree_dirs(tree_oid, cancel).await? {
+        dirs.entry(d.to_lowercase()).or_default().push(d);
+    }
+    // Every candidate spelling of every path goes into one query.
+    let mut query = Vec::new();
+    let mut ranges = Vec::with_capacity(paths.len());
+    for path in paths {
+        let start = query.len();
+        query.extend(candidates(&dirs, path));
+        ranges.push(start..query.len());
+    }
     let values = git
         .check_attr_in_tree(tree_oid, "lockable", &query, cancel)
         .await?;
 
     let mut seen = HashSet::new();
     let mut found = Vec::new();
-    for (path, value) in paths.iter().zip(values) {
-        if value == "set" && seen.insert(path.clone()) {
+    for (path, range) in paths.iter().zip(ranges) {
+        // Lockable if ANY spelling is `set`: ties fail closed.
+        if values[range].iter().any(|v| v == "set") && seen.insert(path.clone()) {
             found.push(path.clone());
         }
     }
     Ok(found)
 }
 
-/// Rewrites the longest directory prefix that exists in the tree to the
-/// tree's spelling; directories not in the tree stay as given.
-fn canonical(dirs: &HashMap<String, String>, path: &RepoPath) -> String {
+/// The path as given, then every tree spelling of its longest directory
+/// prefix that exists in the tree (any case). Directories not in the tree
+/// leave only the given spelling.
+fn candidates(dirs: &HashMap<String, Vec<String>>, path: &RepoPath) -> Vec<String> {
     let full = path.as_str();
+    let mut out = vec![full.to_owned()];
     let mut end = full.len();
     while let Some(slash) = full[..end].rfind('/') {
-        if let Some(dir) = dirs.get(&full[..slash].to_lowercase()) {
-            return format!("{dir}{}", &full[slash..]);
+        if let Some(spellings) = dirs.get(&full[..slash].to_lowercase()) {
+            for dir in spellings {
+                let candidate = format!("{dir}{}", &full[slash..]);
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
+            }
+            break;
         }
         end = slash;
     }
-    full.to_owned()
+    out
 }
 
 /// Sets `lfs.setlockablereadonly=false` in the repository's local config.
@@ -112,14 +126,15 @@ fn apply(full: &Path, read_only: bool) -> io::Result<()> {
         ));
     }
     let mut perms = meta.permissions();
-    if perms.readonly() == read_only {
-        return Ok(());
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // Only the owner write bit; group/other bits are left alone.
+        // Only the owner write bit when clearing the flag; group/other bits
+        // are left alone. Idempotence is judged on the owner bit.
         let mode = perms.mode();
+        if read_only == (mode & 0o222 == 0) && (read_only || mode & 0o200 != 0) {
+            return Ok(());
+        }
         perms.set_mode(if read_only {
             mode & !0o222
         } else {
@@ -127,6 +142,11 @@ fn apply(full: &Path, read_only: bool) -> io::Result<()> {
         });
     }
     #[cfg(not(unix))]
-    perms.set_readonly(read_only);
+    {
+        if perms.readonly() == read_only {
+            return Ok(());
+        }
+        perms.set_readonly(read_only);
+    }
     std::fs::set_permissions(full, perms)
 }

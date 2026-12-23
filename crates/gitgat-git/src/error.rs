@@ -24,6 +24,11 @@ pub enum GitError {
     NoDefaultBranch { hint: &'static str },
     #[error("`{}` overrides lockable attributes and could hide protection", .file.display())]
     AttributesOverridden { file: PathBuf },
+    #[error("cannot read `{}`: {source}", .file.display())]
+    AttributesUnreadable {
+        file: PathBuf,
+        source: std::io::Error,
+    },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("gix error: {0}")]

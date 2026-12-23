@@ -319,3 +319,152 @@ async fn read_only_reports_directories_as_unsupported() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].1.kind(), std::io::ErrorKind::Unsupported);
 }
+
+fn write_info(repo: &TestRepo, bytes: &[u8]) {
+    let info = repo.work.path().join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), bytes).unwrap();
+}
+
+async fn hero_result(repo: &TestRepo) -> Result<Vec<RepoPath>, GitError> {
+    let git = open(repo.work.path()).await;
+    lockable_paths(
+        &git,
+        &tree(&git).await,
+        &[rp("Content/Hero.uasset")],
+        &CancellationToken::new(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn non_utf8_info_attributes_fail_closed() {
+    let repo = repo_with_lockable();
+    write_info(&repo, b"# caf\xe9\n* -lockable\n");
+    assert!(matches!(
+        hero_result(&repo).await,
+        Err(GitError::AttributesOverridden { .. })
+    ));
+}
+
+#[tokio::test]
+async fn macro_reference_in_info_attributes_fails_closed() {
+    let repo = TestRepo::new();
+    repo.write(
+        ".gitattributes",
+        b"[attr]nolock -lockable\n*.uasset lockable\n",
+    );
+    repo.write("Content/Hero.uasset", b"x\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "macro"]);
+    repo.git(&["push", "origin", "main"]);
+    write_info(&repo, b"* nolock\n");
+    assert!(matches!(
+        hero_result(&repo).await,
+        Err(GitError::AttributesOverridden { .. })
+    ));
+}
+
+#[tokio::test]
+async fn harmless_info_attributes_with_bom_and_crlf_still_work() {
+    let repo = repo_with_lockable();
+    write_info(
+        &repo,
+        b"\xef\xbb\xbf# note\r\n\r\n*.txt text eol=lf\r\n\"a b.dat\" -diff merge=binary\r\n",
+    );
+    assert_eq!(hero_result(&repo).await.unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unreadable_info_attributes_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = repo_with_lockable();
+    write_info(&repo, b"*.txt text\n");
+    let file = repo.work.path().join(".git/info/attributes");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read(&file).is_ok(); // running as root
+    let result = hero_result(&repo).await;
+    if !readable {
+        assert!(matches!(result, Err(GitError::AttributesUnreadable { .. })));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn clearing_read_only_checks_the_owner_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("F.uasset");
+    std::fs::write(&file, b"x").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o464)).unwrap();
+    assert!(set_read_only(dir.path(), &[rp("F.uasset")], false).is_empty());
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_ne!(mode & 0o200, 0);
+}
+
+/// Commits a tree holding both `Content/Sub` (lockable `.umap`) and a
+/// differently-cased `content/sub` (no attributes), built with plumbing and a
+/// scratch index so the work tree's case folding cannot interfere.
+fn two_spelling_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("scratch-attrs", b"*.umap lockable\n");
+    repo.write("scratch-file", b"x\n");
+    let attrs = repo
+        .git(&["hash-object", "-w", "scratch-attrs"])
+        .trim()
+        .to_owned();
+    let file = repo
+        .git(&["hash-object", "-w", "scratch-file"])
+        .trim()
+        .to_owned();
+    let idx = repo.work.path().join(".git/scratch-index");
+    let env = [("GIT_INDEX_FILE", idx.to_str().unwrap())];
+    for (path, oid) in [
+        ("Content/Sub/.gitattributes", &attrs),
+        ("Content/Sub/L.umap", &file),
+        ("content/sub/L.umap", &file),
+    ] {
+        repo.git_env(
+            &[
+                "-c",
+                "core.ignorecase=false",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{oid},{path}"),
+            ],
+            &env,
+        );
+    }
+    let tree = repo.git_env(&["write-tree"], &env).trim().to_owned();
+    let commit = repo
+        .git(&["commit-tree", &tree, "-m", "two spellings"])
+        .trim()
+        .to_owned();
+    repo.git(&["update-ref", "refs/remotes/origin/main", &commit]);
+    repo
+}
+
+#[tokio::test]
+async fn directories_differing_only_in_case_keep_every_spelling() {
+    let repo = two_spelling_repo();
+    let git = open(repo.work.path()).await;
+    let paths = [
+        rp("Content/Sub/L.umap"),
+        rp("content/sub/L.umap"),
+        rp("CONTENT/SUB/L.UMAP"),
+    ];
+    for path in &paths {
+        let found = lockable_paths(
+            &git,
+            &tree(&git).await,
+            std::slice::from_ref(path),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1, "{} not lockable", path.as_str());
+        assert_eq!(found[0].as_str(), path.as_str());
+    }
+}
