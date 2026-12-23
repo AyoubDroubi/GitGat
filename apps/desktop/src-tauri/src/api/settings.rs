@@ -224,8 +224,11 @@ fn lockable_patterns(bytes: &[u8]) -> Vec<String> {
         }
         if let Some(rest) = line.strip_prefix("[attr]") {
             let (name, tokens) = split_pattern(rest);
-            if let Some(set) = lockable_effect(tokens, &macros) {
-                macros.retain(|(n, _)| *n != name);
+            // A redefinition replaces the old meaning entirely: one that no
+            // longer mentions `lockable` stops the macro from setting it.
+            let effect = lockable_effect(tokens, &macros);
+            macros.retain(|(n, _)| *n != name);
+            if let Some(set) = effect {
                 macros.push((name, set));
             }
             continue;
@@ -279,6 +282,14 @@ mod tests {
             lockable_patterns(attrs),
             ["Content/My Maps/*.umap", "*.uasset"]
         );
+    }
+
+    #[test]
+    fn a_macro_redefined_without_lockable_no_longer_sets_it() {
+        let attrs = b"[attr]asset lockable\n[attr]asset binary\n*.uasset asset\n";
+        assert!(lockable_patterns(attrs).is_empty());
+        let attrs = b"[attr]asset binary\n[attr]asset lockable\n*.uasset asset\n";
+        assert_eq!(lockable_patterns(attrs), ["*.uasset"]);
     }
 
     #[test]

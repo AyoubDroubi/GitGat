@@ -15,4 +15,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Desktop app (Tauri + Svelte), from `apps/desktop` (the Tauri CLI must run in the folder that contains `src-tauri`):
+
+```
+cd apps/desktop
+npm --prefix ui install
+./ui/node_modules/.bin/tauri dev     # starts `npm run dev:tauri` (Vite on 1420) and the app
+npm --prefix ui test                 # vitest
+npm --prefix ui run check            # svelte-check
+```
+
+`dev:tauri` passes `--bypass-lock`, so a browser preview of the same UI on another port does not stop the app from starting. Port 1420 must be free.
+
 Requires Rust 1.98.1 (pinned by `rust-toolchain.toml`) and Git 2.45 or newer. There are no GitHub Actions; verify locally.

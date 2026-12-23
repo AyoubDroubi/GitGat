@@ -434,8 +434,8 @@
     color: var(--lock-theirs-text);
   }
   .btn.force:disabled {
-    color: var(--lock-theirs-text);
-    opacity: 0.75;
+    border-color: var(--line-strong);
+    color: var(--text-4);
   }
   .banner {
     display: flex;

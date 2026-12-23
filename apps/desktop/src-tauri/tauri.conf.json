@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "work.aldroubi.barrage.gate",
   "build": {
-    "beforeDevCommand": "npm run dev --prefix ../ui",
+    "beforeDevCommand": "npm run dev:tauri --prefix ../ui",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build --prefix ../ui",
     "frontendDist": "../ui/dist"
@@ -16,7 +16,8 @@
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
-        "minHeight": 700
+        "minHeight": 700,
+        "backgroundColor": "#0E1116"
       }
     ],
     "security": {

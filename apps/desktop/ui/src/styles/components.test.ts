@@ -28,3 +28,11 @@ describe("component styles", () => {
     expect(details).toMatch(/overflow-y:\s*auto/);
   });
 });
+
+describe("Locks force unlock", () => {
+  it("reads as inert while disabled (text-4, not the warning colour)", () => {
+    const src = readFileSync(join(SRC, "screens", "Locks.svelte"), "utf8");
+    const rule = src.match(/\.btn\.force:disabled \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/color:\s*var\(--text-4\)/);
+  });
+});

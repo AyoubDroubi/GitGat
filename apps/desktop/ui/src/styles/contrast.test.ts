@@ -90,6 +90,16 @@ const pairs: [string, string, string?][] = [
   ["--diff-deleted-text", "--diff-deleted-bg", "--ground"],
   ["--text", "--diff-added-bg", "--ground"],
   ["--text", "--diff-deleted-bg", "--ground"],
+  // Review round 1: surfaces the Locks/Rail/Branches screens add.
+  ["--signal-hover", "--repo-tile"],
+  ["--lock-theirs-text", "--lock-theirs-row", "--panel"],
+  ["--text", "--lock-theirs-row", "--panel"],
+  ["--text-3", "--lock-theirs-row", "--panel"],
+  ["--text-4", "--lock-theirs-row", "--panel"],
+  ["--lock-theirs-text", "--lock-theirs-bg", "--ground"],
+  ["--lock-mine-text", "--lock-mine-bg", "--row-selected"],
+  ["--lock-theirs-text", "--lock-theirs-bg", "--row-selected"],
+  ["--lock-theirs-text", "--ground"],
 ];
 
 for (const [name, t] of Object.entries(themes)) {
@@ -114,3 +124,17 @@ describe("light theme", () => {
     it(`redefines ${name}`, () => expect(light[name]).toBeDefined());
   }
 });
+
+/** Non-text indicators (WCAG 1.4.11): at least 3:1 against what they sit on. */
+const indicators: [string, string][] = [["--status-off", "--rail"]];
+
+for (const [name, t] of Object.entries(themes)) {
+  describe(`${name} theme non-text contrast`, () => {
+    for (const [fg, bg] of indicators) {
+      it(`${fg} on ${bg} is at least 3:1`, () => {
+        const value = ratio(parse(t[fg]), parse(t[bg]));
+        expect(value, `${fg} ${t[fg]} on ${bg} ${t[bg]} = ${value.toFixed(2)}`).toBeGreaterThanOrEqual(3);
+      });
+    }
+  });
+}
