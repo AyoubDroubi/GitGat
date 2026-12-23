@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::{
     api::repo::join_error,
     error::{ApiError, git_error_kind},
-    state::{AppState, AttributesStamp, LockKey, OpenRepo},
+    state::{AppState, AttributesStamp, Join, LockKey, OpenRepo},
 };
 
 /// Whether lockability could be resolved. Lockability problems never fail the
@@ -38,6 +38,10 @@ pub struct ChangeEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusView {
+    /// Canonical root this view belongs to.
+    pub root: String,
+    /// Open counter; a view older than the UI's current one is stale.
+    pub generation: u64,
     pub entries: Vec<ChangeEntry>,
     pub lockability: LockabilityState,
 }
@@ -85,6 +89,7 @@ async fn resolve_lockable(
         Err(e) => return (HashMap::new(), unavailable(&e)),
     };
     let key = AttributesStamp::read(&repo.info_attributes).map(|attributes| LockKey {
+        root: repo.root.clone(),
         tree: tree.clone(),
         attributes,
     });
@@ -113,8 +118,36 @@ async fn resolve_lockable(
 }
 
 /// Working-tree status with a lockability flag per entry.
+///
+/// Single-flight per repository: while one `git status` runs, further callers
+/// wait; they are then served by exactly one more run that starts after they
+/// arrived (so a change that landed meanwhile is never missed), however many
+/// of them there are.
 pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
+    match state.status_join() {
+        Join::Wait(rx) => rx
+            .await
+            .unwrap_or_else(|_| Err(ApiError::new("internal", "status run was abandoned"))),
+        Join::Lead(mut guard) => {
+            let result = run_status(state).await;
+            loop {
+                let waiters = guard.take_waiters();
+                if waiters.is_empty() {
+                    break;
+                }
+                let again = run_status(state).await;
+                for w in waiters {
+                    let _ = w.send(again.clone());
+                }
+            }
+            result
+        }
+    }
+}
+
+async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     let repo = state.current().await?;
+    state.count_status_run();
     let changes = repo.git.status(&repo.cancel).await?;
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
@@ -132,6 +165,8 @@ pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
         })
         .collect();
     Ok(StatusView {
+        root: repo.root.to_string_lossy().into_owned(),
+        generation: repo.generation,
         entries,
         lockability,
     })
@@ -190,20 +225,19 @@ pub async fn commit(state: &AppState, message: &str) -> Result<String, ApiError>
     Ok(result?)
 }
 
-/// Diff of one file. `max_lines` defaults to 5,000; a larger value (the
-/// "show full diff" action) lifts the cap.
+/// Diff of one file, capped at 5,000 lines unless `full` ("show full diff").
 pub async fn diff(
     state: &AppState,
     path: &str,
     staged: bool,
-    max_lines: Option<usize>,
+    full: bool,
 ) -> Result<FileDiff, ApiError> {
     let repo = state.current().await?;
     let path = RepoPath::parse(path)?;
-    let limit = max_lines.unwrap_or(DEFAULT_MAX_LINES);
+    let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
     Ok(repo
         .git
-        .diff_file_with_limit(&path, staged, Some(limit), &repo.cancel)
+        .diff_file_with_limit(&path, staged, limit, &repo.cancel)
         .await?)
 }
 

@@ -11,7 +11,7 @@ use std::{
 use barrage_gate_lib::{
     AppState,
     api::{changes, repo},
-    watch::watch,
+    watch::{watch, watch_with},
 };
 use barrage_store::Store;
 use serde_json::json;
@@ -104,7 +104,7 @@ async fn commands_without_an_open_repo_fail_with_no_repository() {
         "no_repository"
     );
     assert_eq!(
-        changes::diff(&state, "a.txt", false, None)
+        changes::diff(&state, "a.txt", false, false)
             .await
             .unwrap_err()
             .kind,
@@ -341,27 +341,27 @@ async fn input_errors_have_stable_kinds() {
 }
 
 #[tokio::test]
-async fn diff_honours_the_line_limit() {
+async fn diff_is_capped_unless_full_is_requested() {
     let repo = TestRepo::new();
-    let body: String = (0..50).map(|i| format!("line {i}\n")).collect();
+    let body: String = (0..6000).map(|i| format!("line {i}\n")).collect();
     repo.write("big.txt", body.as_bytes());
     repo.git(&["add", "--", "big.txt"]);
     repo.git(&["commit", "-m", "big"]);
-    let edited: String = (0..50).map(|i| format!("changed {i}\n")).collect();
+    let edited: String = (0..6000).map(|i| format!("changed {i}\n")).collect();
     repo.write("big.txt", edited.as_bytes());
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let full = changes::diff(&state, "big.txt", false, None).await.unwrap();
-    let json = serde_json::to_value(&full).unwrap();
-    assert_eq!(json["kind"]["type"], "text");
-    assert_eq!(json["kind"]["truncated"], false);
-
-    let cut = changes::diff(&state, "big.txt", false, Some(10))
+    let cut = changes::diff(&state, "big.txt", false, false)
         .await
         .unwrap();
     let json = serde_json::to_value(&cut).unwrap();
+    assert_eq!(json["kind"]["type"], "text");
     assert_eq!(json["kind"]["truncated"], true);
+
+    let full = changes::diff(&state, "big.txt", false, true).await.unwrap();
+    let json = serde_json::to_value(&full).unwrap();
+    assert_eq!(json["kind"]["truncated"], false);
 }
 
 #[tokio::test]
@@ -374,7 +374,7 @@ async fn journal_records_commit_without_the_message() {
     changes::commit(&state, "secret-looking message")
         .await
         .unwrap();
-    assert_eq!(state.journal_len(), 1);
+    assert_eq!(state.journal_len().unwrap(), 1);
 }
 
 #[test]
@@ -388,6 +388,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
         json!({"kind": "no_repository", "message": "no repository is open"})
     );
     let ok = changes::StatusView {
+        root: "C:/r".into(),
+        generation: 3,
         entries: vec![changes::ChangeEntry {
             path: "a.txt".into(),
             staged: Some("A".into()),
@@ -401,6 +403,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
     assert_eq!(
         serde_json::to_value(&ok).unwrap(),
         json!({
+            "root": "C:/r",
+            "generation": 3,
             "entries": [{
                 "path": "a.txt", "staged": "A", "unstaged": null,
                 "conflicted": false, "renamedFrom": null, "lockable": false
@@ -455,4 +459,160 @@ fn watcher_emits_within_a_second_of_a_write_and_ignores_git_internals() {
     );
     // Debounced: the burst collapses to one emission.
     assert!(rx.recv_timeout(Duration::from_millis(700)).is_err());
+}
+
+fn git_config(repo: &TestRepo, key: &str) -> String {
+    repo.git(&["config", "--local", "--get", key])
+        .trim()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn open_sets_lfs_lockable_readonly_false_even_over_an_existing_true() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "--local", "lfs.setlockablereadonly", "true"]);
+    let state = state_for(&repo);
+    let summary = repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert_eq!(git_config(&repo, "lfs.setlockablereadonly"), "false");
+    assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+}
+
+#[tokio::test]
+async fn open_summary_has_warnings_and_watching_fields() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    let summary = repo::open(&state, &path_str(&repo)).await.unwrap();
+    let json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(json["warnings"], json!([]));
+    assert_eq!(json["watching"], false);
+}
+
+#[tokio::test]
+async fn start_watching_installs_the_watcher_for_the_current_repo_only() {
+    let first = TestRepo::new();
+    let second = TestRepo::new();
+    let state = state_for(&first);
+    let mut stale = repo::open(&state, &path_str(&first)).await.unwrap();
+    // Another open wins the race before the first one installs its watcher.
+    let mut current = repo::open(&state, &path_str(&second)).await.unwrap();
+
+    repo::start_watching(&state, &mut stale, || {}).await;
+    assert!(
+        !stale.watching,
+        "superseded open must not install a watcher"
+    );
+    assert!(stale.warnings.is_empty());
+
+    repo::start_watching(&state, &mut current, || {}).await;
+    assert!(current.watching);
+    assert!(current.warnings.is_empty());
+}
+
+#[tokio::test]
+async fn status_carries_root_and_a_generation_that_grows_per_open() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    let summary = repo::open(&state, &path_str(&repo)).await.unwrap();
+    let a = changes::status(&state).await.unwrap();
+    assert_eq!(a.root, summary.root);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    let b = changes::status(&state).await.unwrap();
+    assert!(b.generation > a.generation);
+    let json = serde_json::to_value(&b).unwrap();
+    assert!(json["generation"].is_u64());
+    assert!(json["root"].is_string());
+}
+
+#[tokio::test]
+async fn concurrent_status_calls_share_at_most_two_git_status_runs() {
+    let repo = TestRepo::new();
+    repo.write("x.txt", b"x\n");
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    let (a, b, c, d, e) = tokio::join!(
+        changes::status(&state),
+        changes::status(&state),
+        changes::status(&state),
+        changes::status(&state),
+        changes::status(&state),
+    );
+    for r in [a, b, c, d, e] {
+        assert_eq!(r.unwrap().entries.len(), 1);
+    }
+    assert!(
+        state.status_run_count() <= 2,
+        "{}",
+        state.status_run_count()
+    );
+    assert!(state.status_run_count() >= 1);
+}
+
+fn commit_gitignore(repo: &TestRepo, body: &str) {
+    repo.write(".gitignore", body.as_bytes());
+    repo.git(&["add", "--", ".gitignore"]);
+    repo.git(&["commit", "-m", "ignore"]);
+}
+
+#[tokio::test]
+async fn watcher_ignores_top_level_gitignored_directories() {
+    let repo = TestRepo::new();
+    commit_gitignore(&repo, "Saved/\n");
+    std::fs::create_dir_all(repo.work.path().join("Saved")).unwrap();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert!(state.ignores().contains("saved"));
+    assert!(!state.ignores().contains("content"));
+
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_with(
+        repo.work.path(),
+        state.ignores(),
+        move || {
+            let _ = tx.send(());
+        },
+        || {},
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    while rx.try_recv().is_ok() {}
+
+    repo.write("Saved/Logs/editor.log", b"churn\n");
+    assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
+    repo.write("Content/Hero.uasset", b"real\n");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("real change emits");
+}
+
+#[tokio::test]
+async fn gitignore_edit_recomputes_the_ignored_directories() {
+    let repo = TestRepo::new();
+    commit_gitignore(&repo, "Saved/\n");
+    std::fs::create_dir_all(repo.work.path().join("Intermediate")).unwrap();
+    let state = state_for(&repo);
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    assert!(!state.ignores().contains("intermediate"));
+
+    repo.write(".gitignore", b"Saved/\nIntermediate/\n");
+    repo::refresh_ignored(&state).await.unwrap();
+    assert!(state.ignores().contains("intermediate"));
+}
+
+#[test]
+fn watcher_reports_gitignore_edits() {
+    let repo = TestRepo::new();
+    let (tx, rx) = mpsc::channel();
+    let _h = watch_with(
+        repo.work.path(),
+        barrage_gate_lib::watch::IgnoreSet::default(),
+        || {},
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    while rx.try_recv().is_ok() {}
+    repo.write(".gitignore", b"Saved/\n");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect(".gitignore edit reported");
 }

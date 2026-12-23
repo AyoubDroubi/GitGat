@@ -13,7 +13,6 @@ use crate::{
     },
     error::ApiError,
     state::AppState,
-    watch::watch,
 };
 
 /// Event emitted (payload `null`) when the open repository changed on disk.
@@ -25,11 +24,11 @@ pub async fn open_repo(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<RepoSummary, ApiError> {
-    let summary = repo::open(&state, &path).await?;
-    let handle = watch(std::path::Path::new(&summary.root), move || {
+    let mut summary = repo::open(&state, &path).await?;
+    repo::start_watching(&state, &mut summary, move || {
         let _ = app.emit(REPO_CHANGED, ());
-    })?;
-    state.set_watcher(handle);
+    })
+    .await;
     Ok(summary)
 }
 
@@ -68,7 +67,7 @@ pub async fn file_diff(
     state: State<'_, AppState>,
     path: String,
     staged: bool,
-    max_lines: Option<usize>,
+    full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
-    changes::diff(&state, &path, staged, max_lines).await
+    changes::diff(&state, &path, staged, full.unwrap_or(false)).await
 }

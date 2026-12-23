@@ -78,6 +78,42 @@ impl GitCli {
         Ok((!url.is_empty()).then_some(url))
     }
 
+    /// Which of the top-level directories `names` are ignored by `.gitignore`
+    /// (`git check-ignore`; tracked paths never count). Returns the ignored
+    /// names without a trailing slash. Read-only.
+    pub async fn ignored_dirs(
+        &self,
+        names: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stdin = Vec::new();
+        for name in names {
+            stdin.extend_from_slice(name.as_bytes());
+            stdin.push(b'/');
+            stdin.push(0);
+        }
+        let out = run(
+            self.command()
+                .args(["--no-optional-locks", "check-ignore", "--stdin", "-z"])
+                .stdin(stdin),
+            cancel,
+        )
+        .await?;
+        // Exit 1 means "none of them is ignored".
+        if out.code != 0 && out.code != 1 {
+            return Err(out.ensure_success("git check-ignore").unwrap_err().into());
+        }
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).trim_end_matches('/').to_owned())
+            .collect())
+    }
+
     /// Writes one of the known settings to this repository's local config
     /// only (`git config --local`).
     pub async fn set_local_config(

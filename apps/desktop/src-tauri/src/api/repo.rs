@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::ApiError,
     state::{AppState, OpenRepo},
+    watch::{IgnoreSet, watch_with},
 };
 
 /// Journal entries older than this are deleted whenever a repository opens.
@@ -30,6 +31,11 @@ pub struct RepoSummary {
     pub branch: Option<String>,
     pub remote: Option<String>,
     pub default_branch: Option<String>,
+    /// `true` once a file watcher is running for this repository.
+    pub watching: bool,
+    /// Problems that did not stop the repository from opening (kinds such as
+    /// `lfs_config`, `recents`, `watch`, `ignore_scan`).
+    pub warnings: Vec<ApiError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,8 +101,19 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     for (key, value) in state.git_env() {
         git = git.with_env(key, value);
     }
+    let mut warnings = Vec::new();
 
-    // The canonical form (no `\\?\` prefix) is what recents are keyed on.
+    // Barrage Gate applies read-only flags itself; git-lfs must not set them
+    // from working-tree attributes. Best effort: a read-only config must not
+    // keep the repository closed.
+    if let Err(e) = barrage_lfs::configure_repository(&git, &cancel).await {
+        warnings.push(ApiError::new(
+            "lfs_config",
+            format!("could not set lfs.setlockablereadonly=false: {e}"),
+        ));
+    }
+
+    // The canonical form (no `\?\` prefix) is what recents are keyed on.
     let top = git.root().to_path_buf();
     let root = tokio::task::spawn_blocking(move || dunce::canonicalize(&top).unwrap_or(top))
         .await
@@ -120,20 +137,33 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
         .map(|u| redact_url(&u));
     let default_branch = git.default_branch(&cancel).await.ok();
 
-    state
-        .set_repo(OpenRepo {
-            git,
-            root: root.clone(),
-            cancel,
-            info_attributes,
-        })
-        .await;
+    let repo = OpenRepo {
+        git,
+        root: root.clone(),
+        cancel,
+        info_attributes,
+        generation: state.next_generation(),
+    };
+    state.set_repo(repo.clone()).await;
+    if let Err(e) = scan_ignored(&repo, &state.ignores()).await {
+        warnings.push(ApiError::new(
+            "ignore_scan",
+            format!("could not scan ignored folders: {}", e.message),
+        ));
+    }
 
     let store = state.store();
     let recent_root = root.clone();
-    tokio::task::spawn_blocking(move || record_open(&store, &recent_root))
+    let recorded = tokio::task::spawn_blocking(move || record_open(&store, &recent_root))
         .await
-        .map_err(join_error)??;
+        .map_err(join_error)
+        .and_then(|r| r.map_err(ApiError::from));
+    if let Err(e) = recorded {
+        warnings.push(ApiError::new(
+            "recents",
+            format!("could not record the recent repository: {}", e.message),
+        ));
+    }
 
     Ok(RepoSummary {
         root: display(&root),
@@ -141,7 +171,86 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
         branch,
         remote,
         default_branch,
+        watching: false,
+        warnings,
     })
+}
+
+/// Most top-level directories examined for ignore rules.
+const MAX_TOP_LEVEL_DIRS: usize = 2000;
+
+/// Recomputes the top-level gitignored directories into `ignores`.
+async fn scan_ignored(repo: &OpenRepo, ignores: &IgnoreSet) -> Result<(), ApiError> {
+    let root = repo.root.clone();
+    let names = tokio::task::spawn_blocking(move || {
+        let mut names = Vec::new();
+        if let Ok(read) = std::fs::read_dir(&root) {
+            for entry in read.flatten().take(MAX_TOP_LEVEL_DIRS) {
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                if let (true, Some(name)) = (is_dir, entry.file_name().to_str())
+                    && name != ".git"
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names
+    })
+    .await
+    .map_err(join_error)?;
+    let ignored = repo.git.ignored_dirs(&names, &repo.cancel).await?;
+    ignores.set(ignored);
+    Ok(())
+}
+
+/// Recomputes the ignored top-level directories of the open repository
+/// (call after `.gitignore` changed).
+pub async fn refresh_ignored(state: &AppState) -> Result<(), ApiError> {
+    let repo = state.current().await?;
+    scan_ignored(&repo, &state.ignores()).await
+}
+
+/// Starts the file watcher for the repository `summary` describes, unless
+/// another open has replaced it in the meantime. Failure becomes a warning
+/// (`watch`); the repository stays open either way. `on_change` runs from a
+/// background thread after each debounced burst.
+pub async fn start_watching(
+    state: &AppState,
+    summary: &mut RepoSummary,
+    on_change: impl Fn() + Send + 'static,
+) {
+    let repo = match state.current().await {
+        Ok(r) if display(&r.root) == summary.root => r,
+        _ => return, // superseded by a newer open
+    };
+    let ignores = state.ignores();
+    let handle = tokio::runtime::Handle::current();
+    let (rescan_repo, rescan_ignores) = (repo.clone(), ignores.clone());
+    let root = repo.root.clone();
+    let started = tokio::task::spawn_blocking(move || {
+        watch_with(&root, ignores, on_change, move || {
+            let (repo, ignores) = (rescan_repo.clone(), rescan_ignores.clone());
+            handle.spawn(async move {
+                let _ = scan_ignored(&repo, &ignores).await;
+            });
+        })
+    })
+    .await
+    .map_err(join_error)
+    .and_then(|r| r);
+    match started {
+        Ok(watcher) => {
+            // Re-check: an open may have won while the watcher was starting.
+            match state.current().await {
+                Ok(r) if r.generation == repo.generation => {
+                    state.set_watcher(watcher);
+                    summary.watching = true;
+                }
+                _ => {}
+            }
+        }
+        Err(e) => summary.warnings.push(e),
+    }
 }
 
 /// Touches the recents entry (re-using an existing spelling of the same

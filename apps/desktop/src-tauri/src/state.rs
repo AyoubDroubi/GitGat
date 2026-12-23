@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::SystemTime,
 };
@@ -17,7 +17,13 @@ use barrage_store::Store;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::{error::ApiError, watch::WatchHandle};
+use tokio::sync::oneshot;
+
+use crate::{
+    api::changes::StatusView,
+    error::ApiError,
+    watch::{IgnoreSet, WatchHandle},
+};
 
 /// The repository the user has open. Cheap to clone: commands copy it out of
 /// the lock so nothing is held across an `.await`.
@@ -29,6 +35,8 @@ pub struct OpenRepo {
     pub cancel: CancellationToken,
     /// `$GIT_DIR/info/attributes`, part of the lockability cache key.
     pub info_attributes: PathBuf,
+    /// Increases with every open; lets the UI drop results of an older open.
+    pub generation: u64,
 }
 
 /// What `info/attributes` looked like when lockability was resolved.
@@ -57,6 +65,7 @@ impl AttributesStamp {
 /// local `info/attributes` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockKey {
+    pub root: PathBuf,
     pub tree: String,
     pub attributes: AttributesStamp,
 }
@@ -87,6 +96,55 @@ pub struct AppState {
     lockable_queries: AtomicUsize,
     watcher: Mutex<Option<WatchHandle>>,
     git_env: Vec<(OsString, OsString)>,
+    generation: AtomicU64,
+    ignores: IgnoreSet,
+    status_runs: AtomicUsize,
+    flight: Mutex<Flight>,
+}
+
+type StatusResult = Result<StatusView, ApiError>;
+
+#[derive(Default)]
+struct Flight {
+    running: bool,
+    waiters: Vec<oneshot::Sender<StatusResult>>,
+}
+
+/// What a `status` caller does: run git itself, or wait for a run in flight.
+pub(crate) enum Join<'a> {
+    Lead(LeaderGuard<'a>),
+    Wait(oneshot::Receiver<StatusResult>),
+}
+
+/// Held by the caller that runs `git status`; if it is dropped before
+/// finishing, the waiters are released with an error instead of hanging.
+pub(crate) struct LeaderGuard<'a> {
+    flight: &'a Mutex<Flight>,
+    done: bool,
+}
+
+impl LeaderGuard<'_> {
+    /// Callers that arrived during the last run. When there are none the
+    /// flight ends atomically, so the next caller becomes the leader.
+    pub(crate) fn take_waiters(&mut self) -> Vec<oneshot::Sender<StatusResult>> {
+        let mut f = lock(self.flight);
+        let waiters = std::mem::take(&mut f.waiters);
+        if waiters.is_empty() {
+            f.running = false;
+            self.done = true;
+        }
+        waiters
+    }
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let mut f = lock(self.flight);
+            f.running = false;
+            f.waiters.clear();
+        }
+    }
 }
 
 /// Locks a std mutex; a poisoned one still holds consistent data here (every
@@ -105,6 +163,10 @@ impl AppState {
             lockable_queries: AtomicUsize::new(0),
             watcher: Mutex::new(None),
             git_env: Vec::new(),
+            generation: AtomicU64::new(0),
+            ignores: IgnoreSet::default(),
+            status_runs: AtomicUsize::new(0),
+            flight: Mutex::new(Flight::default()),
         }
     }
 
@@ -132,6 +194,42 @@ impl AppState {
             .ok_or_else(ApiError::no_repository)
     }
 
+    /// The generation for the next open.
+    pub(crate) fn next_generation(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Top-level gitignored directories the watcher skips.
+    pub fn ignores(&self) -> IgnoreSet {
+        self.ignores.clone()
+    }
+
+    /// Number of `git status` runs started so far (diagnostic).
+    pub fn status_run_count(&self) -> usize {
+        self.status_runs.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn count_status_run(&self) {
+        self.status_runs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Single-flight: the first caller leads; later callers wait for a run
+    /// that starts after they arrived.
+    pub(crate) fn status_join(&self) -> Join<'_> {
+        let mut f = lock(&self.flight);
+        if f.running {
+            let (tx, rx) = oneshot::channel();
+            f.waiters.push(tx);
+            Join::Wait(rx)
+        } else {
+            f.running = true;
+            Join::Lead(LeaderGuard {
+                flight: &self.flight,
+                done: false,
+            })
+        }
+    }
+
     /// Makes `repo` current, cancelling work on the previous one and dropping
     /// its watcher and lockability cache.
     pub(crate) async fn set_repo(&self, repo: OpenRepo) {
@@ -141,6 +239,7 @@ impl AppState {
         }
         *lock(&self.lock_cache) = LockCache::default();
         *lock(&self.watcher) = None;
+        self.ignores.set(Vec::new());
     }
 
     /// Keeps the watcher of the current repository alive.
@@ -171,8 +270,8 @@ impl AppState {
     }
 
     /// Entries in the operation journal (diagnostic).
-    pub fn journal_len(&self) -> i64 {
-        lock(&self.store).journal_count().unwrap_or(-1)
+    pub fn journal_len(&self) -> Result<i64, ApiError> {
+        Ok(lock(&self.store).journal_count()?)
     }
 
     /// Reconciles the cache with `key` (dropping it on any change) and
