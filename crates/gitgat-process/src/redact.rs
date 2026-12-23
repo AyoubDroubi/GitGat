@@ -42,14 +42,15 @@ fn redact_prefixed_tokens(text: &str) -> String {
     out
 }
 
-/// Masks everything between `http(s)://` and `@` when it contains no `/` or
+/// Masks everything between `http(s)://` (any case) and `@`; for `ssh://` only `user:secret@` (a bare `git@` is not secret) when it contains no `/` or
 /// whitespace. A bare token (no colon) is common for PATs, so the colon is optional.
 fn redact_url_userinfo(text: &str) -> String {
     let mut out = text.to_owned();
-    for scheme in ["https://", "http://"] {
+    for (scheme, colon_required) in [("https://", false), ("http://", false), ("ssh://", true)] {
+        let lower = out.to_ascii_lowercase();
         let mut next = String::with_capacity(out.len());
         let mut pos = 0;
-        while let Some(relative) = out[pos..].find(scheme) {
+        while let Some(relative) = lower[pos..].find(scheme) {
             let start = pos + relative + scheme.len();
             let rest = &out[start..];
             let userinfo_end = rest.find(|c: char| c == '@' || c == '/' || c.is_whitespace());
@@ -58,6 +59,7 @@ fn redact_url_userinfo(text: &str) -> String {
             if let Some(end) = userinfo_end
                 && end > 0
                 && rest[end..].starts_with('@')
+                && (!colon_required || rest[..end].contains(':'))
             {
                 next.push_str(MASK);
                 pos = start + end;
@@ -195,6 +197,13 @@ mod tests {
             clean,
             "remote: https://***@dev.azure.com/org/proj/_git/repo"
         );
+    }
+
+    #[test]
+    fn url_scheme_is_case_insensitive_and_ssh_password_is_masked() {
+        assert_eq!(redact("HTTPS://user:pw@Host/x"), "HTTPS://***@Host/x");
+        assert_eq!(redact("ssh://user:pw@host/x"), "ssh://***@host/x");
+        assert_eq!(redact("SSH://git@host/x"), "SSH://git@host/x");
     }
 
     #[test]

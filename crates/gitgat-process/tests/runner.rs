@@ -318,3 +318,50 @@ async fn dropping_the_future_kills_the_tree() {
         "pid {pid} must be killed when the run future is dropped"
     );
 }
+
+fn assert_pattern(data: &[u8], len: usize) {
+    assert_eq!(data.len(), len, "output length");
+    assert!(
+        data.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8),
+        "output pattern corrupted"
+    );
+}
+
+#[tokio::test]
+async fn large_output_is_complete_and_not_truncated_at_eof() {
+    const LEN: usize = 8 * 1024 * 1024;
+    let out = run(
+        CommandSpec::new(helper(), cwd())
+            .args(["flood", &LEN.to_string(), "0"])
+            .timeout(Duration::from_secs(30)),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("helper runs");
+    assert_pattern(&out.stdout, LEN);
+    assert!(!out.truncated);
+}
+
+#[tokio::test]
+async fn large_tail_survives_a_pipe_holding_grandchild_and_is_flagged() {
+    // The grandchild keeps stdout open for 3 s, so EOF never arrives and the
+    // post-exit idle timeout ends the capture. All 8 MiB must still be read
+    // (the idle timer resets on every chunk) and `truncated` must say that EOF
+    // was not seen.
+    const LEN: usize = 8 * 1024 * 1024;
+    let started = Instant::now();
+    let out = run(
+        CommandSpec::new(helper(), cwd())
+            .args(["flood", &LEN.to_string(), "3000"])
+            .timeout(Duration::from_secs(30)),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("helper runs");
+    assert_pattern(&out.stdout, LEN);
+    assert!(out.truncated, "pipe was held open; EOF was not observed");
+    assert!(
+        started.elapsed() < Duration::from_millis(2900),
+        "idle timeout did not fire"
+    );
+}

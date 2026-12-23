@@ -105,6 +105,10 @@ pub struct Output {
     pub code: i32,
     pub stdout: Vec<u8>,
     pub stderr: String,
+    /// `true` if stdout or stderr was cut off because a surviving descendant held
+    /// the pipe open after the child exited and the pipe then went idle. The data
+    /// may be incomplete: callers that parse stdout must treat this as an error.
+    pub truncated: bool,
 }
 
 impl Output {
@@ -149,7 +153,7 @@ pub enum ProcessError {
 }
 
 enum Outcome {
-    Finished(io::Result<std::process::ExitStatus>),
+    Finished(io::Result<std::process::ExitStatus>, bool),
     TimedOut,
     Cancelled,
 }
@@ -212,34 +216,48 @@ impl Drop for TreeGuard {
     }
 }
 
-/// How long to keep reading a pipe after the direct child has exited. Data the
-/// child wrote is already buffered and arrives immediately; the grace only
-/// matters when a surviving descendant still holds the pipe open (on Windows a
-/// detached grandchild can inherit our pipe handles even with null stdio).
-const POST_EXIT_GRACE: Duration = Duration::from_millis(500);
+/// Once the direct child has exited, a pipe may only stay quiet this long
+/// before we stop reading it. This is an idle timeout: every chunk of data
+/// resets it, so a large tail is never cut. It only fires when a surviving
+/// descendant still holds the pipe open (on Windows a detached grandchild can
+/// inherit our pipe handles even with null stdio).
+const POST_EXIT_IDLE: Duration = Duration::from_millis(500);
 
+/// Reads `pipe` to EOF into `buf`. Returns `true` if it stopped at the
+/// post-exit idle deadline instead of EOF (the capture may be incomplete).
+///
+/// Note: on Windows tokio reads child pipes with a blocking read on a worker
+/// thread. When we stop at the idle deadline the in-flight read is abandoned
+/// but its thread stays parked until the pipe-holding grandchild exits or
+/// closes the pipe; it is harmless and bounded by that process's lifetime.
 async fn drain<R: AsyncRead + Unpin>(
     pipe: &mut Option<R>,
     buf: &mut Vec<u8>,
     exited: &CancellationToken,
-) {
+) -> bool {
     let Some(pipe) = pipe.as_mut() else {
-        return;
+        return false;
     };
-    let deadline = async {
-        exited.cancelled().await;
-        tokio::time::sleep(POST_EXIT_GRACE).await;
-    };
-    tokio::pin!(deadline);
+    let idle = tokio::time::sleep(POST_EXIT_IDLE);
+    tokio::pin!(idle);
+    let mut armed = false;
     loop {
         tokio::select! {
             biased;
             read = pipe.read_buf(buf) => match read {
                 // EOF or a read error just ends the capture; the exit status carries the result.
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+                Ok(0) | Err(_) => return false,
+                Ok(_) => {
+                    if armed {
+                        idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
+                    }
+                }
             },
-            () = &mut deadline => break,
+            () = exited.cancelled(), if !armed => {
+                armed = true;
+                idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
+            }
+            () = &mut idle, if armed => return true,
         }
     }
 }
@@ -252,8 +270,14 @@ async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<Vec
     }
 }
 
-fn finish(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: &[u8]) -> Output {
+fn finish(
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: &[u8],
+    truncated: bool,
+) -> Output {
     Output {
+        truncated,
         code: status.code().unwrap_or(-1),
         stdout,
         stderr: redact(&String::from_utf8_lossy(stderr)),
@@ -294,7 +318,7 @@ pub async fn run(
         let work = async {
             // Wait for the direct child only; the wrapper's own `wait` would
             // also wait for every descendant in the job / group.
-            let (status, (), (), ()) = tokio::join!(
+            let (status, (), cut_out, cut_err) = tokio::join!(
                 async {
                     let status = guard.child.inner_mut().wait().await;
                     exited.cancel();
@@ -304,43 +328,45 @@ pub async fn run(
                 drain(&mut stdout_pipe, &mut stdout, &exited),
                 drain(&mut stderr_pipe, &mut stderr, &exited),
             );
-            status
+            (status, cut_out || cut_err)
         };
         tokio::select! {
             biased;
             () = cancel.cancelled() => Outcome::Cancelled,
             () = tokio::time::sleep(spec.timeout) => Outcome::TimedOut,
-            status = work => Outcome::Finished(status),
+            (status, cut) = work => Outcome::Finished(status, cut),
         }
     };
 
+    let was_cancelled = matches!(outcome, Outcome::Cancelled);
     match outcome {
-        Outcome::Finished(status) => {
+        Outcome::Finished(status, cut) => {
             guard.disarm();
             let status = status.map_err(|source| ProcessError::Io {
                 what: "wait for process".to_owned(),
                 source,
             })?;
-            Ok(finish(status, stdout, &stderr))
+            Ok(finish(status, stdout, &stderr, cut))
         }
-        Outcome::Cancelled => {
-            // Cancel raced with a normal exit: report the finished result.
+        Outcome::Cancelled | Outcome::TimedOut => {
+            // The child may have exited right as the cancel/timeout fired:
+            // report the finished result instead of an error.
             if let Ok(Some(status)) = guard.child.inner_mut().try_wait() {
                 guard.disarm();
                 exited.cancel();
-                tokio::join!(
+                let (cut_out, cut_err) = tokio::join!(
                     drain(&mut stdout_pipe, &mut stdout, &exited),
                     drain(&mut stderr_pipe, &mut stderr, &exited),
                 );
-                return Ok(finish(status, stdout, &stderr));
+                return Ok(finish(status, stdout, &stderr, cut_out || cut_err));
             }
             kill_tree(&mut guard).await;
-            Err(ProcessError::Cancelled)
-        }
-        Outcome::TimedOut => {
-            kill_tree(&mut guard).await;
-            Err(ProcessError::Timeout {
-                after: spec.timeout,
+            Err(if was_cancelled {
+                ProcessError::Cancelled
+            } else {
+                ProcessError::Timeout {
+                    after: spec.timeout,
+                }
             })
         }
     }
