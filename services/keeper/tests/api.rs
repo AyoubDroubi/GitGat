@@ -3,8 +3,9 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Once};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -24,7 +25,38 @@ use tower::ServiceExt;
 const ORG: &str = "contoso";
 const TWO_MIB: usize = 2 * 1024 * 1024;
 
+thread_local! {
+    /// What this test has logged. Each test runs on a thread of its own.
+    static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ThreadLog;
+
+impl io::Write for ThreadLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOG.with_borrow_mut(|log| log.extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One subscriber for the whole binary, in place before any request. One per
+/// test would race over which log statements are enabled.
+fn capture_logs() {
+    static CAPTURING: Once = Once::new();
+    CAPTURING.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(|| ThreadLog)
+            .init();
+    });
+}
+
 fn state(pool: PgPool) -> AppState {
+    capture_logs();
     AppState {
         store: LockStore::new(pool, ORG.into()),
         verifier: Arc::new(FakeVerifier),
@@ -560,31 +592,9 @@ async fn a_stuck_lock_request_gives_503_after_10_seconds() {
     }
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn logs_hold_no_paths_names_tokens_or_ids() {
     let (app, pool) = app().await;
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _capturing = tracing::subscriber::set_default(subscriber);
-
     let body = json!({"paths": ["Secret/Plan.uasset"], "note": "quiet"});
     lock(&app, "omar", body).await;
     let url = format!("{}?path_prefix=Secret", locks_url());
@@ -593,7 +603,7 @@ async fn logs_hold_no_paths_names_tokens_or_ids() {
     pool.close().await;
     call(&app, Method::GET, &locks_url(), "sara", None).await;
 
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let log = String::from_utf8(LOG.take()).unwrap();
     for expected in [
         "method=POST route=\"/v1/repos/{id}/locks\" status=200 duration_ms=",
         "method=GET route=\"/v1/repos/{id}/locks\" status=200",
