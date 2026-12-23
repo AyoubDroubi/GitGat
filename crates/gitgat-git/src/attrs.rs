@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use gitgat_process::run;
 use tokio_util::sync::CancellationToken;
 
 use crate::{GitCli, GitError};
@@ -39,38 +40,91 @@ const HARMLESS_ATTRS: [&[u8]; 13] = [
     b"working-tree-encoding",
 ];
 
-/// Byte-level allowlist check of `$GIT_DIR/info/attributes`: every
-/// non-blank, non-comment line must be `pattern attr...` with only
-/// [`HARMLESS_ATTRS`] (optionally `-`/`!` prefixed or `=value`d).
-fn info_attributes_are_harmless(bytes: &[u8]) -> bool {
+/// git's blank set for attribute files (not `trim_ascii`, which also strips
+/// form feed and vertical tab).
+fn is_blank(b: &u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_blank(mut s: &[u8]) -> &[u8] {
+    while let [first, rest @ ..] = s
+        && is_blank(first)
+    {
+        s = rest;
+    }
+    while let [rest @ .., last] = s
+        && is_blank(last)
+    {
+        s = rest;
+    }
+    s
+}
+
+fn strip_bom(bytes: &[u8]) -> &[u8] {
     const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
-    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    for line in bytes.split(|b| *b == 10) {
-        let line = line.trim_ascii();
-        if line.is_empty() || line[0] == b'#' {
-            continue;
+    bytes.strip_prefix(BOM).unwrap_or(bytes)
+}
+
+/// Non-blank, non-comment lines of an attributes file.
+fn active_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    strip_bom(bytes)
+        .split(|b| *b == b'\n')
+        .map(trim_blank)
+        .filter(|l| !l.is_empty() && l[0] != b'#')
+}
+
+/// Length of a well-formed C-quoted string starting at `line[0] == '"'`
+/// (including both quotes), or `None` when it is unterminated or has an
+/// escape git would reject (git then re-parses the line unquoted).
+fn quoted_len(line: &[u8]) -> Option<usize> {
+    const BACKSLASH: u8 = 0x5c;
+    let mut i = 1;
+    while i < line.len() {
+        match line[i] {
+            b'"' => return Some(i + 1),
+            BACKSLASH => {
+                let next = *line.get(i + 1)?;
+                if matches!(
+                    next,
+                    BACKSLASH | b'"' | b'a' | b'b' | b'f' | b'n' | b'r' | b't' | b'v'
+                ) {
+                    i += 2;
+                } else if (b'0'..=b'3').contains(&next)
+                    && line
+                        .get(i + 2..i + 4)?
+                        .iter()
+                        .all(|d| (b'0'..=b'7').contains(d))
+                {
+                    i += 4;
+                } else {
+                    return None;
+                }
+            }
+            _ => i += 1,
         }
+    }
+    None
+}
+
+/// Byte-level allowlist check of `$GIT_DIR/info/attributes`: every active
+/// line must be `pattern attr...` with only [`HARMLESS_ATTRS`] (optionally
+/// `-`/`!` prefixed or `=value`d).
+fn info_attributes_are_harmless(bytes: &[u8]) -> bool {
+    for line in active_lines(bytes) {
         if line.starts_with(b"[attr]") {
             return false;
         }
         // Skip the pattern (possibly a quoted one containing spaces).
         let rest = if line[0] == b'"' {
-            let mut i = 1;
-            while i < line.len() && line[i] != b'"' {
-                i += if line[i] == 92u8 { 2 } else { 1 };
+            match quoted_len(line) {
+                Some(n) => &line[n..],
+                None => return false,
             }
-            line.get(i + 1..).unwrap_or(&[])
         } else {
-            let end = line
-                .iter()
-                .position(u8::is_ascii_whitespace)
-                .unwrap_or(line.len());
+            let end = line.iter().position(is_blank).unwrap_or(line.len());
             &line[end..]
         };
-        for token in rest
-            .split(u8::is_ascii_whitespace)
-            .filter(|t| !t.is_empty())
-        {
+        for token in rest.split(is_blank).filter(|t| !t.is_empty()) {
             let token = token
                 .strip_prefix(b"-")
                 .or_else(|| token.strip_prefix(b"!"))
@@ -82,6 +136,17 @@ fn info_attributes_are_harmless(bytes: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// `true` if a tree `.gitattributes` defines an `[attr]` macro named like an
+/// allowlisted attribute (which would make "harmless" names unset `lockable`).
+fn redefines_allowlisted_name(bytes: &[u8]) -> bool {
+    active_lines(bytes).any(|line| {
+        line.strip_prefix(b"[attr]").is_some_and(|rest| {
+            let end = rest.iter().position(is_blank).unwrap_or(rest.len());
+            HARMLESS_ATTRS.contains(&&rest[..end])
+        })
+    })
 }
 
 impl GitCli {
@@ -105,6 +170,41 @@ impl GitCli {
             return Err(GitError::Parse("empty --git-path output".to_owned()));
         }
         Ok(self.root().join(line))
+    }
+
+    /// Contents of the root `.gitattributes` blob of a tree; `None` if the
+    /// tree has none.
+    pub async fn tree_root_gitattributes(
+        &self,
+        tree_oid: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<u8>>, GitError> {
+        require_oid(tree_oid)?;
+        let spec = format!("{tree_oid}:.gitattributes");
+        let exists = run(
+            self.command()
+                .args(["rev-parse", "--verify", "-q", "--end-of-options"])
+                .arg(&spec),
+            cancel,
+        )
+        .await?;
+        if exists.code == 1 {
+            return Ok(None);
+        }
+        exists.ensure_success("git rev-parse")?;
+        let out = self
+            .run_ok(
+                self.command().args(["cat-file", "blob"]).arg(&spec),
+                "git cat-file",
+                cancel,
+            )
+            .await?;
+        if out.truncated {
+            return Err(GitError::Parse(
+                "root .gitattributes output was truncated".to_owned(),
+            ));
+        }
+        Ok(Some(out.stdout))
     }
 
     /// Sets a key in this repository's local config only.
@@ -200,7 +300,16 @@ impl GitCli {
         // Fail closed: only "no such file" means "no overrides".
         match std::fs::read(&info) {
             Ok(bytes) => {
-                if !info_attributes_are_harmless(&bytes) {
+                let mut bad = !info_attributes_are_harmless(&bytes);
+                // A trusted tree may redefine an allowlisted name as a macro
+                // (`[attr]text -lockable`); then any active line is suspect.
+                if !bad
+                    && active_lines(&bytes).next().is_some()
+                    && let Some(root) = self.tree_root_gitattributes(tree_oid, cancel).await?
+                {
+                    bad = redefines_allowlisted_name(&root);
+                }
+                if bad {
                     return Err(GitError::AttributesOverridden { file: info });
                 }
             }

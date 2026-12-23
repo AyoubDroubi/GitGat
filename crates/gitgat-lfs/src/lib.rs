@@ -62,9 +62,10 @@ pub async fn lockable_paths(
     Ok(found)
 }
 
-/// The path as given, then every tree spelling of its longest directory
-/// prefix that exists in the tree (any case). Directories not in the tree
-/// leave only the given spelling.
+/// The path as given, then, for every directory prefix that exists in the
+/// tree in any case, each tree spelling of that prefix followed by the rest
+/// of the path as given (linear in the number of spellings, not a product).
+/// Directories not in the tree add nothing.
 fn candidates(dirs: &HashMap<String, Vec<String>>, path: &RepoPath) -> Vec<String> {
     let full = path.as_str();
     let mut out = vec![full.to_owned()];
@@ -77,7 +78,6 @@ fn candidates(dirs: &HashMap<String, Vec<String>>, path: &RepoPath) -> Vec<Strin
                     out.push(candidate);
                 }
             }
-            break;
         }
         end = slash;
     }

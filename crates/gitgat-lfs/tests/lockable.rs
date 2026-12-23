@@ -468,3 +468,115 @@ async fn directories_differing_only_in_case_keep_every_spelling() {
         assert_eq!(found[0].as_str(), path.as_str());
     }
 }
+
+/// Commits a tree made of exactly these `(path, contents)` entries with
+/// plumbing and a scratch index, and points `refs/remotes/origin/main` at it.
+fn plumbing_repo(entries: &[(&str, &str)]) -> TestRepo {
+    let repo = TestRepo::new();
+    let idx = repo.work.path().join(".git/scratch-index2");
+    let env = [("GIT_INDEX_FILE", idx.to_str().unwrap())];
+    for (i, (path, contents)) in entries.iter().enumerate() {
+        let scratch = format!("scratch-{i}");
+        repo.write(&scratch, contents.as_bytes());
+        let oid = repo.git(&["hash-object", "-w", &scratch]).trim().to_owned();
+        repo.git_env(
+            &[
+                "-c",
+                "core.ignorecase=false",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{oid},{path}"),
+            ],
+            &env,
+        );
+    }
+    let tree = repo.git_env(&["write-tree"], &env).trim().to_owned();
+    let commit = repo
+        .git(&["commit-tree", &tree, "-m", "plumbing"])
+        .trim()
+        .to_owned();
+    repo.git(&["update-ref", "refs/remotes/origin/main", &commit]);
+    repo
+}
+
+#[tokio::test]
+async fn a_different_spelling_at_a_shorter_level_is_tried() {
+    let repo = plumbing_repo(&[
+        ("Content/.gitattributes", "*.umap lockable\n"),
+        ("Content/A.txt", "x\n"),
+        ("content/sub/L.umap", "x\n"),
+    ]);
+    let git = open(repo.work.path()).await;
+    for name in ["content/sub/L.umap", "CONTENT/SUB/L.umap"] {
+        let found = lockable_paths(
+            &git,
+            &tree(&git).await,
+            &[rp(name)],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1, "{name} not lockable");
+    }
+}
+
+async fn info_result(info: &[u8]) -> Result<Vec<RepoPath>, GitError> {
+    let repo = repo_with_lockable();
+    write_info(&repo, info);
+    hero_result(&repo).await
+}
+
+#[tokio::test]
+async fn unterminated_or_invalid_quoted_patterns_fail_closed() {
+    for bad in [
+        &b"\"abc -lockable\n"[..],
+        b"\"\x5cq\" -lockable\n",
+        b"\"\x5cq -lockable text=\n",
+    ] {
+        assert!(
+            matches!(
+                info_result(bad).await,
+                Err(GitError::AttributesOverridden { .. })
+            ),
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    assert_eq!(
+        info_result(b"\"a\x5ctb\x5c101.dat\" text\n")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn form_feed_is_not_blank_so_it_cannot_hide_a_line() {
+    assert!(matches!(
+        info_result(b"\x0c# -lockable\n").await,
+        Err(GitError::AttributesOverridden { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_tree_macro_redefining_an_allowlisted_name_fails_closed() {
+    let repo = plumbing_repo(&[(
+        ".gitattributes",
+        "[attr]text -lockable\n*.uasset lockable\n",
+    )]);
+    write_info(&repo, b"# nothing active\n");
+    let git = open(repo.work.path()).await;
+    let paths = [rp("Content/Hero.uasset")];
+    let ok = lockable_paths(&git, &tree(&git).await, &paths, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(ok.len(), 1);
+
+    write_info(&repo, b"* text\n");
+    assert!(matches!(
+        lockable_paths(&git, &tree(&git).await, &paths, &CancellationToken::new()).await,
+        Err(GitError::AttributesOverridden { .. })
+    ));
+}
