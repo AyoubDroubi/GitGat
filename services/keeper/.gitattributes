@@ -1,0 +1,2 @@
+# sqlx checksums migrations byte for byte: same line endings on every machine.
+migrations/*.sql text eol=lf

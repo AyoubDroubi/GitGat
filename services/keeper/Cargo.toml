@@ -1,0 +1,26 @@
+# Keeper is its own workspace with its own Cargo.lock: sqlx and rusqlite (used
+# by Barrage Gate) cannot share one, both claim the native `sqlite3` link.
+[workspace]
+
+[package]
+name = "barrage-keeper"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros"] }
+thiserror = "2.0.24"
+uuid = "1.30.0"
+
+[dev-dependencies]
+postgresql_embedded = { version = "0.22.0", default-features = false, features = ["tokio", "theseus", "tls-rustls-ring"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "sync"] }

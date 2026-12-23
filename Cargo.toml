@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/desktop/src-tauri"]
+# Keeper is its own workspace: sqlx and rusqlite cannot share one lockfile
+# (both claim the native `sqlite3` link).
+exclude = ["services/keeper"]
 
 [workspace.package]
 edition = "2024"
