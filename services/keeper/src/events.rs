@@ -55,6 +55,7 @@ pub enum LockEvent {
         repo: Uuid,
         locks: Vec<LockRow>,
         by: String,
+        by_oid: Uuid,
         reason: String,
     },
 }

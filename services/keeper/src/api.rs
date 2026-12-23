@@ -1,6 +1,7 @@
 //! The HTTP API. A request is judged in order: its token, the caller's access
 //! to the repository, then what it asks for.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +26,8 @@ use crate::events::{self, EventHub, LockEvent, Watch};
 use crate::store::{Actor, LockRow, LockStore};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_PATHS: usize = 5_000;
+/// Paths to lock, or locks to release.
+const MAX_ENTRIES: usize = 5_000;
 const MAX_PATH_BYTES: usize = 1024;
 /// For `note` and `reason`.
 const MAX_TEXT_CHARS: usize = 500;
@@ -129,14 +131,21 @@ struct LockBody {
     note: Option<String>,
 }
 
+/// The lock a caller wants released: the one they saw, not any on its path.
+#[derive(Deserialize)]
+struct Named {
+    path: String,
+    id: Uuid,
+}
+
 #[derive(Deserialize)]
 struct UnlockBody {
-    paths: Vec<String>,
+    locks: Vec<Named>,
 }
 
 #[derive(Deserialize)]
 struct ForceUnlockBody {
-    paths: Vec<String>,
+    locks: Vec<Named>,
     reason: String,
 }
 
@@ -201,10 +210,10 @@ async fn unlock(
     body: Result<Json<UnlockBody>, JsonRejection>,
 ) -> Result<Json<Released>, ApiError> {
     let Json(body) = body?;
-    let paths = repo_paths(&body.paths)?;
+    let locks = named_locks(&body.locks)?;
     let (repo, actor) = (caller.repo, caller.actor());
     let released = to_completion(async move {
-        let released = state.store.unlock(repo, &actor, &paths).await?;
+        let released = state.store.unlock(repo, &actor, &locks).await?;
         if !released.is_empty() {
             state.events.publish(LockEvent::Unlocked {
                 repo,
@@ -226,7 +235,7 @@ async fn force_unlock(
         return Err(ApiError::Forbidden);
     }
     let Json(body) = body?;
-    let paths = repo_paths(&body.paths)?;
+    let locks = named_locks(&body.locks)?;
     let reason = text(body.reason.trim())?.to_owned();
     if reason.is_empty() {
         return Err(ApiError::Invalid("a reason is required"));
@@ -235,13 +244,14 @@ async fn force_unlock(
     let released = to_completion(async move {
         let released = state
             .store
-            .force_unlock(repo, &actor, &paths, &reason)
+            .force_unlock(repo, &actor, &locks, &reason)
             .await?;
         if !released.is_empty() {
             state.events.publish(LockEvent::ForceUnlocked {
                 repo,
                 locks: released.clone(),
                 by: actor.name,
+                by_oid: actor.oid,
                 reason,
             });
         }
@@ -291,13 +301,29 @@ fn repo_path(raw: &str) -> Result<RepoPath, ApiError> {
 
 /// The paths of a request body.
 fn repo_paths(raw: &[String]) -> Result<Vec<RepoPath>, ApiError> {
-    if raw.is_empty() {
-        return Err(ApiError::Invalid("no paths were given"));
-    }
-    if raw.len() > MAX_PATHS {
-        return Err(ApiError::TooLarge);
-    }
+    check_count(raw.len())?;
     raw.iter().map(|path| repo_path(path)).collect()
+}
+
+/// The locks a request body names. One named twice is one entry.
+fn named_locks(raw: &[Named]) -> Result<HashMap<RepoPath, Uuid>, ApiError> {
+    check_count(raw.len())?;
+    let mut locks = HashMap::with_capacity(raw.len());
+    for named in raw {
+        let earlier = locks.insert(repo_path(&named.path)?, named.id);
+        if earlier.is_some_and(|id| id != named.id) {
+            return Err(ApiError::Invalid("a path is named with two ids"));
+        }
+    }
+    Ok(locks)
+}
+
+fn check_count(entries: usize) -> Result<(), ApiError> {
+    match entries {
+        0 => Err(ApiError::Invalid("no paths were given")),
+        1..=MAX_ENTRIES => Ok(()),
+        _ => Err(ApiError::TooLarge),
+    }
 }
 
 /// A `note` or `reason` the database can hold.

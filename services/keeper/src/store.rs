@@ -3,7 +3,7 @@
 //! Who holds a lock is decided by the `locks` unique constraint in Postgres,
 //! never by anything in process memory.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use barrage_core::path::RepoPath;
 use chrono::{DateTime, Utc};
@@ -11,9 +11,6 @@ use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-
-/// Transactions repeated when a lock is released while it is being read.
-const MAX_RETRIES: u32 = 3;
 
 /// Locking and releasing rely on each statement seeing what was committed
 /// before it, so a stricter server default must not apply.
@@ -41,10 +38,18 @@ pub struct Actor {
     pub name: String,
 }
 
-/// A lock row with the id that tells it from a later lock on the same path.
+/// A lock row with the key its path is compared by.
 #[derive(sqlx::FromRow)]
 struct Held {
-    id: Uuid,
+    path_key: String,
+    #[sqlx(flatten)]
+    row: LockRow,
+}
+
+/// A lock row that a lock request wrote.
+#[derive(sqlx::FromRow)]
+struct Written {
+    is_new: bool,
     #[sqlx(flatten)]
     row: LockRow,
 }
@@ -52,12 +57,17 @@ struct Held {
 /// A held lock.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 pub struct LockRow {
+    /// Names this grant. Locking the path again, even by its owner, gives a
+    /// new one, so that a release meant for an older grant does not match.
+    pub id: Uuid,
     /// As first spelled when the lock was taken.
     pub path: String,
     pub owner_oid: Uuid,
     pub owner_name: String,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// When its owner last asked for it.
+    pub confirmed_at: DateTime<Utc>,
 }
 
 /// What [`LockStore::lock`] left the actor holding.
@@ -65,7 +75,7 @@ pub struct LockRow {
 pub struct Taken {
     /// Every requested path's lock.
     pub locks: Vec<LockRow>,
-    /// Those of `locks` that this call took.
+    /// Those of `locks` that did not exist before this call.
     pub new: Vec<LockRow>,
 }
 
@@ -78,6 +88,9 @@ pub enum StoreError {
     Conflict(Vec<LockRow>),
     #[error("some locks belong to someone else")]
     NotOwner(Vec<LockRow>),
+    /// The locks now on paths where a release named another one.
+    #[error("some locks are not the ones named")]
+    Changed(Vec<LockRow>),
     /// The cause stays out of the message: it can describe the connection.
     #[error("the lock database is unavailable")]
     Unavailable(#[from] sqlx::Error),
@@ -132,7 +145,9 @@ impl LockStore {
     }
 
     /// Locks every path, or none of them. Paths the actor already holds keep
-    /// their original row. Spellings that differ only in case are one path.
+    /// their row but for a new `id` and `confirmed_at`: that they were asked for
+    /// again is recorded, and a release that is still under way no longer
+    /// matches. Spellings that differ only in case are one path.
     pub async fn lock(
         &self,
         repo: Uuid,
@@ -142,45 +157,35 @@ impl LockStore {
     ) -> Result<Taken, StoreError> {
         let mut seen = HashSet::new();
         let mut wanted: Vec<&RepoPath> = paths.iter().filter(|p| seen.insert(p.key())).collect();
-        // Every transaction must insert in the same order: two batches that
-        // overlap in opposite orders would otherwise deadlock.
+        // Every transaction must take its rows in the same order: two batches
+        // that overlap in opposite orders would otherwise deadlock.
         wanted.sort_unstable();
-
-        for _ in 0..=MAX_RETRIES {
-            if let Some(taken) = self.try_lock(repo, actor, &wanted, note).await? {
-                return Ok(taken);
-            }
-        }
-        Err(StoreError::Unavailable(sqlx::Error::Protocol(
-            "a requested lock was released during every attempt".into(),
-        )))
-    }
-
-    /// One transaction. `None` means a lock in the way was released before it
-    /// could be read, so nothing was taken and the caller should try again.
-    async fn try_lock(
-        &self,
-        repo: Uuid,
-        actor: &Actor,
-        wanted: &[&RepoPath],
-        note: Option<&str>,
-    ) -> Result<Option<Taken>, StoreError> {
         let paths: Vec<&str> = wanted.iter().map(|p| p.as_str()).collect();
         let keys: Vec<&str> = wanted.iter().map(|p| p.key()).collect();
         // Dropping the transaction on any early return rolls it back.
         let mut tx = self.pool.begin_with(BEGIN).await?;
         self.require_repository(&mut tx, repo).await?;
 
-        // Waits for any transaction that is inserting one of the same keys.
-        let inserted: Vec<Uuid> = sqlx::query_scalar(
-            "insert into locks \
-             (id, organization_id, repository_id, path, path_key, owner_oid, owner_name, note) \
-             select gen_random_uuid(), $1, $2, t.path, t.path_key, $3, $4, $5 \
-             from unnest($6::text[], $7::text[]) \
-             with ordinality as t(path, path_key, position) \
-             order by t.position \
-             on conflict (repository_id, path_key) do nothing \
-             returning id",
+        // A row is new if it got the id proposed for it: an update makes another.
+        // The clock is read once the row is locked, so that a wait counts too.
+        let written: Vec<Written> = sqlx::query_as(
+            "with wanted as materialized ( \
+               select gen_random_uuid() as id, path, path_key, position \
+               from unnest($6::text[], $7::text[]) \
+               with ordinality as t(path, path_key, position) \
+             ), written as ( \
+               insert into locks \
+               (id, organization_id, repository_id, path, path_key, owner_oid, owner_name, note) \
+               select id, $1, $2, path, path_key, $3, $4, $5 from wanted \
+               order by position \
+               on conflict (repository_id, path_key) do update \
+               set id = gen_random_uuid(), confirmed_at = clock_timestamp() \
+               where locks.owner_oid = excluded.owner_oid \
+               returning * \
+             ) \
+             select id, path, owner_oid, owner_name, note, created_at, confirmed_at, \
+             id in (select wanted.id from wanted) as is_new \
+             from written order by path_key",
         )
         .bind(&self.organization_id)
         .bind(repo)
@@ -192,30 +197,36 @@ impl LockStore {
         .fetch_all(&mut *tx)
         .await?;
 
-        // Read committed: this sees what the transactions waited for left behind.
-        let rows: Vec<Held> = sqlx::query_as(
-            "select id, path, owner_oid, owner_name, note, created_at from locks \
-             where organization_id = $1 and repository_id = $2 and path_key = any($3) \
-             order by path_key",
-        )
-        .bind(&self.organization_id)
-        .bind(repo)
-        .bind(&keys)
-        .fetch_all(&mut *tx)
-        .await?;
-
-        let others: Vec<LockRow> = rows
-            .iter()
-            .filter(|held| held.row.owner_oid != actor.oid)
-            .map(|held| held.row.clone())
-            .collect();
-        if !others.is_empty() {
+        if written.len() < keys.len() {
+            // `do update` has locked the rows its condition left alone too, so
+            // none of them can be released before it is read here.
+            let others: Vec<LockRow> = sqlx::query_as(
+                "select id, path, owner_oid, owner_name, note, created_at, confirmed_at \
+                 from locks \
+                 where organization_id = $1 and repository_id = $2 and path_key = any($3) \
+                 and owner_oid <> $4 \
+                 order by path_key",
+            )
+            .bind(&self.organization_id)
+            .bind(repo)
+            .bind(&keys)
+            .bind(actor.oid)
+            .fetch_all(&mut *tx)
+            .await?;
+            if others.is_empty() {
+                return Err(StoreError::Unavailable(sqlx::Error::Protocol(
+                    "a requested lock was not written".into(),
+                )));
+            }
             return Err(StoreError::Conflict(others));
         }
-        if rows.len() < keys.len() {
-            return Ok(None);
-        }
 
+        let new: Vec<LockRow> = written
+            .iter()
+            .filter(|written| written.is_new)
+            .map(|written| written.row.clone())
+            .collect();
+        let ids: Vec<Uuid> = new.iter().map(|row| row.id).collect();
         sqlx::query(
             "insert into audit_events \
              (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name) \
@@ -227,18 +238,12 @@ impl LockStore {
         .bind(repo)
         .bind(actor.oid)
         .bind(&actor.name)
-        .bind(&inserted)
+        .bind(&ids)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        let inserted: HashSet<Uuid> = inserted.into_iter().collect();
-        let new = rows
-            .iter()
-            .filter(|held| inserted.contains(&held.id))
-            .map(|held| held.row.clone())
-            .collect();
-        let locks = rows.into_iter().map(|held| held.row).collect();
-        Ok(Some(Taken { locks, new }))
+        let locks = written.into_iter().map(|written| written.row).collect();
+        Ok(Taken { locks, new })
     }
 
     /// Locks in `path_key` byte order, optionally only those at or under
@@ -257,7 +262,7 @@ impl LockStore {
         let mut connection = self.pool.acquire().await?;
         self.require_repository(&mut connection, repo).await?;
         let rows = sqlx::query_as(
-            "select path, owner_oid, owner_name, note, created_at from locks \
+            "select id, path, owner_oid, owner_name, note, created_at, confirmed_at from locks \
              where organization_id = $1 and repository_id = $2 \
              and ($3::text is null or path_key = $3 or starts_with(path_key, $3 || '/')) \
              and ($4::uuid is null or owner_oid = $4) \
@@ -272,27 +277,29 @@ impl LockStore {
         Ok(rows)
     }
 
-    /// Releases the actor's locks and returns them. Paths nobody holds are
-    /// ignored. If any path is someone else's, nothing is released.
+    /// Releases the actor's `locks`, each named by its path and id, and returns
+    /// them. Paths nobody holds are ignored. If any path is someone else's, or
+    /// holds another lock than the one named, nothing is released.
     pub async fn unlock(
         &self,
         repo: Uuid,
         actor: &Actor,
-        paths: &[RepoPath],
+        locks: &HashMap<RepoPath, Uuid>,
     ) -> Result<Vec<LockRow>, StoreError> {
-        self.release(repo, actor, paths, None).await
+        self.release(repo, actor, locks, None).await
     }
 
-    /// Releases the paths' locks whoever owns them, and audits who did and why.
+    /// Releases `locks` whoever owns them, and audits who did and why. If any
+    /// path holds another lock than the one named, nothing is released.
     /// The caller must already have checked that the actor is an admin.
     pub async fn force_unlock(
         &self,
         repo: Uuid,
         actor: &Actor,
-        paths: &[RepoPath],
+        locks: &HashMap<RepoPath, Uuid>,
         reason: &str,
     ) -> Result<Vec<LockRow>, StoreError> {
-        self.release(repo, actor, paths, Some(reason)).await
+        self.release(repo, actor, locks, Some(reason)).await
     }
 
     /// One transaction. A `force_reason` makes it a forced release.
@@ -300,17 +307,19 @@ impl LockStore {
         &self,
         repo: Uuid,
         actor: &Actor,
-        paths: &[RepoPath],
+        locks: &HashMap<RepoPath, Uuid>,
         force_reason: Option<&str>,
     ) -> Result<Vec<LockRow>, StoreError> {
-        let keys: Vec<&str> = paths.iter().map(RepoPath::key).collect();
+        let keys: Vec<&str> = locks.keys().map(RepoPath::key).collect();
         let mut tx = self.pool.begin_with(BEGIN).await?;
         self.require_repository(&mut tx, repo).await?;
 
-        // The row locks keep each owner as read until the commit. They are
-        // taken in byte order, the order `lock` inserts in.
+        // The row locks keep each row as read until the commit, and a row that
+        // had to be waited for is read as it is by then. They are taken in byte
+        // order, as `lock` does.
         let held: Vec<Held> = sqlx::query_as(
-            "select id, path, owner_oid, owner_name, note, created_at from locks \
+            "select id, path, path_key, owner_oid, owner_name, note, created_at, confirmed_at \
+             from locks \
              where organization_id = $1 and repository_id = $2 and path_key = any($3) \
              order by path_key for update",
         )
@@ -330,9 +339,18 @@ impl LockStore {
                 return Err(StoreError::NotOwner(others));
             }
         }
+        let named: HashMap<&str, Uuid> = locks.iter().map(|(path, id)| (path.key(), *id)).collect();
+        let changed: Vec<LockRow> = held
+            .iter()
+            .filter(|held| named.get(held.path_key.as_str()) != Some(&held.row.id))
+            .map(|held| held.row.clone())
+            .collect();
+        if !changed.is_empty() {
+            return Err(StoreError::Changed(changed));
+        }
 
         // By id: a lock taken on the same path since the select stays.
-        let ids: Vec<Uuid> = held.iter().map(|held| held.id).collect();
+        let ids: Vec<Uuid> = held.iter().map(|held| held.row.id).collect();
         sqlx::query(
             "insert into audit_events \
              (organization_id, repository_id, kind, path, path_key, actor_oid, actor_name, \

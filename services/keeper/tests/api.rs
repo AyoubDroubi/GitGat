@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const ORG: &str = "contoso";
 const TWO_MIB: usize = 2 * 1024 * 1024;
@@ -89,15 +90,12 @@ fn force_url() -> String {
 /// The four lock routes of a repository, each with a body it would accept.
 fn routes(repo: &str) -> [(Method, String, Option<Value>); 4] {
     let locks = format!("/v1/repos/{repo}/locks");
+    let release = json!({"locks": [{"path": "a", "id": Uuid::nil()}], "reason": "why"});
     [
         (Method::GET, locks.clone(), None),
         (Method::POST, locks.clone(), Some(json!({"paths": ["a"]}))),
-        (Method::DELETE, locks.clone(), Some(json!({"paths": ["a"]}))),
-        (
-            Method::POST,
-            format!("{locks}/force-unlock"),
-            Some(json!({"paths": ["a"], "reason": "why"})),
-        ),
+        (Method::DELETE, locks.clone(), Some(release.clone())),
+        (Method::POST, format!("{locks}/force-unlock"), Some(release)),
     ]
 }
 
@@ -143,6 +141,34 @@ async fn lock(app: &Router, token: &str, body: Value) -> (StatusCode, Value) {
     call(app, Method::POST, &locks_url(), token, Some(body)).await
 }
 
+/// The body of a release of the locks on `paths` as they are now. A path that
+/// nobody holds gets an id no lock has. The reason only matters to a forced one.
+async fn release_of(app: &Router, paths: &[&str]) -> Value {
+    let (status, listed) = call(app, Method::GET, &locks_url(), "admin", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let rows = listed["locks"].as_array().unwrap();
+    let id = |path: &str| {
+        rows.iter()
+            .find(|row| row["path"].as_str().unwrap().eq_ignore_ascii_case(path))
+            .map_or(json!(Uuid::nil()), |row| row["id"].clone())
+    };
+    let locks: Vec<Value> = paths
+        .iter()
+        .map(|path| json!({"path": path, "id": id(path)}))
+        .collect();
+    json!({"locks": locks, "reason": "why"})
+}
+
+/// A body for any change of `paths`, whatever they are.
+fn any_change(paths: &[impl AsRef<str>]) -> Value {
+    let paths: Vec<&str> = paths.iter().map(AsRef::as_ref).collect();
+    let locks: Vec<Value> = paths
+        .iter()
+        .map(|path| json!({"path": path, "id": Uuid::nil()}))
+        .collect();
+    json!({"paths": paths, "locks": locks, "reason": "why"})
+}
+
 /// Asserts an error answer in the envelope, without conflicts.
 #[track_caller]
 fn assert_error((status, body): &(StatusCode, Value), expected: StatusCode, code: &str) {
@@ -185,16 +211,23 @@ async fn lock_list_unlock_round_trip() {
     assert_eq!(row["owner_name"], "Sara");
     assert_eq!(row["note"], "rig");
     assert!(row["created_at"].is_string());
+    assert_eq!(row["confirmed_at"], row["created_at"]);
+    assert!(Uuid::parse_str(row["id"].as_str().unwrap()).is_ok());
 
     // Asking again, with one more file, still lists everything asked for.
     let again = lock(&app, "sara", json!({"paths": ["content/hero.uasset", "b"]})).await;
     assert_eq!(paths_of(&again.1["locks"]), ["b", "Content/Hero.uasset"]);
-    assert_eq!(again.1["locks"][1], *row);
+    let mut confirmed = again.1["locks"][1].clone();
+    for field in ["id", "confirmed_at"] {
+        assert_ne!(confirmed[field], row[field], "{field}");
+        confirmed[field] = row[field].clone();
+    }
+    assert_eq!(confirmed, *row);
 
     let listed = call(&app, Method::GET, &locks_url(), "omar", None).await;
     assert_eq!(listed, (StatusCode::OK, again.1.clone()));
 
-    let wanted = json!({"paths": ["content/HERO.uasset", "b", "nothing"]});
+    let wanted = release_of(&app, &["content/HERO.uasset", "b", "nothing"]).await;
     let released = call(&app, Method::DELETE, &locks_url(), "sara", Some(wanted)).await;
     assert_eq!(released.0, StatusCode::OK);
     assert_eq!(released.1["released"], again.1["locks"]);
@@ -217,12 +250,57 @@ async fn conflict_is_409_and_names_the_owner() {
 async fn releasing_someone_elses_lock_is_403_with_the_conflicts() {
     let (app, pool) = app().await;
     lock(&app, "omar", json!({"paths": ["b"]})).await;
-    let wanted = json!({"paths": ["b"]});
+    let wanted = release_of(&app, &["b"]).await;
     let (status, body) = call(&app, Method::DELETE, &locks_url(), "sara", Some(wanted)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"]["code"], "not_owner");
     assert_eq!(body["error"]["conflicts"][0]["owner_name"], "Omar");
     assert_eq!(held(&pool).await, 1);
+}
+
+#[tokio::test]
+async fn releasing_a_lock_that_changed_is_409_with_the_current_ones() {
+    let (app, pool) = app().await;
+    lock(&app, "sara", json!({"paths": ["a", "b"]})).await;
+    let seen = release_of(&app, &["a", "b"]).await;
+    let again = lock(&app, "sara", json!({"paths": ["b"]})).await;
+    for (method, url, token) in [
+        (Method::DELETE, locks_url(), "sara"),
+        (Method::POST, force_url(), "admin"),
+    ] {
+        let (status, body) = call(&app, method, &url, token, Some(seen.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "changed");
+        assert_eq!(body["error"]["conflicts"], again.1["locks"]);
+    }
+    assert_eq!(held(&pool).await, 2);
+}
+
+#[tokio::test]
+async fn a_release_names_every_lock_by_path_and_id_once() {
+    let (app, pool) = app().await;
+    lock(&app, "admin", json!({"paths": ["a"]})).await;
+    let named = release_of(&app, &["a"]).await["locks"][0].clone();
+    let id = &named["id"];
+    for locks in [
+        json!([{"path": "a"}]),
+        json!([{"id": id}]),
+        json!([{"path": "a", "id": null}]),
+        json!([{"path": "a", "id": "junk"}]),
+        json!(["a"]),
+        json!([named, {"path": "A", "id": Uuid::nil()}]),
+    ] {
+        for (method, url) in [(Method::DELETE, locks_url()), (Method::POST, force_url())] {
+            let body = json!({"locks": locks, "paths": ["a"], "reason": "why"});
+            let outcome = call(&app, method, &url, "admin", Some(body)).await;
+            assert_error(&outcome, StatusCode::BAD_REQUEST, "invalid_request");
+        }
+    }
+    assert_eq!(held(&pool).await, 1);
+    let twice = json!({"locks": [named, {"path": "A", "id": id}]});
+    let (status, body) = call(&app, Method::DELETE, &locks_url(), "admin", Some(twice)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(paths_of(&body["released"]), ["a"]);
 }
 
 #[tokio::test]
@@ -286,7 +364,7 @@ async fn no_access_and_unknown_repository_look_the_same() {
     }
     // Without access, bad input is not looked at.
     for (method, url, _) in routes(&REPO.to_string()) {
-        let body = json!({"paths": "junk"});
+        let body = json!({"paths": "junk", "locks": "junk"});
         let outcome = call(&app, method, &url, "stranger", Some(body)).await;
         assert_eq!(outcome, not_found, "{url}");
     }
@@ -301,9 +379,9 @@ async fn reader_cannot_force_unlock() {
     let (app, pool) = app().await;
     lock(&app, "omar", json!({"paths": ["a"]})).await;
     for body in [
-        json!({"paths": ["a"], "reason": "mine now"}),
+        release_of(&app, &["a"]).await,
         // Refused before the body is judged.
-        json!({"paths": []}),
+        json!({"locks": []}),
     ] {
         let outcome = call(&app, Method::POST, &force_url(), "sara", Some(body)).await;
         assert_error(&outcome, StatusCode::FORBIDDEN, "forbidden");
@@ -315,7 +393,8 @@ async fn reader_cannot_force_unlock() {
 async fn an_admin_can_force_unlock() {
     let (app, pool) = app().await;
     lock(&app, "omar", json!({"paths": ["a"]})).await;
-    let body = json!({"paths": ["A"], "reason": "  on leave \n"});
+    let mut body = release_of(&app, &["A"]).await;
+    body["reason"] = json!("  on leave \n");
     let (status, body) = call(&app, Method::POST, &force_url(), "admin", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["released"][0]["owner_oid"], OMAR.to_string());
@@ -332,19 +411,24 @@ async fn an_admin_can_force_unlock() {
 async fn blank_reason_is_rejected() {
     let (app, pool) = app().await;
     lock(&app, "omar", json!({"paths": ["a"]})).await;
-    for body in [
-        json!({"paths": ["a"], "reason": "   "}),
-        json!({"paths": ["a"], "reason": ""}),
-        json!({"paths": ["a"], "reason": null}),
-        json!({"paths": ["a"]}),
-        json!({"paths": ["a"], "reason": "a\u{0}b"}),
-        json!({"paths": ["a"], "reason": "é".repeat(501)}),
+    let mut body = release_of(&app, &["a"]).await;
+    let without = json!({"locks": body["locks"]});
+    let outcome = call(&app, Method::POST, &force_url(), "admin", Some(without)).await;
+    assert_error(&outcome, StatusCode::BAD_REQUEST, "invalid_request");
+    for reason in [
+        json!("   "),
+        json!(""),
+        json!(null),
+        json!("a\u{0}b"),
+        json!("é".repeat(501)),
     ] {
+        body["reason"] = reason;
+        let body = body.clone();
         let outcome = call(&app, Method::POST, &force_url(), "admin", Some(body)).await;
         assert_error(&outcome, StatusCode::BAD_REQUEST, "invalid_request");
     }
     assert_eq!(held(&pool).await, 1);
-    let body = json!({"paths": ["a"], "reason": format!(" {} ", "é".repeat(500))});
+    body["reason"] = json!(format!(" {} ", "é".repeat(500)));
     let outcome = call(&app, Method::POST, &force_url(), "admin", Some(body)).await;
     assert_eq!(outcome.0, StatusCode::OK);
 }
@@ -356,18 +440,18 @@ async fn bad_paths_are_rejected() {
     // 1,026 bytes in 513 characters.
     let wide = "é".repeat(513);
     for paths in [
-        json!(["../x"]),
-        json!(["C:/x"]),
-        json!(["/x"]),
-        json!([""]),
-        json!([]),
-        json!(["a\u{0}b"]),
-        json!(["fine", "../x"]),
-        json!([long]),
-        json!([wide]),
+        &["../x"][..],
+        &["C:/x"],
+        &["/x"],
+        &[""],
+        &[],
+        &["a\u{0}b"],
+        &["fine", "../x"],
+        &[&long],
+        &[&wide],
     ] {
         for (method, url, _) in routes(&REPO.to_string()).into_iter().skip(1) {
-            let body = json!({"paths": paths, "reason": "why"});
+            let body = any_change(paths);
             let outcome = call(&app, method, &url, "admin", Some(body)).await;
             assert_error(&outcome, StatusCode::BAD_REQUEST, "invalid_request");
         }
@@ -382,7 +466,7 @@ async fn limits_are_enforced() {
     let (app, pool) = app().await;
     let too_many: Vec<String> = (0..5001).map(|i| format!("f{i}")).collect();
     for (method, url, _) in routes(&REPO.to_string()).into_iter().skip(1) {
-        let body = json!({"paths": too_many, "reason": "why"});
+        let body = any_change(&too_many);
         let outcome = call(&app, method, &url, "admin", Some(body)).await;
         assert_error(&outcome, StatusCode::PAYLOAD_TOO_LARGE, "too_large");
     }
@@ -395,6 +479,9 @@ async fn limits_are_enforced() {
     let most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
     assert_eq!(most.0, StatusCode::OK);
     assert_eq!(held(&pool).await, 5000);
+    let body = any_change(&too_many[..5000]);
+    let most = call(&app, Method::DELETE, &locks_url(), "admin", Some(body)).await;
+    assert_eq!(most.0, StatusCode::FORBIDDEN);
     let note = "é".repeat(500);
     let noted = lock(&app, "sara", json!({"paths": ["noted"], "note": note})).await;
     assert_eq!(noted.1["locks"][0]["note"], note);
@@ -425,13 +512,14 @@ async fn a_body_over_2_mib_is_413() {
 #[tokio::test]
 async fn unreadable_bodies_use_the_envelope() {
     let (app, pool) = app().await;
+    let valid = any_change(&["a"]).to_string();
     for (content_type, body) in [
         (Some("application/json"), "{"),
         (Some("application/json"), ""),
-        (Some("application/json"), r#"{"paths":"a"}"#),
+        (Some("application/json"), r#"{"paths":"a","locks":"a"}"#),
         (Some("application/json"), r#"{"note":"x"}"#),
-        (Some("text/plain"), r#"{"paths":["a"],"reason":"why"}"#),
-        (None, r#"{"paths":["a"],"reason":"why"}"#),
+        (Some("text/plain"), &valid),
+        (None, &valid),
     ] {
         for (method, url, _) in routes(&REPO.to_string()).into_iter().skip(1) {
             let mut request = Request::builder()
@@ -441,7 +529,8 @@ async fn unreadable_bodies_use_the_envelope() {
             if let Some(content_type) = content_type {
                 request = request.header(header::CONTENT_TYPE, content_type);
             }
-            let (status, _, answered) = answer(&app, request.body(body.into()).unwrap()).await;
+            let (status, _, answered) =
+                answer(&app, request.body(body.to_owned().into()).unwrap()).await;
             assert_error(
                 &(status, answered),
                 StatusCode::BAD_REQUEST,
@@ -699,6 +788,7 @@ async fn a_stuck_statement_is_503_and_gives_its_connection_back() {
     state.store.enroll(REPO, "game").await.unwrap();
     let app = router(state);
     lock(&app, "sara", json!({"paths": ["a"]})).await;
+    let wanted = release_of(&app, &["a"]).await;
     let mut hold = pool.begin().await.unwrap();
     sqlx::query("select 1 from locks for update")
         .execute(&mut *hold)
@@ -706,7 +796,6 @@ async fn a_stuck_statement_is_503_and_gives_its_connection_back() {
         .unwrap();
 
     let started = Instant::now();
-    let wanted = json!({"paths": ["a"]});
     let outcome = call(&app, Method::DELETE, &locks_url(), "sara", Some(wanted)).await;
     let took = started.elapsed();
     assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
@@ -771,10 +860,11 @@ async fn watched() -> (Router, PgPool, broadcast::Receiver<Arc<LockEvent>>) {
 }
 
 /// One request of each kind that changes something, and the event it makes.
-fn changes() -> [(Method, String, &'static str, Value, &'static str); 3] {
+/// They release `a` and `b` as `app` has them now.
+async fn changes(app: &Router) -> [(Method, String, &'static str, Value, &'static str); 3] {
+    let a = release_of(app, &["a"]).await;
+    let b = release_of(app, &["b"]).await;
     let c = json!({"paths": ["c"]});
-    let b = json!({"paths": ["b"]});
-    let a = json!({"paths": ["a"], "reason": "why"});
     [
         (Method::POST, locks_url(), "sara", c, "locked"),
         (Method::DELETE, locks_url(), "sara", b, "unlocked"),
@@ -790,7 +880,7 @@ fn send(app: &Router, request: Request<Body>) -> JoinHandle<(StatusCode, HeaderM
 #[tokio::test]
 async fn an_abandoned_change_is_still_announced() {
     let (app, pool, mut events) = watched().await;
-    for (method, url, token, body, kind) in changes() {
+    for (method, url, token, body, kind) in changes(&app).await {
         let hold = hold_the_audit(&pool).await;
         let sent = send(&app, request(method, &url, Some(token), Some(&body)));
         until_waiting(&pool).await;
@@ -805,9 +895,10 @@ async fn an_abandoned_change_is_still_announced() {
 #[tokio::test]
 async fn a_timed_out_change_is_answered_on_time_and_still_announced() {
     let (app, pool, mut events) = watched().await;
+    let changes = changes(&app).await;
     let hold = hold_the_audit(&pool).await;
     let started = Instant::now();
-    let sent: Vec<_> = changes()
+    let sent: Vec<_> = changes
         .into_iter()
         .map(|(method, url, token, body, _)| {
             send(&app, request(method, &url, Some(token), Some(&body)))
@@ -860,8 +951,8 @@ async fn a_panic_inside_a_change_is_503_and_publishes_nothing() {
     let state = state(panicking);
     let mut events = state.events.subscribe();
     let app = router(state);
-    for (method, url, token, body, _) in changes() {
-        let outcome = call(&app, method, &url, token, Some(body)).await;
+    for (method, url, body) in routes(&REPO.to_string()).into_iter().skip(1) {
+        let outcome = call(&app, method, &url, "admin", body).await;
         assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
     assert!(matches!(

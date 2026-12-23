@@ -20,6 +20,7 @@ pub enum ApiError {
     Forbidden,
     NotOwner(Vec<LockRow>),
     Locked(Vec<LockRow>),
+    Changed(Vec<LockRow>),
     Invalid(&'static str),
     MethodNotAllowed,
     TooLarge,
@@ -66,6 +67,12 @@ impl IntoResponse for ApiError {
                 S::CONFLICT,
                 "locked",
                 "some paths are locked by someone else",
+                Some(rows),
+            ),
+            Self::Changed(rows) => (
+                S::CONFLICT,
+                "changed",
+                "some locks are not the ones named",
                 Some(rows),
             ),
             Self::Invalid(message) => (S::BAD_REQUEST, "invalid_request", message, None),
@@ -134,6 +141,7 @@ impl From<StoreError> for ApiError {
             StoreError::UnknownRepository => Self::NotFound,
             StoreError::Conflict(rows) => Self::Locked(rows),
             StoreError::NotOwner(rows) => Self::NotOwner(rows),
+            StoreError::Changed(rows) => Self::Changed(rows),
             StoreError::Unavailable(ref source) => {
                 tracing::error!(cause = database_cause(source), "{error}");
                 Self::Unavailable

@@ -5,6 +5,7 @@ create table repositories (
   enrolled_at timestamptz not null default now()
 );
 create table locks (
+  -- One grant: locking a path again gives its row a new id.
   id uuid primary key,
   organization_id text not null,
   repository_id uuid not null references repositories(id),
@@ -14,6 +15,7 @@ create table locks (
   owner_name text not null,
   note text,
   created_at timestamptz not null default now(),
+  confirmed_at timestamptz not null default now(),
   unique (repository_id, path_key)
 );
 create index locks_owner on locks (repository_id, owner_oid);

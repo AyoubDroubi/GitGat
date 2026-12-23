@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use barrage_keeper::api::{AppState, router};
 use barrage_keeper::events::{EventHub, LockEvent};
 use barrage_keeper::store::{LockRow, LockStore};
-use common::fakes::{Answer, FakeVerifier, REPO, SARA, SwitchAccess, UNENROLLED};
+use common::fakes::{ADMIN, Answer, FakeVerifier, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -113,8 +113,18 @@ impl Server {
         stream
     }
 
-    /// Calls a lock route of `repo` and returns the status.
+    /// Calls a lock route and returns the status.
     async fn call(&self, method: &str, path: &str, token: &str, body: Value) -> StatusCode {
+        self.answer(method, path, token, body).await.0
+    }
+
+    async fn answer(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -122,13 +132,25 @@ impl Server {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
-        self.app.clone().oneshot(request).await.unwrap().status()
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
     }
 
     async fn lock(&self, repo: Uuid, token: &str, path: &str) -> StatusCode {
         let url = format!("/v1/repos/{repo}/locks");
         self.call("POST", &url, token, json!({"paths": [path]}))
             .await
+    }
+
+    /// Locks `path` in `REPO` and returns its row.
+    async fn taken(&self, token: &str, path: &str) -> Value {
+        let url = format!("/v1/repos/{REPO}/locks");
+        let body = json!({"paths": [path]});
+        let (status, body) = self.answer("POST", &url, token, body).await;
+        assert_eq!(status, 200, "{body}");
+        body["locks"][0].clone()
     }
 }
 
@@ -177,12 +199,15 @@ impl Stream {
 }
 
 fn row(path: &str) -> LockRow {
+    let now = chrono::Utc::now();
     LockRow {
+        id: Uuid::from_u128(7),
         path: path.into(),
         owner_oid: SARA,
         owner_name: "Sara".into(),
         note: None,
-        created_at: chrono::Utc::now(),
+        created_at: now,
+        confirmed_at: now,
     }
 }
 
@@ -198,30 +223,26 @@ async fn subscriber_sees_lock_and_unlock() {
     let server = server().await;
     let mut stream = server.subscribe(REPO, "omar").await;
     let url = format!("/v1/repos/{REPO}/locks");
-    assert_eq!(server.lock(REPO, "sara", "Hero.uasset").await, 200);
-    let body = json!({"paths": ["hero.uasset"]});
+    let hero = server.taken("sara", "Hero.uasset").await;
+    let body = json!({"locks": [{"path": "hero.uasset", "id": hero["id"]}]});
     assert_eq!(server.call("DELETE", &url, "sara", body).await, 200);
-    assert_eq!(server.lock(REPO, "sara", "b").await, 200);
-    let body = json!({"paths": ["b"], "reason": "on leave"});
+    let b = server.taken("sara", "b").await;
+    let body = json!({"locks": [{"path": "b", "id": b["id"]}], "reason": "on leave"});
     let force = format!("{url}/force-unlock");
     assert_eq!(server.call("POST", &force, "admin", body).await, 200);
 
-    for (kind, path) in [
-        ("locked", "Hero.uasset"),
-        ("unlocked", "Hero.uasset"),
-        ("locked", "b"),
-    ] {
+    for (kind, row) in [("locked", &hero), ("unlocked", &hero), ("locked", &b)] {
         let event = stream.locks().await;
         assert_eq!(event["kind"], kind);
         assert_eq!(event["repo"], REPO.to_string());
-        assert_eq!(event["locks"][0]["path"], path);
-        assert_eq!(event["locks"][0]["owner_name"], "Sara");
+        assert_eq!(event["locks"], json!([row]));
     }
     let forced = stream.locks().await;
     assert_eq!(forced["kind"], "force_unlocked");
     assert_eq!(forced["by"], "Admin");
+    assert_eq!(forced["by_oid"], ADMIN.to_string());
     assert_eq!(forced["reason"], "on leave");
-    assert_eq!(forced["locks"][0]["path"], "b");
+    assert_eq!(forced["locks"], json!([b]));
 }
 
 #[tokio::test]
@@ -247,7 +268,7 @@ async fn failed_lock_publishes_nothing() {
     // Nor does asking again for what one holds, or releasing what nobody holds.
     assert_eq!(server.lock(REPO, "omar", "b").await, 200);
     let url = format!("/v1/repos/{REPO}/locks");
-    let body = json!({"paths": ["nothing"]});
+    let body = json!({"locks": [{"path": "nothing", "id": Uuid::nil()}]});
     assert_eq!(server.call("DELETE", &url, "sara", body).await, 200);
     assert_eq!(server.lock(REPO, "sara", "c").await, 200);
     assert_eq!(stream.locks().await["locks"][0]["path"], "c");
