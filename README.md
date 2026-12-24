@@ -19,10 +19,11 @@ barrage doctor                                               checks git, git-lfs
 barrage describe                                             every command, argument and error code, as JSON
 ```
 
-- `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`.
+- `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`. An error about certain files also lists all of them in `files`.
 - Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused by a safety rule, 4 network or service unavailable. `doctor` exits 0 whenever it could look; read `healthy`.
 - It never prompts. Pull is fast-forward only, nothing is ever forced, and there is no `discard`.
 - Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; the next one then says `index_locked`.
+- A switch or pull that stops half way (a file is open in another program, an LFS download fails) leaves files that look like your changes. The error is `files_in_use` or `partly_updated`, and `status` lists them under `unfinished` until they are restored or deleted. Never commit them.
 - `commit` answers `"detached": true` when no branch holds the new commit. `switch` refuses to leave such a commit behind.
 - Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
 - Lists stop at `--limit` (0 means all) and then say `"truncated": true`.

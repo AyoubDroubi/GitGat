@@ -6,6 +6,8 @@
 //! helpers such as `git-remote-https` and `git-lfs`.
 
 mod redact;
+#[cfg(windows)]
+mod supervisor;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -16,10 +18,13 @@ use std::{
 };
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::ChildStdin,
+};
 use tokio_util::sync::CancellationToken;
 
-pub use redact::redact;
+pub use redact::{mask_address, redact};
 
 /// Environment forced on every child. Applied after caller-supplied variables
 /// so a caller can never re-enable prompts.
@@ -36,7 +41,11 @@ const FORCED_ENV: [(&str, &str); 6] = [
 /// object store, change what a path means, or inject config (`git -c` / `GIT_CONFIG_COUNT` pairs).
 /// They are removed from every child unless the caller sets them explicitly
 /// on the [`CommandSpec`].
-const SCRUBBED_ENV: [&str; 11] = [
+const SCRUBBED_ENV: [&str; 15] = [
+    "GIT_NAMESPACE",
+    "GIT_ATTR_SOURCE",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_REPLACE_REF_BASE",
     "GIT_DIR",
     "GIT_COMMON_DIR",
     "GIT_LITERAL_PATHSPECS",
@@ -134,10 +143,12 @@ impl CommandSpec {
     /// that change something: whoever kills this process also frees its locks,
     /// and must not leave a command behind that goes on without them.
     ///
-    /// Windows: the whole process tree is killed, and so is anything the
-    /// command leaves running when it completes. Never use it for a command
-    /// that starts a daemon. Linux: the command itself gets `SIGTERM`; its
-    /// helpers end with their pipes. Elsewhere this has no effect.
+    /// What the command leaves running when it ends by itself is left alone.
+    /// Windows: the whole process tree is killed. That needs
+    /// [`supervise_if_asked`] in `main`; without it, programs the command left
+    /// running are killed too, but only when this process ends. Linux: the
+    /// command itself gets `SIGTERM`; its helpers end with their pipes.
+    /// Elsewhere this has no effect.
     #[must_use]
     pub fn stop_with_parent(mut self) -> Self {
         self.stop_with_parent = true;
@@ -149,6 +160,15 @@ impl CommandSpec {
         self.timeout = timeout;
         self
     }
+}
+
+/// Call this first in `main` of a program that uses
+/// [`CommandSpec::stop_with_parent`]. On Windows the program is started a
+/// second time to watch over each such command. In that copy this function does
+/// the work and never returns.
+pub fn supervise_if_asked() {
+    #[cfg(windows)]
+    supervisor::run_if_asked();
 }
 
 /// Captured result of a finished process. `stderr` is already redacted.
@@ -215,12 +235,30 @@ enum Outcome {
     Cancelled,
 }
 
+/// The program that watches over the command, if there is to be one.
+fn supervisor_of(spec: &CommandSpec) -> Option<&'static std::path::Path> {
+    #[cfg(windows)]
+    if spec.stop_with_parent {
+        return supervisor::program();
+    }
+    let _ = spec;
+    None
+}
+
 fn build_command(spec: &CommandSpec) -> CommandWrap {
-    let mut wrap = CommandWrap::with_new(&spec.program, |command| {
+    let supervisor = supervisor_of(spec);
+    #[cfg(windows)]
+    let supervised = supervisor.map(|_| {
+        supervisor::arguments(&spec.program, &spec.args, spec.stdin.as_ref().map(Vec::len))
+    });
+    #[cfg(not(windows))]
+    let supervised: Option<Vec<OsString>> = None;
+    let program = supervisor.unwrap_or(&spec.program);
+    let mut wrap = CommandWrap::with_new(program, |command| {
         command
-            .args(&spec.args)
+            .args(supervised.as_ref().unwrap_or(&spec.args))
             .current_dir(&spec.cwd)
-            .stdin(if spec.stdin.is_some() {
+            .stdin(if spec.stdin.is_some() || supervised.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -246,12 +284,12 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
     // `git fsmonitor--daemon`, which has to outlive the command. The job /
     // group is used only to kill the tree on timeout, cancellation or when
     // the `run` future is dropped (see `TreeGuard`).
-    // `stop_with_parent` asks for the opposite: with `KillOnDrop` the system
+    // `stop_with_parent` without a supervisor: with `KillOnDrop` the system
     // kills the job when its last handle closes, which includes our own end.
     #[cfg(windows)]
     {
         wrap.wrap(process_wrap::tokio::CreationFlags(CREATE_NO_WINDOW));
-        if spec.stop_with_parent {
+        if spec.stop_with_parent && supervisor.is_none() {
             wrap.wrap(process_wrap::tokio::KillOnDrop);
         }
         wrap.wrap(process_wrap::tokio::JobObject);
@@ -270,11 +308,16 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
 /// Owns the spawned child. If dropped while armed (the `run` future was
 /// dropped mid-flight), kills the whole tree.
 struct TreeGuard {
-    child: Box<dyn ChildWrapper>,
+    /// `None` only while it is being dropped.
+    child: Option<Box<dyn ChildWrapper>>,
     armed: bool,
 }
 
 impl TreeGuard {
+    fn child(&mut self) -> &mut Box<dyn ChildWrapper> {
+        self.child.as_mut().expect("present until dropped")
+    }
+
     fn disarm(&mut self) {
         self.armed = false;
     }
@@ -282,8 +325,18 @@ impl TreeGuard {
 
 impl Drop for TreeGuard {
     fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         if self.armed {
-            let _ = self.child.start_kill();
+            let _ = child.start_kill();
+            return;
+        }
+        // The command has ended. With `KillOnDrop`, closing the job now would
+        // kill what it left running, so the job stays open as long as we live.
+        #[cfg(windows)]
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            drop(child.into_inner());
         }
     }
 }
@@ -344,12 +397,21 @@ async fn drain<R: AsyncRead + Unpin>(
     }
 }
 
-async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<Vec<u8>>) {
-    if let (Some(mut pipe), Some(bytes)) = (pipe, bytes) {
-        // The child may exit without reading all input (broken pipe); that is fine.
-        let _ = pipe.write_all(&bytes).await;
-        let _ = pipe.shutdown().await;
+/// Writes everything and closes the pipe, or gives it back to `keep_open`.
+async fn write_stdin(
+    pipe: Option<ChildStdin>,
+    bytes: Option<Vec<u8>>,
+    keep_open: bool,
+) -> Option<ChildStdin> {
+    let mut pipe = pipe?;
+    // The child may exit without reading all input (broken pipe); that is fine.
+    let _ = pipe.write_all(&bytes.unwrap_or_default()).await;
+    if keep_open {
+        let _ = pipe.flush().await;
+        return Some(pipe);
     }
+    let _ = pipe.shutdown().await;
+    None
 }
 
 fn finish(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: &[u8], cut: Cut) -> Output {
@@ -382,11 +444,16 @@ pub async fn run(
             program: spec.program.display().to_string(),
             source,
         })?;
-    let mut guard = TreeGuard { child, armed: true };
+    let mut guard = TreeGuard {
+        child: Some(child),
+        armed: true,
+    };
+    // A supervisor takes the end of this pipe for the end of this process.
+    let supervised = supervisor_of(&spec).is_some();
 
-    let stdin_pipe = guard.child.stdin().take();
-    let mut stdout_pipe = guard.child.stdout().take();
-    let mut stderr_pipe = guard.child.stderr().take();
+    let stdin_pipe = guard.child().stdin().take();
+    let mut stdout_pipe = guard.child().stdout().take();
+    let mut stderr_pipe = guard.child().stderr().take();
     let stdin_bytes = spec.stdin.take();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -396,13 +463,13 @@ pub async fn run(
         let work = async {
             // Wait for the direct child only; the wrapper's own `wait` would
             // also wait for every descendant in the job / group.
-            let (status, (), cut_out, cut_err) = tokio::join!(
+            let (status, _pipe, cut_out, cut_err) = tokio::join!(
                 async {
-                    let status = guard.child.inner_mut().wait().await;
+                    let status = guard.child().inner_mut().wait().await;
                     exited.cancel();
                     status
                 },
-                write_stdin(stdin_pipe, stdin_bytes),
+                write_stdin(stdin_pipe, stdin_bytes, supervised),
                 drain(&mut stdout_pipe, &mut stdout, &exited),
                 drain(&mut stderr_pipe, &mut stderr, &exited),
             );
@@ -429,7 +496,7 @@ pub async fn run(
         Outcome::Cancelled | Outcome::TimedOut => {
             // The child may have exited right as the cancel/timeout fired:
             // report the finished result instead of an error.
-            if let Ok(Some(status)) = guard.child.inner_mut().try_wait() {
+            if let Ok(Some(status)) = guard.child().inner_mut().try_wait() {
                 guard.disarm();
                 exited.cancel();
                 let (cut_out, cut_err) = tokio::join!(
@@ -452,8 +519,8 @@ pub async fn run(
 
 /// Kills the job object / process group and reaps the direct child.
 async fn kill_tree(guard: &mut TreeGuard) {
-    let _ = guard.child.start_kill();
-    let _ = guard.child.inner_mut().wait().await;
+    let _ = guard.child().start_kill();
+    let _ = guard.child().inner_mut().wait().await;
     guard.disarm();
 }
 

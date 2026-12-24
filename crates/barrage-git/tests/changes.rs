@@ -491,3 +491,145 @@ async fn a_nested_repository_is_not_staged_as_a_bare_link() {
     assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
     cli.stage(&[rp("tools/own.txt")], &cancel).await.unwrap();
 }
+
+/// Two files whose folder was renamed only in case, plus one unrelated staged
+/// file. On a file system that ignores case, both spellings are one folder.
+#[cfg(windows)]
+fn with_case_only_rename() -> TestRepo {
+    let repo = TestRepo::new();
+    for name in ["a", "b"] {
+        repo.write(
+            &format!("maps/{name}.umap"),
+            format!("map {name}\n").as_bytes(),
+        );
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "maps"]);
+    repo.git(&["mv", "maps", "t"]);
+    repo.git(&["mv", "t", "Maps"]);
+    repo.write("other.txt", b"other\n");
+    repo.git(&["add", "other.txt"]);
+    repo
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn unstaging_a_case_only_rename_loses_no_file() {
+    let both = ["Maps/a.umap", "Maps/b.umap"];
+    for (named, left) in [
+        (&["Maps"][..], "other.txt\n"),
+        (&["maps"], "other.txt\n"),
+        (&both, "other.txt\n"),
+        (&["Maps/a.umap", "Maps/b.umap", "other.txt"], ""),
+        (&["maps/A.umap", "MAPS/b.umap"], "other.txt\n"),
+    ] {
+        let repo = with_case_only_rename();
+        let (cli, cancel) = open(&repo).await;
+        let paths: Vec<RepoPath> = named.iter().map(|p| rp(p)).collect();
+        cli.unstage(&paths, &cancel).await.unwrap();
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            left,
+            "{named:?}"
+        );
+        if !left.is_empty() {
+            cli.commit("other", &cancel).await.unwrap();
+        }
+        let tree = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert!(
+            tree.contains("maps/a.umap\nmaps/b.umap\n"),
+            "{named:?}: {tree}"
+        );
+    }
+    // One file of the two: the other rename stays staged, whole.
+    let repo = with_case_only_rename();
+    let (cli, cancel) = open(&repo).await;
+    cli.unstage(&[rp("Maps/a.umap")], &cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-status", "-M"]),
+        "R100\tmaps/b.umap\tMaps/b.umap\nA\tother.txt\n"
+    );
+}
+
+#[tokio::test]
+async fn unstaging_does_not_end_a_conflict() {
+    let repo = with_conflict();
+    repo.write("d/other.txt", b"new\n");
+    repo.git(&["add", "d/other.txt"]);
+    let (cli, cancel) = open(&repo).await;
+    let before = repo.git(&["status", "--porcelain"]);
+    for path in ["d/both.txt", "d", "D"] {
+        let err = cli.unstage(&[rp(path)], &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "conflicts", "{path}");
+        assert!(err.to_string().contains("d/both.txt"), "{err}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    cli.unstage(&[rp("d/other.txt")], &cancel).await.unwrap();
+}
+
+/// On Windows a person may type a folder in another case.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_in_another_spelling_is_staged_and_the_answer_is_true() {
+    let repo = TestRepo::new();
+    repo.write("Content/a.txt", b"1\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "a"]);
+    repo.write("Content/a.txt", b"2\n");
+    repo.write("Content/Sub/new.txt", b"new\n");
+    let (cli, cancel) = open(&repo).await;
+    let staged = cli.stage(&[rp("content")], &cancel).await.unwrap();
+    let mut staged: Vec<&str> = staged.iter().map(RepoPath::as_str).collect();
+    staged.sort_unstable();
+    assert_eq!(staged, ["Content/Sub/new.txt", "Content/a.txt"]);
+    let index = || repo.git(&["diff", "--cached", "--name-only"]);
+    assert_eq!(index(), "Content/Sub/new.txt\nContent/a.txt\n");
+    cli.unstage(&[rp("CONTENT/sub")], &cancel).await.unwrap();
+    assert_eq!(index(), "Content/a.txt\n");
+}
+
+/// Commits a file in a new repository at `tools/nested`.
+fn with_nested_repository(repo: &TestRepo) -> String {
+    let nested = repo.work.path().join("tools/nested");
+    init(&nested, repo.home(), &[]);
+    repo.write("tools/nested/x", b"x");
+    let nested = nested.to_str().unwrap().to_owned();
+    repo.git(&["-C", &nested, "add", "x"]);
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@e.invalid"];
+    let mut commit = vec!["-C", &nested];
+    commit.extend(identity);
+    commit.extend(["commit", "-m", "x"]);
+    repo.git(&commit);
+    nested
+}
+
+#[tokio::test]
+async fn stage_only_reports_what_the_index_holds() {
+    let repo = TestRepo::new();
+    with_nested_repository(&repo);
+    repo.git(&["-c", "advice.addEmbeddedRepo=false", "add", "tools/nested"]);
+    repo.git(&["commit", "-m", "submodule"]);
+    // An edit inside a submodule is a change that git cannot stage here.
+    repo.write("tools/nested/x", b"edited");
+    repo.write("tools/a.txt", b"1\n");
+    let (cli, cancel) = open(&repo).await;
+    assert_eq!(cli.status(&cancel).await.unwrap().len(), 2);
+    let staged = cli.stage(&[rp("tools")], &cancel).await.unwrap();
+    assert_eq!(staged, [rp("tools/a.txt")]);
+}
+
+#[tokio::test]
+async fn a_path_inside_a_nested_repository_says_so() {
+    let repo = TestRepo::new();
+    with_nested_repository(&repo);
+    let (cli, cancel) = open(&repo).await;
+    let kind = |r| code::<Vec<RepoPath>>(r);
+    for path in ["tools/nested/x", "tools/nested/deep/y"] {
+        let result = cli.stage(&[rp(path)], &cancel).await;
+        assert_eq!(kind(result), "nested_repository", "{path}");
+    }
+    // The same once the outer repository records it as a link.
+    repo.git(&["-c", "advice.addEmbeddedRepo=false", "add", "tools/nested"]);
+    let result = cli.stage(&[rp("tools/nested/x")], &cancel).await;
+    assert_eq!(kind(result), "nested_repository");
+}

@@ -957,3 +957,196 @@ fn doctor_warns_that_azure_serves_no_lfs_over_ssh() {
     assert_eq!(remote["state"], "warning", "{remote}");
     assert!(remote["hint"].as_str().unwrap().contains("HTTPS"));
 }
+
+// ---- what outlives barrage, and what it leaves ----------------------------
+
+/// gpg-agent, or a hook that starts something: it belongs to the person.
+#[test]
+fn a_program_a_hook_left_running_survives() {
+    let repo = TestRepo::new();
+    pre_commit(
+        &repo,
+        "(sleep 4; echo > .git/background-done) </dev/null >/dev/null 2>&1 &",
+    );
+    repo.write("a.txt", b"1");
+    ok(&repo, &["stage", "a.txt"]);
+    ok(&repo, &["commit", "-m", "x"]);
+    let done = repo.work.path().join(".git/background-done");
+    assert!(!done.exists(), "barrage waited for it");
+    wait_for(&done);
+}
+
+/// `side` holds two files whose filter runs `smudge` on checkout.
+fn with_filter(smudge: &str) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"main\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "a"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write(".gitattributes", b"*.bin filter=f\n");
+    repo.write("a.txt", b"side\n");
+    for n in 0..12 {
+        repo.write(&format!("d/{n:02}.txt"), b"side\n");
+    }
+    repo.write("e.bin", b"big\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "side"]);
+    repo.git(&["switch", "main"]);
+    repo.git(&["config", "filter.f.smudge", smudge]);
+    repo.git(&["config", "filter.f.required", "true"]);
+    repo
+}
+
+#[test]
+fn every_file_left_over_is_in_the_answer() {
+    let repo = with_filter("false");
+    let (exit, doc) = run(&repo, &["switch", "side"]);
+    assert_eq!((exit, &doc["error"]["code"]), (3, &"partly_updated".into()));
+    let files = doc["error"]["files"].as_array().unwrap();
+    // The message names ten.
+    assert!(files.len() >= 14, "{doc}");
+    let of = |path: &str| files.iter().find(|f| f["path"] == path).unwrap();
+    assert_eq!(of("a.txt")["state"], "incoming");
+    assert_eq!(of("a.txt")["isNew"], false);
+    assert_eq!(of("d/11.txt")["isNew"], true);
+
+    // `status` tells an agent that did not see that answer.
+    let s = ok(&repo, &["status"]);
+    assert_eq!(s["unfinished"]["operation"], "switch");
+    assert_eq!(
+        s["unfinished"]["files"].as_array().unwrap().len(),
+        files.len()
+    );
+    let text = finish(command(&repo, &["status"]));
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(text.contains("not your changes"), "{text}");
+
+    repo.git(&["restore", "."]);
+    repo.git(&["clean", "-fdq"]);
+    assert!(ok(&repo, &["status"])["unfinished"].is_null());
+    // An error without files has no list.
+    let (_, doc) = run(&repo, &["switch", "absent"]);
+    assert!(doc["error"].get("files").is_none());
+}
+
+/// Killed in the middle there is nobody to write down what was left.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_switch_that_was_killed_is_recognised_afterwards() {
+    let repo = with_filter("sh -c 'echo > .git/started; sleep 20; cat'");
+    let mut child = command(&repo, &["switch", "side"]).spawn().unwrap();
+    wait_for(&repo.work.path().join(".git/started"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = std::fs::remove_file(repo.work.path().join(".git/index.lock"));
+    repo.write("own.txt", b"mine");
+    let (_, doc) = run(&repo, &["switch", "side"]);
+    assert_eq!(doc["error"]["code"], "partly_updated", "{doc}");
+    let files = doc["error"]["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["path"] == "a.txt"), "{doc}");
+    assert!(!files.iter().any(|f| f["path"] == "own.txt"), "{doc}");
+
+    repo.git(&["restore", "."]);
+    repo.git(&["clean", "-fdq", "-e", "own.txt"]);
+    repo.git(&["config", "filter.f.smudge", "cat"]);
+    repo.write("a.txt", b"my own work\n");
+    fails(&repo, &["switch", "side"], 3, "dirty_worktree");
+    let record = repo.work.path().join(".git/barrage-unfinished");
+    assert!(
+        !record.exists(),
+        "nothing is left, so nothing is remembered"
+    );
+}
+
+/// Advice an agent follows to the letter must not make it commit the work of
+/// somebody else, or a file that git could not replace.
+#[test]
+fn advice_never_makes_somebody_commit_what_is_not_theirs() {
+    let d = ok(&with_rules(), &["describe"]);
+    let hint = |code: &str| {
+        let errors = d["errors"].as_array().unwrap();
+        let e = errors.iter().find(|e| e["code"] == code).unwrap();
+        e["hint"].as_str().unwrap().to_owned()
+    };
+    for code in ["files_in_use", "partly_updated"] {
+        let hint = hint(code);
+        assert!(hint.starts_with("Do not commit these files"), "{hint}");
+        assert!(hint.contains("git restore"), "{hint}");
+        assert!(hint.contains("`unknown`"), "{hint}");
+    }
+    let hint = hint("dirty_worktree");
+    assert!(hint.contains("only what is your own work"), "{hint}");
+}
+
+/// The rules for addresses cannot see that this is a password; that it is the
+/// address of origin can.
+#[test]
+fn a_password_that_looks_like_a_port_is_masked_too() {
+    let repo = with_rules();
+    // git takes what is before the slash for the server.
+    for (url, json) in [
+        ("http://localhost:1/s3cret@127.0.0.1:1/r.git", false),
+        ("http://127.0.0.1/s3cret@127.0.0.1:1/r.git", true),
+    ] {
+        repo.git(&["remote", "set-url", "origin", url]);
+        for command_name in ["fetch", "push", "doctor"] {
+            let mut args = vec![command_name];
+            args.extend(json.then_some("--json"));
+            let out = finish(command(&repo, &args));
+            for stream in [out.stdout, out.stderr] {
+                let text = String::from_utf8_lossy(&stream).into_owned();
+                assert!(!text.contains("s3cret"), "{args:?}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_git_variables_do_not_change_what_is_read() {
+    let repo = with_rules();
+    let other = TestRepo::new();
+    let objects = other.work.path().join(".git/objects");
+    for (key, value) in [
+        ("GIT_NAMESPACE", "elsewhere"),
+        ("GIT_ATTR_SOURCE", "HEAD~1"),
+        (
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            objects.to_str().unwrap(),
+        ),
+        ("GIT_REPLACE_REF_BASE", "refs/heads"),
+    ] {
+        for args in [&["log"][..], &["status"], &["branches"], &["assets"]] {
+            let mut json = vec!["--json"];
+            json.extend(args);
+            let mut with = command(&repo, &json);
+            with.env(key, value);
+            assert_eq!(
+                document(&finish(with)),
+                document(&finish(command(&repo, &json))),
+                "{key} {args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unstaging_all_of_a_case_only_rename_keeps_the_files() {
+    let repo = TestRepo::new();
+    repo.write("maps/a.umap", b"a");
+    repo.write("maps/b.umap", b"b");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "maps"]);
+    repo.git(&["mv", "maps", "t"]);
+    repo.git(&["mv", "t", "Maps"]);
+    ok(&repo, &["unstage", "--all"]);
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    repo.write("other.txt", b"1");
+    ok(&repo, &["stage", "other.txt"]);
+    ok(&repo, &["commit", "-m", "other"]);
+    let files = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        files.contains("maps/a.umap") && files.contains("maps/b.umap"),
+        "{files}"
+    );
+}

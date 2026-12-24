@@ -25,7 +25,16 @@ fn gix_err(e: impl std::fmt::Display) -> GitError {
 
 pub(crate) fn open(root: &Path) -> Result<gix::Repository, GitError> {
     // Refuse repositories owned by someone else, like the git CLI does.
-    gix::open_opts(root, gix::open::Options::default().bail_if_untrusted(true)).map_err(gix_err)
+    let mut permissions = gix::open::Permissions::default();
+    // Like the runner does for git: the environment of whoever started this
+    // must not point to other refs, objects or settings.
+    permissions.env.git_prefix = gix::sec::Permission::Deny;
+    permissions.env.objects = gix::sec::Permission::Deny;
+    permissions.config.env = false;
+    let options = gix::open::Options::default()
+        .permissions(permissions)
+        .bail_if_untrusted(true);
+    gix::open_opts(root, options).map_err(gix_err)
 }
 
 /// The commit `HEAD` points at, without walking any history. `None` for an

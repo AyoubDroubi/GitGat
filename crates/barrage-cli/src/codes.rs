@@ -1,6 +1,6 @@
 //! Every error the program can report, with its exit code and advice.
 
-use barrage_git::{GitError, GitErrorKind, OperationError};
+use barrage_git::{AffectedFile, GitError, GitErrorKind, OperationError};
 
 /// Exit codes (spec section 5).
 pub const FAILED: u8 = 1;
@@ -112,7 +112,9 @@ impl Code {
                 NestedRepository => {
                     "Stage the other files by name. A person decides about the folder: list it in .gitignore, add it as a submodule, or remove its own `.git`."
                 }
-                DirtyWorktree => "Commit the changes of tracked files first.",
+                DirtyWorktree => {
+                    "Look at each changed file. Commit only what is your own work; ask a person about the rest."
+                }
                 WouldOverwrite => {
                     "Files here would be lost, also ignored ones. Move them away, or commit them if they are your own work. Never commit files that a pull left behind when it stopped half way."
                 }
@@ -120,10 +122,10 @@ impl Code {
                     "Use the exact name. `barrage branches` and `barrage branches --remote` list them. For a new branch, choose a name that differs in more than case."
                 }
                 FilesInUse => {
-                    "Do not commit these files. Ask the person to close the program that has them open. Then restore the files that `barrage status` still lists and that the message names (`git restore -- <file>`), and delete the ones that should be gone. A pull is then run again; a switch is already done."
+                    "Do not commit these files. Ask the person to close the program that has them open. Then put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, run `git restore -- <file>`, or delete the file if `isNew` is true; leave `inUse` alone; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again."
                 }
                 PartlyUpdated => {
-                    "Do not commit these files: the next pull brings them. A person restores the changed ones (`git restore -- <file>`), moves the new ones away, and then pulls again."
+                    "Do not commit these files: that would undo or repeat somebody's work. Put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, run `git restore -- <file>`, or delete the file if `isNew` is true; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again. `barrage status` lists what is left under `unfinished`."
                 }
                 DetachedHead => "No branch is checked out. Switch to one, or name a branch.",
                 UnreferencedCommits => {
@@ -187,6 +189,8 @@ impl Code {
 pub struct Failure {
     pub code: Code,
     pub message: String,
+    /// All the files it is about. The message names only some.
+    pub files: Vec<AffectedFile>,
 }
 
 impl Failure {
@@ -194,6 +198,7 @@ impl Failure {
         Self {
             code,
             message: message.into(),
+            files: Vec::new(),
         }
     }
 
@@ -214,7 +219,10 @@ impl Failure {
 
 impl From<GitError> for Failure {
     fn from(e: GitError) -> Self {
-        Self::new(Code::Git(e.kind()), e.user_message())
+        Self {
+            files: e.files().to_vec(),
+            ..Self::new(Code::Git(e.kind()), e.user_message())
+        }
     }
 }
 

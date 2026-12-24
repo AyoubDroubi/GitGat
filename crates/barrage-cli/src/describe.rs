@@ -137,7 +137,7 @@ fn description() -> Description {
         output: Output {
             success: r#"{"ok":true,"data":...}"#,
             failure: r#"{"ok":false,"error":{"code":"...","message":"...","hint":"..."}}"#,
-            note: "With --json, stdout holds exactly one of these documents.",
+            note: "With --json, stdout holds exactly one of these documents. An error about certain files also has `files`: a list of {path, state, isNew}, where state is previous, incoming, missing, unknown, inUse or named.",
         },
         exit_codes: EXIT_CODES
             .iter()

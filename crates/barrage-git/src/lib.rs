@@ -17,6 +17,7 @@ mod operation;
 mod porcelain;
 mod selection;
 mod tree;
+mod unfinished;
 mod update;
 
 pub use blobs::{BlobRead, read_blobs};
@@ -32,3 +33,4 @@ pub use kind::GitErrorKind;
 pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use porcelain::parse_porcelain_v2_z;
 pub use tree::{Listing, TreeFile};
+pub use unfinished::{AffectedFile, FileState, Unfinished};

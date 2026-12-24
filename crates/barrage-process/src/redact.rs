@@ -4,14 +4,54 @@
 //! Every pass builds a new string from slices of its input, so offsets always
 //! refer to the original text and stay on UTF-8 boundaries.
 
+use std::sync::{PoisonError, RwLock};
+
 const MASK: &str = "***";
 const TOKEN_PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+
+/// Addresses known to hold a secret, as they are and as they are shown.
+static KNOWN: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+/// Remembers the credentials in `url`, an address from the configuration, so
+/// that [`redact`] masks them wherever they turn up. The rules below look at
+/// text without knowing what it is, and some passwords look like a port or a
+/// path. Everything up to the last `@` counts, for `http(s)` also without a
+/// colon.
+pub fn mask_address(url: &str) {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return;
+    };
+    let is_http = ["http", "https"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s));
+    let Some((userinfo, _)) = rest.rsplit_once('@') else {
+        return;
+    };
+    if userinfo.is_empty() || !(is_http || userinfo.contains(':')) {
+        return;
+    }
+    let secret = format!("{userinfo}@");
+    let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
+    if !known.iter().any(|(s, _)| *s == secret) {
+        known.push((secret, format!("{MASK}@")));
+        // A longer one may contain a shorter one.
+        known.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
+    }
+}
+
+fn redact_known(text: &str) -> String {
+    let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
+    known.iter().fold(text.to_owned(), |text, (secret, shown)| {
+        text.replace(secret, shown)
+    })
+}
 
 /// Masks credentials that git, git-lfs or credential helpers may echo:
 /// GitHub tokens, userinfo, query strings and fragments of addresses, `Authorization:` header values, `Bearer`
 /// tokens and bare JWTs.
 pub fn redact(text: &str) -> String {
-    let out = redact_prefixed_tokens(text);
+    let out = redact_known(text);
+    let out = redact_prefixed_tokens(&out);
     let out = redact_url_userinfo(&out);
     let out = redact_scp_userinfo(&out);
     let out = redact_url_query(&out);
@@ -238,7 +278,32 @@ fn redact_jwts(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{mask_address, redact};
+
+    #[test]
+    fn the_known_address_is_masked_whatever_it_looks_like() {
+        for (url, shown) in [
+            (
+                "https://user:80/x1y2@known.example/r",
+                "https://***@known.example/r",
+            ),
+            (
+                "https://x3/y4@known.example/r",
+                "https://***@known.example/r",
+            ),
+        ] {
+            assert_eq!(redact(url), url, "the rules alone cannot tell");
+            mask_address(url);
+            assert_eq!(
+                redact(&format!("at '{url}/': no")),
+                format!("at '{shown}/': no")
+            );
+        }
+        for plain in ["ssh://git@plain.example/r", "git@plain.example:r", "C:/a@b"] {
+            mask_address(plain);
+            assert_eq!(redact(plain), plain);
+        }
+    }
 
     #[test]
     fn redacts_github_tokens_and_url_credentials() {

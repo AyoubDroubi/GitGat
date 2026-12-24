@@ -2,7 +2,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use barrage_git::{Branch, GitCli, GitError};
+use barrage_git::{Branch, FileState, GitCli, GitError};
 use barrage_process::ProcessError;
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
@@ -514,6 +514,10 @@ async fn create_refuses_a_name_or_start_that_differs_only_in_case() {
     repo.git(&["fetch"]);
     repo.git(&["pack-refs", "--all"]);
     for name in ["FEATURE", "Folder/b", "Topic"] {
+        // Two folders on a disk that tells upper and lower case apart.
+        if name == "Folder/b" && !cfg!(windows) {
+            continue;
+        }
         assert_eq!(
             code(cli.create_branch(name, "HEAD", &cancel).await),
             "branch_case_mismatch",
@@ -815,4 +819,331 @@ async fn a_silent_server_is_given_up_after_a_minute() {
     let took = start.elapsed();
     println!("{took:?}: {err}");
     assert!(took > Duration::from_secs(55) && took < Duration::from_secs(90));
+}
+
+// ---- names on the server ---------------------------------------------------
+
+/// Gives the server branches directly in `packed-refs`: a server that tells
+/// upper and lower case apart can hold names that this disk cannot.
+fn on_server(repo: &TestRepo, branches: &[&str]) {
+    let oid = repo.git(&["rev-parse", "origin/main"]);
+    let mut names: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+    names.push("refs/heads/main".to_owned());
+    names.sort();
+    let mut text = "# pack-refs with: peeled fully-peeled sorted \n".to_owned();
+    for name in names {
+        text.push_str(&format!("{} {name}\n", oid.trim()));
+    }
+    std::fs::write(repo.remote.path().join("packed-refs"), text).unwrap();
+}
+
+fn server_branches(repo: &TestRepo) -> Vec<String> {
+    let remote = repo.remote.path().to_str().unwrap();
+    repo.git(&[
+        "-C",
+        remote,
+        "for-each-ref",
+        "refs/heads",
+        "--format=%(refname:lstrip=2)",
+    ])
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+#[tokio::test]
+async fn a_first_push_is_checked_also_with_another_upstream() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    cli.create_branch("Login", "origin/main", &cancel)
+        .await
+        .unwrap();
+    // Created by a colleague, not fetched here.
+    on_server(&repo, &["login"]);
+    let err = cli.push("Login", false, &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "branch_case_mismatch", "{err}");
+    assert!(err.to_string().contains("`login`"), "{err}");
+    assert_eq!(server_branches(&repo), ["login", "main"]);
+}
+
+#[tokio::test]
+async fn folders_in_two_spellings_on_the_server_are_usable() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    on_server(&repo, &["Feature/login", "feature/signup"]);
+    cli.fetch(&cancel).await.unwrap();
+
+    // A new branch, on both sides.
+    cli.create_branch("feature/new", "HEAD", &cancel)
+        .await
+        .unwrap();
+    cli.push("feature/new", true, &cancel).await.unwrap();
+    cli.delete_branch("feature/new", &cancel).await.unwrap();
+    assert_eq!(
+        server_branches(&repo),
+        ["Feature/login", "feature/new", "feature/signup", "main"]
+    );
+
+    // An existing one, under the name the server has. This disk may show it
+    // as `Feature/signup`, which must not become a second branch.
+    let wrong = cli.switch("Feature/signup", &cancel).await.unwrap_err();
+    assert_eq!(wrong.kind().as_str(), "branch_case_mismatch", "{wrong}");
+    assert!(wrong.to_string().contains("`feature/signup`"), "{wrong}");
+    cli.switch("feature/signup", &cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "branch.feature/signup.merge"]),
+        "refs/heads/feature/signup\n"
+    );
+    repo.commit_at("work", 1_700_000_000);
+    cli.push("feature/signup", false, &cancel).await.unwrap();
+    assert_eq!(
+        server_branches(&repo),
+        ["Feature/login", "feature/new", "feature/signup", "main"]
+    );
+}
+
+/// The folder of a local branch is a folder on this disk.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_local_folder_in_another_spelling_still_blocks() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    cli.create_branch("Feature/a", "HEAD", &cancel)
+        .await
+        .unwrap();
+    let err = cli.create_branch("feature/b", "HEAD", &cancel).await;
+    assert_eq!(code(err), "branch_case_mismatch");
+    // Also packed: the first commit on one of them would move the other.
+    repo.git(&["pack-refs", "--all"]);
+    let err = cli.create_branch("feature/b", "HEAD", &cancel).await;
+    assert_eq!(code(err), "branch_case_mismatch");
+    cli.create_branch("Feature/b", "HEAD", &cancel)
+        .await
+        .unwrap();
+    assert_eq!(local_branches(&repo), ["Feature/a", "Feature/b", "main"]);
+}
+
+#[tokio::test]
+async fn a_tracking_start_point_uses_the_servers_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    // What a disk that ignores case makes of `feature/signup`.
+    repo.git(&[
+        "update-ref",
+        "refs/remotes/origin/Feature/signup",
+        oid.trim(),
+    ]);
+    on_server(&repo, &["feature/signup"]);
+    let err = cli
+        .create_branch("mine", "origin/Feature/signup", &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind().as_str(), "branch_case_mismatch", "{err}");
+    assert_eq!(local_branches(&repo), ["main"]);
+}
+
+#[tokio::test]
+async fn other_remotes_do_not_block_names() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/fork/LOGIN", oid.trim()]);
+    cli.create_branch("login", "HEAD", &cancel).await.unwrap();
+    cli.push("login", true, &cancel).await.unwrap();
+}
+
+#[tokio::test]
+async fn branches_can_be_made_and_opened_without_the_server() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "main:side"]);
+    repo.git(&["fetch"]);
+    let gone = repo.home().join("nowhere.git");
+    repo.git(&["remote", "set-url", "origin", gone.to_str().unwrap()]);
+    cli.create_branch("a", "HEAD", &cancel).await.unwrap();
+    cli.create_branch("b", "origin/main", &cancel)
+        .await
+        .unwrap();
+    cli.switch("side", &cancel).await.unwrap();
+}
+
+/// Where file names ignore case, git opens a branch under any spelling and no
+/// longer sees that another worktree has it.
+#[cfg(windows)]
+#[tokio::test]
+async fn switch_sees_another_worktree_under_another_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["branch", "side"]);
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("wt");
+    repo.git(&["worktree", "add", path.to_str().unwrap(), "side"]);
+    let path = path.to_str().unwrap();
+    repo.git(&["-C", path, "symbolic-ref", "HEAD", "refs/heads/SIDE"]);
+    assert_eq!(code(cli.switch("side", &cancel).await), "branch_in_use");
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+    // Our own HEAD in another spelling is no reason: this puts it right.
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/MAIN"]);
+    cli.switch("main", &cancel).await.unwrap();
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+}
+
+/// A push checks the names first and then has a limit of its own.
+#[tokio::test]
+async fn a_push_may_be_silent_for_longer_than_a_fetch() {
+    let repo = TestRepo::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _open: Vec<_> = listener.incoming().collect();
+    });
+    let url = format!("http://127.0.0.1:{port}/r.git");
+    repo.git(&["remote", "set-url", "--push", "origin", &url]);
+    let trace = repo.home().join("trace.txt");
+    let cli = repo.cli().await.with_env("GIT_TRACE2_EVENT", &trace);
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        stop.cancel();
+    });
+    cli.push("main", false, &cancel).await.unwrap_err();
+    let trace = std::fs::read_to_string(trace).unwrap();
+    let push = trace
+        .lines()
+        .find(|l| l.contains(r#""event":"start""#) && l.contains(r#""push""#))
+        .unwrap();
+    assert!(push.contains("http.lowSpeedTime=300"), "{push}");
+    assert!(push.contains("http.lowSpeedLimit=1"), "{push}");
+}
+
+// ---- what a stopped switch or pull leaves ---------------------------------
+
+fn left(err: &GitError) -> Vec<(&str, FileState, bool)> {
+    let mut files: Vec<_> = err
+        .files()
+        .iter()
+        .map(|f| (f.path.as_str(), f.state, f.is_new))
+        .collect();
+    files.sort_by_key(|f| f.0);
+    files
+}
+
+/// Like [`with_side_branch`], but one more file on `side` cannot be written:
+/// its filter fails, as git-lfs does when a download fails.
+fn with_failing_filter() -> TestRepo {
+    let repo = with_side_branch();
+    repo.git(&["switch", "side"]);
+    repo.write(".gitattributes", b"*.bin filter=broken\n");
+    repo.write("p.bin", b"big\n");
+    repo.write("z.txt", b"never written\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "filtered"]);
+    repo.git(&["switch", "main"]);
+    repo.git(&["push", "origin", "side:main"]);
+    repo.git(&["config", "filter.broken.smudge", "false"]);
+    repo.git(&["config", "filter.broken.required", "true"]);
+    repo
+}
+
+#[tokio::test]
+async fn a_failed_filter_is_reported_with_the_files_it_left() {
+    let cancel = CancellationToken::new();
+    for pull in [false, true] {
+        let repo = with_failing_filter();
+        let cli = repo.cli().await;
+        repo.write("mine.txt", b"mine\n");
+        let before = repo.git(&["rev-parse", "HEAD"]);
+        let err = if pull {
+            cli.pull(&cancel).await.unwrap_err()
+        } else {
+            cli.switch("side", &cancel).await.unwrap_err()
+        };
+        assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+        assert!(err.to_string().contains("half way"), "{err}");
+        assert!(err.to_string().contains("p.bin"), "{err}");
+        let files = left(&err);
+        println!("{files:?}\n{err}");
+        assert!(files.contains(&("f.txt", FileState::Incoming, false)));
+        assert!(files.contains(&(".gitattributes", FileState::Incoming, true)));
+        assert!(files.contains(&("d/gone.txt", FileState::Missing, false)));
+        assert!(!files.iter().any(|f| f.0 == "mine.txt" || f.0 == "z.txt"));
+
+        // The next command says the same, and not "commit your changes".
+        let err = cli.switch("side", &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+        assert!(left(&err).contains(&("f.txt", FileState::Incoming, false)));
+
+        // An edited file is the person's own from then on.
+        repo.write("f.txt", b"my own edit\n");
+        repo.git(&["restore", "d/gone.txt"]);
+        assert_eq!(code(cli.switch("side", &cancel).await), "dirty_worktree");
+        let changes = cli.status(&cancel).await.unwrap();
+        let rest = cli.unfinished(&changes, &cancel).await.unwrap();
+        assert!(!rest.unwrap().files.iter().any(|f| f.path == "f.txt"));
+
+        // Put in order, the record is gone.
+        repo.git(&["restore", "f.txt"]);
+        for change in cli.status(&cancel).await.unwrap() {
+            if change.path.as_str() != "mine.txt" {
+                std::fs::remove_file(repo.work.path().join(change.path.as_str())).unwrap();
+            }
+        }
+        repo.git(&["config", "filter.broken.smudge", "cat"]);
+        cli.switch("side", &cancel).await.unwrap();
+        assert!(!cli.git_dir().join("barrage-unfinished").exists());
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn after_a_switch_with_a_held_file_nobody_is_told_to_commit_it() {
+    let repo = with_side_branch();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let held = hold(&repo, "f.txt");
+    let err = cli.switch("side", &cancel).await.unwrap_err();
+    drop(held);
+    assert_eq!(left(&err), [("f.txt", FileState::Previous, false)]);
+    let err = cli.switch("main", &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+    assert_eq!(left(&err), [("f.txt", FileState::Previous, false)]);
+    // A change of the person's own is listed, but not as left over.
+    repo.write("README.md", b"mine\n");
+    let err = cli.switch("main", &cancel).await.unwrap_err();
+    assert_eq!(
+        left(&err),
+        [
+            ("README.md", FileState::Unknown, false),
+            ("f.txt", FileState::Previous, false)
+        ]
+    );
+    cli.discard(&[barrage_core::RepoPath::parse("f.txt").unwrap()], &cancel)
+        .await
+        .unwrap();
+    assert!(!cli.git_dir().join("barrage-unfinished").exists());
+    assert_eq!(code(cli.switch("main", &cancel).await), "dirty_worktree");
+}
+
+/// A person's own deletion of a file that the pull would change is no leftover.
+#[tokio::test]
+async fn an_own_deletion_is_not_called_a_leftover() {
+    let repo = with_side_branch();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "side:main"]);
+    repo.git(&["rm", "f.txt"]);
+    let err = cli.pull(&cancel).await.unwrap_err();
+    assert_ne!(err.kind().as_str(), "partly_updated", "{err}");
+    assert!(err.files().is_empty());
 }

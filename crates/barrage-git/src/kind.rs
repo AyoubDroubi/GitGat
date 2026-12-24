@@ -54,7 +54,8 @@ kinds! {
     BranchCaseMismatch => "branch_case_mismatch",
     /// git could not replace files because a program holds them open.
     FilesInUse => "files_in_use",
-    /// The checked-out files are ahead of the branch: a pull stopped half way.
+    /// A switch or a pull stopped half way: some files are not what the
+    /// checked-out branch holds, and nobody changed them.
     PartlyUpdated => "partly_updated",
     DetachedHead => "detached_head",
     /// Leaving the detached HEAD would lose commits that no ref contains.
@@ -127,6 +128,9 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
         "you need to resolve your current index",
     ]) {
         return Conflicts;
+    }
+    if has(&["is in submodule"]) {
+        return NestedRepository;
     }
     if has(&["did not match any file", "could not access"]) {
         return PathNotFound;

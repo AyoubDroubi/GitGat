@@ -96,6 +96,7 @@ impl GitCli {
             return Ok(None);
         }
         let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        barrage_process::mask_address(&url);
         Ok((!url.is_empty()).then_some(url))
     }
 
@@ -278,6 +279,9 @@ impl GitCli {
     /// changed; another program (plink, a script) is the person's own setup
     /// and keeps its options.
     pub async fn without_ssh_prompts(self, cancel: &CancellationToken) -> Result<Self, GitError> {
+        if self.has_env("GIT_SSH_COMMAND") {
+            return Ok(self);
+        }
         let configured = match std::env::var("GIT_SSH_COMMAND") {
             Ok(command) => Some(command),
             Err(_) => {

@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 
+use barrage_git::AffectedFile;
 use barrage_process::redact;
 use serde::Serialize;
 use serde_json::ser::{CompactFormatter, Formatter};
@@ -84,6 +85,8 @@ struct ErrorBody<'a> {
     code: &'a str,
     message: &'a str,
     hint: &'a str,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    files: &'a [AffectedFile],
 }
 
 pub fn failed(failure: &Failure, json: bool) -> Finished {
@@ -97,10 +100,11 @@ pub fn failed(failure: &Failure, json: bool) -> Finished {
                 code,
                 message: &message,
                 hint,
+                files: &failure.files,
             },
         };
         Finished {
-            // Strings only: this cannot fail, and if it did the exit code
+            // Strings and flags only: this cannot fail, and if it did the exit code
             // would still be right.
             stdout: ascii_json(&document).unwrap_or_default(),
             stderr: String::new(),

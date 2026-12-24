@@ -23,6 +23,7 @@ use crate::{
 };
 
 fn main() -> ExitCode {
+    barrage_process::supervise_if_asked();
     std::panic::set_hook(Box::new(|info| {
         note(&format!("{}\n", barrage_process::redact(&info.to_string())));
     }));

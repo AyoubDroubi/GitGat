@@ -58,9 +58,37 @@ pub enum GitError {
     Specific {
         kind: crate::GitErrorKind,
         message: String,
+        /// Every file it is about; the message names only some.
+        files: Vec<crate::AffectedFile>,
     },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("gix error: {0}")]
     Gix(String),
+}
+
+impl GitError {
+    pub(crate) fn specific(kind: crate::GitErrorKind, message: impl Into<String>) -> Self {
+        Self::about(kind, message, Vec::new())
+    }
+
+    pub(crate) fn about(
+        kind: crate::GitErrorKind,
+        message: impl Into<String>,
+        files: Vec<crate::AffectedFile>,
+    ) -> Self {
+        Self::Specific {
+            kind,
+            message: message.into(),
+            files,
+        }
+    }
+
+    /// Every file the error is about, where this crate knows them.
+    pub fn files(&self) -> &[crate::AffectedFile] {
+        match self {
+            Self::Specific { files, .. } => files,
+            _ => &[],
+        }
+    }
 }

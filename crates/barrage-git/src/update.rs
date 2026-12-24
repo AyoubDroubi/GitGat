@@ -4,15 +4,16 @@
 //! Windows). `switch` then still succeeds, with the old content in place, and
 //! a fast-forward stops half way. Only stderr tells.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use barrage_core::{FileChange, RepoPath};
-use barrage_process::{Output, run};
+use barrage_core::FileChange;
+use barrage_process::{CommandSpec, run};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    GitCli, GitError, GitErrorKind,
+    AffectedFile, FileState, GitCli, GitError, GitErrorKind,
     cli::{LONG_OPERATION_TIMEOUT, QUIET_FETCH},
+    unfinished::Versions,
 };
 
 /// Most file names a message lists.
@@ -61,24 +62,243 @@ fn blocked_files(stderr: &str) -> Vec<String> {
     files
 }
 
-fn files_in_use(message: String) -> GitError {
-    GitError::Specific {
-        kind: GitErrorKind::FilesInUse,
-        message,
+/// What a message says about the files an operation left, by what is certain.
+pub(crate) fn name_left_over(files: &[AffectedFile]) -> String {
+    let named = |wanted: &dyn Fn(&AffectedFile) -> bool| -> Vec<&str> {
+        let files = files.iter().filter(|f| wanted(f));
+        files.map(|f| f.path.as_str()).collect()
+    };
+    let left = named(&AffectedFile::is_left_over);
+    let unknown = named(&|f| f.state == FileState::Unknown);
+    let mut text = String::new();
+    if !left.is_empty() {
+        text.push_str(&format!(
+            " Not your changes, but left by it: {}.",
+            name_files(&left)
+        ));
     }
+    if !unknown.is_empty() {
+        text.push_str(&format!(
+            " Changed too, with content of neither version, so look before you give it up: {}.",
+            name_files(&unknown)
+        ));
+    }
+    text
+}
+
+/// A command that replaces checked-out files by those of another commit.
+pub(crate) struct Update<'a> {
+    /// `switch` or `pull`; git's own name for it is `git <operation>`.
+    pub(crate) operation: &'static str,
+    /// The branch that is checked out when it is done.
+    pub(crate) branch: &'a str,
+    /// The commit it brings; `None` if git has to find or refuse it.
+    pub(crate) to: Option<&'a str>,
+    /// The status before.
+    pub(crate) before: &'a [FileChange],
 }
 
 impl GitCli {
-    /// Fails if `git switch` to `branch` ended well but left files behind.
-    pub(crate) fn check_switched(&self, branch: &str, out: &Output) -> Result<(), GitError> {
+    /// Runs `spec`, and accounts for every file it left behind when it did not
+    /// get through. A record of it is kept until the files are in order.
+    pub(crate) async fn update_files(
+        &self,
+        update: &Update<'_>,
+        spec: CommandSpec,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let what = format!("git {}", update.operation);
+        let from = self.head_or_empty(cancel).await?;
+        let mut record = self.load_record();
+        let earlier = record.files.clone();
+        update.operation.clone_into(&mut record.operation);
+        record.running = update.to.map(|to| (from.clone(), to.to_owned()));
+        // First, in case this process is killed in the middle.
+        self.save_record(&record);
+
+        let out = run(spec, cancel).await?;
         let blocked = blocked_files(&out.stderr);
-        if blocked.is_empty() {
+        let result = out.ensure_success(&what);
+        if result.is_ok() && blocked.is_empty() {
+            record.running = None;
+            self.save_record(&record);
             return Ok(());
         }
-        Err(files_in_use(format!(
-            "`{branch}` is checked out now, but git could not replace or remove {}: probably open in another program. They still hold the content of the branch before, so committing them would undo work on `{branch}`",
-            name_files(&blocked)
-        )))
+        let between = match update.to {
+            Some(to) => self.versions_between(&from, to, cancel).await?,
+            None => HashMap::new(),
+        };
+        let left = self.newly_left(update.before, &between, cancel).await?;
+        let mut files: Vec<AffectedFile> = Vec::new();
+        for (file, versions) in left {
+            record.files.insert(file.path.clone(), versions);
+            files.push(file);
+        }
+        record.running = None;
+        self.save_record(&record);
+
+        if files.is_empty() && blocked.is_empty() {
+            // git changed nothing. Leftovers of an earlier attempt may be why.
+            let Err(error) = result else { return Ok(()) };
+            let error = GitError::from(error);
+            let mut old = self
+                .still_there(update.before, &between, &earlier, cancel)
+                .await?;
+            // Without a record a file could be a person's deletion or half of
+            // their work, so then everything has to be the incoming version.
+            let is_ours = if earlier.is_empty() {
+                !old.is_empty() && old.iter().all(|f| f.state == FileState::Incoming)
+            } else {
+                old.iter().any(AffectedFile::is_left_over)
+            };
+            if error.kind() != GitErrorKind::WouldOverwrite || !is_ours {
+                return Err(error);
+            }
+            old.sort_by(|a, b| a.path.cmp(&b.path));
+            return Err(GitError::about(
+                GitErrorKind::PartlyUpdated,
+                format!(
+                    "files left by an earlier attempt are in the way of the {}.{} git said: {}",
+                    update.operation,
+                    name_left_over(&old),
+                    error.user_message()
+                ),
+                old,
+            ));
+        }
+
+        let arrived = self.has_arrived(update, cancel).await?;
+        let branch = update.branch;
+        let state = match (arrived, update.operation) {
+            (true, "pull") => format!("`{branch}` is up to date now, but not every file here is."),
+            (true, _) => format!("`{branch}` is checked out now, but not every file is in place."),
+            (false, "pull") => format!(
+                "the pull stopped half way: `{branch}` did not move, but the folder is partly updated."
+            ),
+            (false, operation) => format!(
+                "the {operation} to `{branch}` stopped half way: the branch before is still checked out, but the folder is partly updated."
+            ),
+        };
+        let reason = if blocked.is_empty() {
+            result
+                .err()
+                .map(|e| format!(" git said: {e}"))
+                .unwrap_or_default()
+        } else {
+            format!(
+                " git could not replace or remove {}, probably open in another program.",
+                name_files(&blocked)
+            )
+        };
+        let message = format!(
+            "{state}{reason}{} Committing them would undo or repeat somebody's work.",
+            name_left_over(&files)
+        );
+        let kind = if blocked.is_empty() {
+            GitErrorKind::PartlyUpdated
+        } else {
+            GitErrorKind::FilesInUse
+        };
+        for path in blocked {
+            if !files.iter().any(|f| f.path == path) {
+                files.push(AffectedFile {
+                    path,
+                    state: FileState::InUse,
+                    is_new: false,
+                });
+            }
+        }
+        Err(GitError::about(kind, message, files))
+    }
+
+    /// The changes that are here now and were not `before`, as far as they
+    /// concern files the operation works on. The others are somebody's work,
+    /// saved in the meantime.
+    async fn newly_left(
+        &self,
+        before: &[FileChange],
+        between: &HashMap<String, Versions>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<(AffectedFile, Versions)>, GitError> {
+        let before: HashMap<&str, &FileChange> =
+            before.iter().map(|c| (c.path.as_str(), c)).collect();
+        let after = self.status(cancel).await?;
+        let new: Vec<&FileChange> = after
+            .iter()
+            .filter(|c| !c.conflicted && before.get(c.path.as_str()) != Some(c))
+            .filter(|c| between.contains_key(c.path.as_str()))
+            .collect();
+        self.classify(&new, between, true, cancel).await
+    }
+
+    /// The files that were changed before already, in the way of the operation,
+    /// each compared with what the record of an `earlier` attempt says, or else
+    /// with the versions the operation goes between.
+    async fn still_there(
+        &self,
+        before: &[FileChange],
+        between: &HashMap<String, Versions>,
+        earlier: &std::collections::BTreeMap<String, Versions>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<AffectedFile>, GitError> {
+        let in_the_way: Vec<&FileChange> = before
+            .iter()
+            .filter(|c| !c.conflicted && between.contains_key(c.path.as_str()))
+            .collect();
+        let versions: HashMap<String, Versions> = in_the_way
+            .iter()
+            .filter_map(|c| {
+                let path = c.path.as_str();
+                let versions = earlier.get(path).or_else(|| between.get(path))?;
+                Some((path.to_owned(), versions.clone()))
+            })
+            .collect();
+        let found = self.classify(&in_the_way, &versions, false, cancel).await?;
+        Ok(found.into_iter().map(|(file, _)| file).collect())
+    }
+
+    /// `just_now`: the operation has only just stopped, so whatever is there is
+    /// noted as its result, also a content of neither version.
+    async fn classify(
+        &self,
+        changes: &[&FileChange],
+        versions: &HashMap<String, Versions>,
+        just_now: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<(AffectedFile, Versions)>, GitError> {
+        let contents = self.contents(changes, cancel).await?;
+        Ok(changes
+            .iter()
+            .zip(contents)
+            .filter_map(|(change, content)| {
+                let path = change.path.as_str().to_owned();
+                let mut versions = versions.get(&path)?.clone();
+                if just_now {
+                    versions.seen = content.clone().unwrap_or_default();
+                }
+                let state = content.as_deref().and_then(|c| versions.state_of(c));
+                let state = state.unwrap_or(FileState::Unknown);
+                let is_new = change.head_oid.is_none();
+                let file = AffectedFile {
+                    path,
+                    state,
+                    is_new,
+                };
+                Some((file, versions))
+            })
+            .collect())
+    }
+
+    /// Whether the branch is checked out at the commit the operation brings.
+    async fn has_arrived(
+        &self,
+        update: &Update<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let head = run(self.command().args(["symbolic-ref", "-q", "HEAD"]), cancel).await?;
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        Ok(head == format!("refs/heads/{}", update.branch)
+            && self.commit_of("HEAD", cancel).await?.as_deref() == update.to)
     }
 
     /// Fetches from the current branch's remote and fast-forwards to what it
@@ -88,10 +308,10 @@ impl GitCli {
         let head = run(self.command().args(["symbolic-ref", "-q", "HEAD"]), cancel).await?;
         let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
         let Some(branch) = head.strip_prefix("refs/heads/") else {
-            return Err(GitError::Specific {
-                kind: GitErrorKind::DetachedHead,
-                message: "HEAD is detached: no branch is checked out".to_owned(),
-            });
+            return Err(GitError::specific(
+                GitErrorKind::DetachedHead,
+                "HEAD is detached: no branch is checked out",
+            ));
         };
         let merge = run(
             self.command()
@@ -101,10 +321,10 @@ impl GitCli {
         )
         .await?;
         if merge.stdout.is_empty() {
-            return Err(GitError::Specific {
-                kind: GitErrorKind::NoUpstream,
-                message: format!("`{branch}` has no upstream to pull from"),
-            });
+            return Err(GitError::specific(
+                GitErrorKind::NoUpstream,
+                format!("`{branch}` has no upstream to pull from"),
+            ));
         }
         // Also the merge below is reported as "git pull": what fails in it
         // fails for the same reasons.
@@ -123,13 +343,13 @@ impl GitCli {
         let target = match targets.as_slice() {
             [one] => one,
             [] => {
-                return Err(GitError::Specific {
-                    kind: GitErrorKind::NoUpstream,
-                    message: format!(
+                return Err(GitError::specific(
+                    GitErrorKind::NoUpstream,
+                    format!(
                         "the upstream of `{branch}` ({}) is not on the remote",
                         String::from_utf8_lossy(&merge.stdout).trim()
                     ),
-                });
+                ));
             }
             _ => {
                 return Err(GitError::InvalidInput(format!(
@@ -138,152 +358,27 @@ impl GitCli {
             }
         };
         self.start_file_watcher(cancel).await?;
-        let out = run(
-            self.writing_command()
-                .args([
-                    "merge",
-                    "--ff-only",
-                    "--no-overwrite-ignore",
-                    "--no-autostash",
-                ])
-                .arg(target)
-                // Hooks and the reflog see what a `git pull` shows them.
-                .env("GIT_REFLOG_ACTION", "pull --ff-only")
-                .timeout(LONG_OPERATION_TIMEOUT),
-            cancel,
-        )
-        .await?;
-        let blocked = blocked_files(&out.stderr);
-        let error = match out.ensure_success("git pull") {
-            Ok(_) if blocked.is_empty() => return Ok(()),
-            Ok(_) => {
-                return Err(files_in_use(format!(
-                    "`{branch}` is up to date now, but git could not replace or remove {}: probably open in another program. Committing them would undo the work that was just pulled",
-                    name_files(&blocked)
-                )));
-            }
-            Err(e) => GitError::from(e),
+        let before = self.status(cancel).await?;
+        self.settle(&before, cancel).await?;
+        let update = Update {
+            operation: "pull",
+            branch,
+            to: Some(target),
+            before: &before,
         };
-        if !blocked.is_empty() {
-            // The error matters more than the list it is explained with.
-            let done = self.touched_by(target, cancel).await.unwrap_or_default();
-            let done: Vec<&str> = done.iter().map(|c| c.path.as_str()).collect();
-            return Err(files_in_use(format!(
-                "the pull stopped half way: git could not replace {}, probably open in another program. `{branch}` did not move, but the folder is partly updated.{}",
-                name_files(&blocked),
-                if done.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " Not your changes, but left by the pull: {}",
-                        name_files(&done)
-                    )
-                }
-            )));
-        }
-        if error.kind() == GitErrorKind::WouldOverwrite
-            && let Ok(files) = self.touched_by(target, cancel).await
-            && !files.is_empty()
-            && self
-                .all_as_in(target, &files, cancel)
-                .await
-                .unwrap_or(false)
-        {
-            let files: Vec<&str> = files.iter().map(|c| c.path.as_str()).collect();
-            return Err(GitError::Specific {
-                kind: GitErrorKind::PartlyUpdated,
-                message: format!(
-                    "a pull was stopped half way before: {} already hold the new version, which `{branch}` does not have yet",
-                    name_files(&files)
-                ),
-            });
-        }
-        Err(error)
-    }
-
-    /// The changed files here that `target` changes as well. git refuses to
-    /// fast-forward over a person's own change, so after a stopped attempt
-    /// these are its own.
-    async fn touched_by(
-        &self,
-        target: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<FileChange>, GitError> {
-        let out = self
-            .run_ok(
-                self.command()
-                    .args(["--no-optional-locks", "diff", "--name-only", "-z"])
-                    .args(["--no-renames", "HEAD", target, "--"]),
-                "git diff",
-                cancel,
-            )
-            .await?;
-        let incoming: HashSet<String> = out
-            .stdout
-            .split(|b| *b == 0)
-            .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect();
-        let mut changes = self.status(cancel).await?;
-        changes.retain(|c| incoming.contains(c.path.as_str()));
-        Ok(changes)
-    }
-
-    /// `true` if every one of `files` is on disk what `target` holds.
-    async fn all_as_in(
-        &self,
-        target: &str,
-        files: &[FileChange],
-        cancel: &CancellationToken,
-    ) -> Result<bool, GitError> {
-        let on_disk: Vec<&RepoPath> = files
-            .iter()
-            .map(|c| &c.path)
-            .filter(|p| self.root().join(p.as_str()).symlink_metadata().is_ok())
-            .collect();
-        // Both lists are one line per path.
-        if on_disk.iter().any(|p| p.as_str().contains('\n')) {
-            return Ok(false);
-        }
-        let lines: String = on_disk.iter().map(|p| format!("{p}\n")).collect();
-        let hashed = self
-            .run_ok(
-                self.command()
-                    .args(["hash-object", "--stdin-paths"])
-                    .stdin(lines.into_bytes())
-                    .timeout(LONG_OPERATION_TIMEOUT),
-                "git hash-object",
-                cancel,
-            )
-            .await?;
-        let tree = self
-            .run_ok(
-                self.command()
-                    .args(["ls-tree", "-r", "-z", target])
-                    .timeout(LONG_OPERATION_TIMEOUT),
-                "git ls-tree",
-                cancel,
-            )
-            .await?;
-        if hashed.truncated || tree.truncated {
-            return Err(GitError::Parse("truncated git output".to_owned()));
-        }
-        let hashed = String::from_utf8_lossy(&hashed.stdout);
-        let on_disk: HashMap<&str, &str> = on_disk
-            .iter()
-            .map(|p| p.as_str())
-            .zip(hashed.lines())
-            .collect();
-        // `<mode> <type> <oid>\t<path>`
-        let tree = String::from_utf8_lossy(&tree.stdout);
-        let tree: HashMap<&str, &str> = tree
-            .split('\0')
-            .filter_map(|r| r.split_once('\t'))
-            .filter_map(|(meta, path)| Some((path, meta.rsplit(' ').next()?)))
-            .collect();
-        Ok(files
-            .iter()
-            .map(|c| c.path.as_str())
-            .all(|p| on_disk.get(p) == tree.get(p)))
+        let merge = self
+            .writing_command()
+            .args([
+                "merge",
+                "--ff-only",
+                "--no-overwrite-ignore",
+                "--no-autostash",
+            ])
+            .arg(target)
+            // Hooks and the reflog see what a `git pull` shows them.
+            .env("GIT_REFLOG_ACTION", "pull --ff-only")
+            .timeout(LONG_OPERATION_TIMEOUT);
+        self.update_files(&update, merge, cancel).await
     }
 }
 

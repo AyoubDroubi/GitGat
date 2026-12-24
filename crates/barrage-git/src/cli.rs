@@ -1,21 +1,22 @@
 //! `GitCli`: a validated handle on one repository's top-level directory.
 
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use barrage_core::{ChangeKind, FileChange, RepoPath};
+use barrage_core::{ChangeKind, FileChange, PathError, RepoPath};
 use barrage_process::{CommandSpec, Output, ProcessError, run};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    GitError, GitErrorKind,
+    AffectedFile, FileState, GitError, GitErrorKind,
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     porcelain::{Status, parse_status},
     selection::{Selection, renamed_from},
-    update::name_files,
+    update::{Update, name_files, name_left_over},
 };
 
 const REQUIRED_GIT: &str = "2.45";
@@ -38,6 +39,29 @@ const QUIET_PUSH: u32 = 300;
 /// killed, and will refuse index writes until it is removed).
 fn index_lock_exists(git_dir: &Path) -> bool {
     git_dir.join("index.lock").exists()
+}
+
+fn bad_path(e: PathError) -> GitError {
+    GitError::Parse(format!("unusable path: {e}"))
+}
+
+/// Fails if one of `changes` is in conflict.
+fn refuse_conflicts<'a>(
+    changes: impl Iterator<Item = &'a FileChange>,
+    why: &str,
+) -> Result<(), GitError> {
+    let conflicts: Vec<&str> = changes
+        .filter(|c| c.conflicted)
+        .map(|c| c.path.as_str())
+        .collect();
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(GitError::about(
+        GitErrorKind::Conflicts,
+        format!("{why}: {}", name_files(&conflicts)),
+        conflicts.into_iter().map(AffectedFile::named).collect(),
+    ))
 }
 
 /// A local branch. For a branch whose upstream is gone, `upstream` is
@@ -177,13 +201,13 @@ impl GitCli {
         }
         // An id has 40 digits everywhere in Barrage.
         if let Some(format) = lines.next().filter(|f| *f != "sha1") {
-            return Err(GitError::Specific {
-                kind: GitErrorKind::UnsupportedRepository,
-                message: format!(
+            return Err(GitError::specific(
+                GitErrorKind::UnsupportedRepository,
+                format!(
                     "`{}` uses {format} object ids; Barrage works with SHA-1 repositories only",
                     path.display()
                 ),
-            });
+            ));
         }
         // git prints forward slashes on Windows; rebuild with native separators.
         let root: PathBuf = Path::new(top_line).components().collect();
@@ -234,6 +258,10 @@ impl GitCli {
         self
     }
 
+    pub(crate) fn has_env(&self, key: &str) -> bool {
+        self.env.iter().any(|(k, _)| k == key)
+    }
+
     /// A command that writes the index, the checked-out files or refs. It
     /// ends with this process: the operation locks do as well, and git must
     /// not go on without them. Killed git can leave an `index.lock`, which
@@ -274,13 +302,23 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<CommandSpec, GitError> {
         let own = run(
-            self.command()
-                .args(["config", "--get-regexp", r"^http\..*lowspeed(limit|time)$"]),
+            self.command().args([
+                "config",
+                "--get-regexp",
+                r"^(http\..*lowspeed(limit|time)|remote\.origin\.(push)?url)$",
+            ]),
             cancel,
         )
         .await?;
+        let own = String::from_utf8_lossy(&own.stdout);
+        let (urls, limits): (Vec<&str>, Vec<&str>) =
+            own.lines().partition(|l| l.starts_with("remote."));
+        // git may show the address in what it says.
+        for (_, url) in urls.iter().filter_map(|l| l.split_once(' ')) {
+            barrage_process::mask_address(url);
+        }
         let spec = self.writing_command();
-        if !own.stdout.is_empty() {
+        if !limits.is_empty() {
             return Ok(spec);
         }
         Ok(spec
@@ -383,39 +421,48 @@ impl GitCli {
         }
         let Status { changes, nested } = self.read_status(cancel).await?;
         let selection = Selection::new(paths);
+        // Also a path below one: git looks for it in the wrong repository.
+        let inside = Selection::new(&nested);
         let nested: Vec<&str> = nested
             .iter()
             .filter(|p| selection.covers(p))
+            .chain(paths.iter().filter(|p| inside.covers(p)))
             .map(RepoPath::as_str)
             .collect();
         if !nested.is_empty() {
-            return Err(GitError::Specific {
-                kind: GitErrorKind::NestedRepository,
-                message: format!(
-                    "{} is a Git repository of its own: staging it would record a link to a commit, without its files",
+            return Err(GitError::about(
+                GitErrorKind::NestedRepository,
+                format!(
+                    "{} is, or lies in, a Git repository of its own: staging it would record a link to a commit, without its files",
                     name_files(&nested)
                 ),
-            });
+                nested.into_iter().map(AffectedFile::named).collect(),
+            ));
         }
-        let conflicts: Vec<&str> = changes
-            .iter()
-            .filter(|c| c.conflicted && !selection.names(&c.path) && selection.covers(&c.path))
-            .map(|c| c.path.as_str())
-            .collect();
-        if !conflicts.is_empty() {
-            return Err(GitError::Specific {
-                kind: GitErrorKind::Conflicts,
-                message: format!(
-                    "a named folder holds files with conflicts: {}",
-                    name_files(&conflicts)
-                ),
-            });
-        }
-        self.run_with_paths(&["add"], &selection.spelled_like(&changes), cancel)
+        refuse_conflicts(
+            changes
+                .iter()
+                .filter(|c| !selection.names(&c.path) && selection.covers(&c.path)),
+            "a named folder holds files with conflicts",
+        )?;
+        self.settle(&changes, cancel).await?;
+        let named = selection.spelled_as(changes.iter().map(|c| &c.path));
+        self.run_with_paths(&["add"], &named.map_err(bad_path)?, cancel)
             .await?;
+        // git skips some changes without a word, such as edits inside a
+        // submodule. Only what is no longer as before was staged.
+        let after = self.status(cancel).await?;
+        let after: HashMap<&str, &FileChange> =
+            after.iter().map(|c| (c.path.as_str(), c)).collect();
+        let is_staged = |before: &FileChange| {
+            after.get(before.path.as_str()).is_none_or(|now| {
+                !now.conflicted && (now.unstaged.is_none() || now.index_oid != before.index_oid)
+            })
+        };
         Ok(selection
             .pick(&changes, |c| c.unstaged.is_some() || c.conflicted)
             .into_iter()
+            .filter(|c| is_staged(c))
             .map(|c| c.path.clone())
             .collect())
     }
@@ -457,6 +504,12 @@ impl GitCli {
         }
         let changes = self.status(cancel).await?;
         let selection = Selection::new(paths);
+        // git would drop the marks of the conflict, and then commit the file
+        // with whatever is in it.
+        refuse_conflicts(
+            changes.iter().filter(|c| selection.covers(&c.path)),
+            "unstaging would end a conflict without resolving it",
+        )?;
         let staged: Vec<&FileChange> = changes
             .iter()
             .filter(|c| c.staged.is_some())
@@ -464,20 +517,15 @@ impl GitCli {
                 selection.covers(&c.path) || renamed_from(c).is_some_and(|f| selection.covers(f))
             })
             .collect();
+        // Both sides of every rename. They may differ only in case, so they
+        // are told apart by their exact text: `RepoPath` would call them equal.
         let files: Vec<RepoPath> = staged
             .iter()
             .flat_map(|c| renamed_from(c).into_iter().chain([&c.path]))
             .cloned()
             .collect();
-        let mut named = selection.spelled_like(&changes);
-        named.extend(
-            staged
-                .iter()
-                .filter(|c| renamed_from(c).is_some())
-                .flat_map(|c| renamed_from(c).into_iter().chain([&c.path]))
-                .filter(|p| !selection.covers(p))
-                .cloned(),
-        );
+        let mut named = selection.spelled_as(&files).map_err(bad_path)?;
+        named.extend(files.iter().filter(|p| !selection.covers(p)).cloned());
         let paths = named.as_slice();
         // On an unborn HEAD (first commit) `restore --staged` cannot resolve
         // HEAD; dropping the index entries is the equivalent.
@@ -597,7 +645,12 @@ impl GitCli {
             return Err(GitError::UntrackedDiscard(untracked));
         }
         self.run_with_paths(&["restore", "--worktree"], paths, cancel)
-            .await
+            .await?;
+        if !self.load_record().is_empty() {
+            let changes = self.status(cancel).await?;
+            self.settle(&changes, cancel).await?;
+        }
+        Ok(())
     }
 
     /// Rejects names git would parse as options or that are not valid branch
@@ -621,21 +674,48 @@ impl GitCli {
         Ok(())
     }
 
-    /// Fails with `DirtyWorktree` on any tracked change (staged, unstaged or
-    /// conflicted). Untracked files alone are not dirty.
-    async fn ensure_clean(&self, cancel: &CancellationToken) -> Result<(), GitError> {
-        let dirty = self.status(cancel).await?.iter().any(|c| {
-            c.conflicted
-                || c.staged.is_some()
-                || c.unstaged
-                    .as_ref()
-                    .is_some_and(|k| *k != ChangeKind::Untracked)
-        });
-        if dirty {
-            Err(GitError::DirtyWorktree)
-        } else {
-            Ok(())
+    /// The status, if no tracked file has a change (staged, unstaged or
+    /// conflicted); untracked files alone are not dirty. Otherwise
+    /// `DirtyWorktree`, or `PartlyUpdated` if a switch or pull that did not
+    /// finish left some of the changes.
+    async fn require_clean(&self, cancel: &CancellationToken) -> Result<Vec<FileChange>, GitError> {
+        let changes = self.status(cancel).await?;
+        let (record, mut files) = self.settle(&changes, cancel).await?;
+        let dirty: Vec<&FileChange> = changes
+            .iter()
+            .filter(|c| {
+                c.conflicted
+                    || c.staged.is_some()
+                    || c.unstaged
+                        .as_ref()
+                        .is_some_and(|k| *k != ChangeKind::Untracked)
+            })
+            .collect();
+        if dirty.is_empty() {
+            return Ok(changes);
         }
+        let is_dirty = |f: &AffectedFile| dirty.iter().any(|c| c.path.as_str() == f.path);
+        if !files.iter().any(|f| f.is_left_over() && is_dirty(f)) {
+            return Err(GitError::DirtyWorktree);
+        }
+        for change in &dirty {
+            if !files.iter().any(|f| f.path == change.path.as_str()) {
+                files.push(AffectedFile {
+                    path: change.path.as_str().to_owned(),
+                    state: FileState::Unknown,
+                    is_new: change.head_oid.is_none(),
+                });
+            }
+        }
+        Err(GitError::about(
+            GitErrorKind::PartlyUpdated,
+            format!(
+                "an earlier {} did not put every file in place.{}",
+                record.operation,
+                name_left_over(&files)
+            ),
+            files,
+        ))
     }
 
     /// Local branches with upstream tracking counts.
@@ -742,12 +822,27 @@ impl GitCli {
         let names = self.ref_names(cancel).await?;
         // An exact match is left to git, which says that the branch exists.
         if !names.local(name)? {
-            names.may_create(name)?;
+            self.require_own_folder(&names, name, cancel).await?;
+            names.on_origin(name)?;
         }
+        // A branch of origin becomes the upstream, so its name has to be the
+        // server's. This disk may show another spelling of it.
+        let upstream = start.strip_prefix("origin/").filter(|b| {
+            !names.heads().any(|h| h == start) && !b.contains(['~', '^', ':']) && !b.contains("@{")
+        });
+        let on_origin = match upstream {
+            Some(branch) => self.is_on_origin(&names, branch, cancel).await?,
+            None => false,
+        };
         // Resolve branches before remote branches before anything else: a
         // plain `rev-parse` prefers tags, which would silently pick the wrong
         // commit when a tag shares the branch's name.
-        let (revision, remote_ref) = names.start_point(start)?;
+        let (revision, remote_ref) = if on_origin {
+            let full = format!("refs/remotes/{start}");
+            (full.clone(), Some(full))
+        } else {
+            names.start_point(start)?
+        };
         let out = run(
             self.command()
                 .args(["rev-parse", "--verify", "-q"])
@@ -783,26 +878,46 @@ impl GitCli {
         self.interruptible("switch", async {
             self.validate_branch_name(name, cancel).await?;
             let names = self.ref_names(cancel).await?;
-            if names.local(name)? {
+            let is_local = names.local(name)?;
+            if is_local {
                 self.require_own_file(&names, name, cancel).await?;
+                self.require_not_checked_out(name, true, cancel).await?;
             } else {
-                // git creates it if a remote has it.
-                names.may_create(name)?;
+                self.require_own_folder(&names, name, cancel).await?;
             }
-            self.ensure_clean(cancel).await?;
+            let before = self.require_clean(cancel).await?;
             self.require_referenced_head(cancel).await?;
+            let local = format!("refs/heads/{name}");
+            let tracked = format!("refs/remotes/origin/{name}");
+            let mut spec = self
+                .writing_command()
+                .args(["switch", "--no-overwrite-ignore"]);
+            let to = if is_local {
+                spec = spec.arg(name);
+                self.commit_of(&local, cancel).await?
+            } else if self.is_on_origin(&names, name, cancel).await?
+                && let Some(to) = self.commit_of(&tracked, cancel).await?
+            {
+                // The upstream gets the server's spelling of the name.
+                spec = spec.args(["--create", name, "--track", &tracked]);
+                Some(to)
+            } else {
+                // git creates it if another remote has it.
+                spec = spec.arg(name);
+                match names.tracking(name) {
+                    Some(tracking) => self.commit_of(&tracking, cancel).await?,
+                    None => None,
+                }
+            };
+            let update = Update {
+                operation: "switch",
+                branch: name,
+                to: to.as_deref(),
+                before: &before,
+            };
             // Checkout runs the LFS smudge filter, which may download gigabytes.
-            let out = self
-                .run_ok(
-                    self.writing_command()
-                        .args(["switch", "--no-overwrite-ignore"])
-                        .arg(name)
-                        .timeout(LONG_OPERATION_TIMEOUT),
-                    "git switch",
-                    cancel,
-                )
-                .await?;
-            self.check_switched(name, &out)
+            self.update_files(&update, spec.timeout(LONG_OPERATION_TIMEOUT), cancel)
+                .await
         })
         .await
     }
@@ -844,13 +959,13 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        Err(GitError::Specific {
-            kind: GitErrorKind::UnreferencedCommits,
-            message: format!(
+        Err(GitError::specific(
+            GitErrorKind::UnreferencedCommits,
+            format!(
                 "no branch or tag holds the commits up to {}: switching away would lose them",
                 String::from_utf8_lossy(&head.stdout).trim()
             ),
-        })
+        ))
     }
 
     /// Deletes a fully merged branch (`git branch -d`; never `-D`).
@@ -863,7 +978,7 @@ impl GitCli {
         let names = self.ref_names(cancel).await?;
         if names.local(name)? {
             self.require_own_file(&names, name, cancel).await?;
-            self.require_not_checked_out(name, cancel).await?;
+            self.require_not_checked_out(name, false, cancel).await?;
         }
         self.run_ok(
             self.writing_command().args(["branch", "-d"]).arg(name),
@@ -894,15 +1009,24 @@ impl GitCli {
         self.interruptible("pull", self.pull_impl(cancel)).await
     }
 
-    async fn has_upstream(
+    /// Whether the upstream of `branch` is the branch of the same name on
+    /// origin, letter for letter.
+    async fn tracks_its_own_name(
         &self,
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<bool, GitError> {
-        let branches = self.branches(cancel).await?;
-        Ok(branches
-            .iter()
-            .any(|b| b.name == branch && b.upstream.is_some()))
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["for-each-ref", "--format=%(upstream)"])
+                    .arg(format!("refs/heads/{branch}")),
+                "git for-each-ref",
+                cancel,
+            )
+            .await?;
+        let upstream = String::from_utf8_lossy(&out.stdout);
+        Ok(upstream.trim() == format!("refs/remotes/origin/{branch}"))
     }
 
     /// Pushes `branch` to `origin` with an explicit refspec. Never forces.
@@ -914,9 +1038,13 @@ impl GitCli {
     ) -> Result<(), GitError> {
         self.validate_branch_name(branch, cancel).await?;
         let names = self.ref_names(cancel).await?;
-        // A branch with an upstream already has its name on the server.
-        if names.local(branch)? && !self.has_upstream(branch, cancel).await? {
-            names.on_remotes_as(branch)?;
+        // A branch that tracks itself has its name on the server already,
+        // unless this disk ignores case and shows it in a wrong spelling.
+        if names.local(branch)?
+            && (self.ignores_case(cancel).await?
+                || !self.tracks_its_own_name(branch, cancel).await?)
+        {
+            self.require_own_name_on_server(branch, cancel).await?;
         }
         let mut spec = self.network_command(QUIET_PUSH, cancel).await?.arg("push");
         if set_upstream {

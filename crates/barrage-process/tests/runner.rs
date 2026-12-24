@@ -46,7 +46,10 @@ async fn sets_prompt_free_environment() {
 
 /// Repository-redirecting variables a parent may have exported (e.g. when
 /// Barrage Gate is launched from a git hook or an IDE terminal).
-const POISON_ENV: [(&str, &str); 13] = [
+const POISON_ENV: [(&str, &str); 16] = [
+    ("GIT_NAMESPACE", "elsewhere"),
+    ("GIT_ATTR_SOURCE", "elsewhere"),
+    ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/elsewhere/objects"),
     ("GIT_COMMON_DIR", "/elsewhere/.git"),
     ("GIT_LITERAL_PATHSPECS", "1"),
     ("GIT_GLOB_PATHSPECS", "1"),
@@ -458,4 +461,26 @@ async fn large_tail_survives_a_pipe_holding_grandchild_and_is_flagged() {
         started.elapsed() < Duration::from_secs(10),
         "idle timeout did not fire"
     );
+}
+
+/// A command that must end with this process still leaves alone what it
+/// started in the background, once it has ended well itself.
+#[tokio::test]
+async fn a_background_program_outlives_a_command_that_ends_with_its_parent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pidfile = dir.path().join("background.pid");
+    run(
+        CommandSpec::new(helper(), cwd())
+            .args(["detach", "30000"])
+            .arg(&pidfile)
+            .stop_with_parent(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("helper runs");
+    let pid = wait_for_pid(&pidfile).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let alive = pid_exists(pid);
+    kill_pid(pid);
+    assert!(alive, "background program was killed");
 }

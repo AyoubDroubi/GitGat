@@ -8,8 +8,8 @@ use std::{
 
 use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    Branch, CommitFile, DiffKind, FileDiff, GitCli, GitError, GitErrorKind, LineKind,
-    OperationGuard, OperationSlot, RefEntry,
+    AffectedFile, Branch, CommitFile, DiffKind, FileDiff, FileState, GitCli, GitError,
+    GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Unfinished,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use serde::Serialize;
@@ -218,6 +218,9 @@ struct Status {
     behind: u32,
     /// No tracked file has changes, so switching is allowed.
     clean: bool,
+    /// Files a stopped switch or pull left here: not the person's changes.
+    /// `null` when there are none.
+    unfinished: Option<Unfinished>,
     lockability: Lockability,
     files: Vec<ChangedFile>,
     total: usize,
@@ -255,6 +258,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
     let mut changes = repo.git.status(repo.cancel).await?;
     let total = changes.len();
     let is_clean = changes.iter().all(is_untracked);
+    let unfinished = repo.git.unfinished(&changes, repo.cancel).await?;
     changes.truncate(limit);
 
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
@@ -302,6 +306,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             ahead,
             behind,
             clean: is_clean,
+            unfinished,
             lockability,
             files,
             total,
@@ -318,6 +323,22 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             }
             if let Lockability::Unavailable { message, .. } = &s.lockability {
                 let _ = write!(out, "\nProtection is unknown: {}", clean(message));
+            }
+            if let Some(u) = &s.unfinished {
+                let _ = write!(
+                    out,
+                    "\nAn earlier {} did not finish. These files are not your changes; do not commit them:",
+                    clean(&u.operation)
+                );
+                for f in &u.files {
+                    let advice = match (f.state, f.is_new) {
+                        (FileState::Unknown, _) => "look at it first",
+                        (_, true) => "delete it",
+                        (_, false) => "restore it",
+                    };
+                    let _ = write!(out, "\n  {} ({advice})", clean(&f.path));
+                }
+                out.push_str("\nAll changes:");
             }
             if s.files.is_empty() {
                 out.push_str("\nNothing changed");
@@ -715,20 +736,42 @@ fn touched(paths: &[RepoPath], text: fn(&Touched) -> String) -> Box<dyn Reply> {
     reply(Touched { paths }, text)
 }
 
+fn refuse_conflicts(changes: &[FileChange], so: &str) -> Result<(), Failure> {
+    let files: Vec<AffectedFile> = changes
+        .iter()
+        .filter(|c| c.conflicted)
+        .map(|c| AffectedFile {
+            path: c.path.as_str().to_owned(),
+            state: FileState::Named,
+            is_new: false,
+        })
+        .collect();
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    let message = format!("`{}` has conflicts, {so}", first.path);
+    Err(Failure {
+        files,
+        ..Failure::new(Code::Git(GitErrorKind::Conflicts), message)
+    })
+}
+
 async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
     let paths: Vec<RepoPath> = if args.all {
         let changes = repo.git.status(repo.cancel).await?;
         // Staging a conflicted file declares it resolved. That takes naming it.
-        if let Some(c) = changes.iter().find(|c| c.conflicted) {
-            return Err(Failure::new(
-                Code::Git(GitErrorKind::Conflicts),
-                format!("`{}` has conflicts, so --all is refused", c.path),
-            ));
-        }
+        refuse_conflicts(&changes, "so --all is refused")?;
         changes
-            .into_iter()
-            .filter(|c| c.unstaged.is_some())
-            .map(|c| c.path)
+            .iter()
+            .filter_map(|c| Some((c, c.unstaged.as_ref()?)))
+            .flat_map(|(c, kind)| {
+                let from = match kind {
+                    ChangeKind::Renamed { from } => Some(from),
+                    _ => None,
+                };
+                from.into_iter().chain([&c.path])
+            })
+            .cloned()
             .collect()
     } else {
         parse_paths(&args.paths)?
@@ -792,12 +835,7 @@ async fn commit(repo: &Repo<'_>, message: Message) -> Answer {
     }
     // git says these two only among other text, which a warning can displace.
     let changes = repo.git.status(repo.cancel).await?;
-    if let Some(c) = changes.iter().find(|c| c.conflicted) {
-        return Err(Failure::new(
-            Code::Git(GitErrorKind::Conflicts),
-            format!("`{}` has conflicts", c.path),
-        ));
-    }
+    refuse_conflicts(&changes, "so nothing can be committed")?;
     // A merge may be concluded without changing a file.
     let merging = repo.git.git_dir().join("MERGE_HEAD").exists();
     if !merging && changes.iter().all(|c| c.staged.is_none()) {
