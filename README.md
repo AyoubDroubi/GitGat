@@ -16,7 +16,8 @@ barrage status | assets | diff | log | branches | rules      read only
 barrage stage | unstage | commit | switch | branch           local changes
 barrage fetch | pull | push                                  network
 barrage doctor                                               checks git, git-lfs, the remote and the rules
-barrage describe                                             every command, argument and error code, as JSON
+barrage describe [command]                                   every command, argument and error code, as JSON
+barrage skill --install | --remove                           teaches Claude Code to use it
 ```
 
 - `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`. An error about certain files also lists all of them in `files`.
@@ -29,7 +30,7 @@ barrage describe                                             every command, argu
 - Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
 - Lists stop at `--limit` (0 means all) and then say `"truncated": true`.
 
-An AI agent needs one instruction, "run `barrage describe` first", and then works like this:
+Claude Code learns it with `barrage skill --install`; run that again after an update. Another AI agent needs one instruction, "run `barrage describe` first", and then works like this:
 
 ```
 barrage status --json

@@ -107,7 +107,19 @@ pub enum Command {
     /// Check git, git-lfs, the remote, the rules and Keeper
     Doctor,
     /// Print every command, argument and error code as JSON
-    Describe,
+    Describe {
+        /// Only this command, without the error codes, such as `commit` or `branch create`
+        command: Vec<String>,
+    },
+    /// Print what teaches Claude Code to use this command
+    Skill {
+        /// Put it where Claude Code finds it
+        #[arg(long)]
+        install: bool,
+        /// Take it away again
+        #[arg(long, conflicts_with = "install")]
+        remove: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,7 +193,7 @@ fn kind_parser() -> impl TypedValueParser<Value = AssetKind> {
 #[serde(rename_all = "camelCase")]
 pub enum Access {
     ReadOnly,
-    /// Changes this repository, no network.
+    /// Changes this repository, or for `skill` Claude Code's folder. No network.
     Local,
     /// Talks to origin; may change this repository.
     Network,
@@ -195,9 +207,8 @@ impl Access {
             "status" | "assets" | "diff" | "log" | "branches" | "rules" | "describe" => {
                 Access::ReadOnly
             }
-            "stage" | "unstage" | "commit" | "switch" | "branch create" | "branch delete" => {
-                Access::Local
-            }
+            "stage" | "unstage" | "commit" | "switch" | "branch create" | "branch delete"
+            | "skill" => Access::Local,
             "fetch" | "pull" | "push" | "doctor" => Access::Network,
             _ => return None,
         })

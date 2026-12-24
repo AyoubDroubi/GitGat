@@ -12,6 +12,7 @@ use barrage_git::{
     GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Unfinished,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
+use chrono::DateTime;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +22,7 @@ use crate::{
     describe::describe,
     doctor::doctor,
     output::{Reply, clean, note, reply},
+    skill::skill,
 };
 
 type Answer = Result<Box<dyn Reply>, Failure>;
@@ -65,7 +67,8 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
             set_upstream,
         } => push(&open(&[Network]).await?, branch, set_upstream).await,
         Command::Doctor => Ok(doctor(&dir, cancel).await),
-        Command::Describe => Ok(describe()),
+        Command::Describe { command } => describe(&command),
+        Command::Skill { install, remove } => skill(install, remove),
     }
 }
 
@@ -577,6 +580,8 @@ struct Commit {
     author: String,
     /// Committer time, unix seconds.
     time: i64,
+    /// The same as RFC 3339, in UTC.
+    date: Option<String>,
     summary: String,
 }
 
@@ -604,6 +609,7 @@ async fn log(repo: &Repo<'_>, skip: usize, limit: usize) -> Answer {
                     parents: c.parents,
                     author: c.author_name,
                     time: c.time,
+                    date: DateTime::from_timestamp(c.time, 0).map(|d| d.to_rfc3339()),
                     summary: c.summary,
                 })
                 .collect(),

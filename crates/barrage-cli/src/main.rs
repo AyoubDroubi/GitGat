@@ -6,6 +6,7 @@ mod commands;
 mod describe;
 mod doctor;
 mod output;
+mod skill;
 
 use std::{
     ffi::OsString,

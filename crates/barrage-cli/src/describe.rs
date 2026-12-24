@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     args::{Access, Cli},
-    codes::{Code, EXIT_CODES},
+    codes::{Code, EXIT_CODES, Failure},
     output::{Reply, ascii_json, reply},
 };
 
@@ -20,6 +20,7 @@ struct Description {
     /// Accepted by every command.
     global_arguments: Vec<Argument>,
     commands: Vec<CommandInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     errors: Vec<ErrorInfo>,
 }
 
@@ -158,13 +159,27 @@ fn description() -> Description {
     }
 }
 
-/// JSON with and without `--json`; the flag only adds the envelope.
-pub fn describe() -> Box<dyn Reply> {
-    reply(description(), |d| {
+/// JSON with and without `--json`; the flag only adds the envelope. Everything,
+/// or only the command with this name, or the ones it groups.
+pub fn describe(command: &[String]) -> Result<Box<dyn Reply>, Failure> {
+    let mut description = description();
+    if !command.is_empty() {
+        let name = command.join(" ");
+        let group = format!("{name} ");
+        description
+            .commands
+            .retain(|c| c.name == name || c.name.starts_with(&group));
+        if description.commands.is_empty() {
+            let message = format!("there is no command `{name}`");
+            return Err(Failure::new(Code::Usage, message));
+        }
+        description.errors.clear();
+    }
+    Ok(reply(description, |d| {
         ascii_json(d)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default()
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -203,6 +218,7 @@ mod tests {
                 "push",
                 "doctor",
                 "describe",
+                "skill",
             ]
         );
     }
