@@ -28,6 +28,9 @@ The design of the link between Gate and Keeper is in `superpowers/specs/2026-12-
 - A Barrage Gate process can stay after its window closes while a program that git started, such as gpg-agent, still runs.
 - A long pull or push goes on without progress or Cancel once another repository is open.
 - An SSH server that accepts a connection and stays silent is ended only by the overall time limit or by cancelling.
+- Killing `barrage` and `barrage-guard` in the same moment lets the running git finish without its lock.
+- After a killed pull, a new file deleted without unstaging it shows as your own deletion, and the next pull does not mention the unfinished one. Look at `status` before staging everything.
+- Opening a repository waits for its file watcher without a time limit; a dead network drive could keep the window refusing commands until another repository is opened.
 - The installer is not signed, so Windows SmartScreen warns. There are no automatic updates.
 - Not tried: a real Unreal Editor or project, a very large repository, Azure DevOps, macOS and Linux clients.
 
