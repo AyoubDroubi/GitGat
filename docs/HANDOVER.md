@@ -1,14 +1,15 @@
 # Handover: Barrage Gate 0.1.1 and Barrage Keeper
 
-State on 2026-12-24. Start here, then read the documents linked below.
+State on 2026-12-25. Start here, then read the documents linked below.
 
 ## What exists
 
 | Part | Where | State |
 |---|---|---|
 | Engine | `crates/barrage-{core,process,git,lfs,store}` | Works on local repositories and ordinary remotes |
-| Command line | `crates/barrage-cli` (`barrage`) | Status, assets, stage, commit, switch, pull, push, `doctor`, `describe`. No lock commands yet |
+| Command line | `crates/barrage-cli` (`barrage`) | Status, assets, stage, commit, switch, pull, push, `doctor`, `describe`, `skill`. No lock commands yet |
 | Barrage Gate | `apps/desktop` (Tauri 2, Svelte 5) | Changes, History, Branches, Assets, Settings. Installer for Windows |
+| Client of Keeper | `crates/barrage-locks`, tested against a real Keeper by `services/keeper-contract` | Lists, takes and releases locks. Nothing uses it yet |
 | Barrage Keeper | `services/keeper` (axum, Postgres) | Lock service, deployed on Railway. Refuses every repository until plan 4b |
 
 **File locking does not protect anything yet.** Gate and Keeper are not connected, and nothing blocks a merge.
@@ -17,7 +18,7 @@ State on 2026-12-24. Start here, then read the documents linked below.
 
 1. **Plan 0, Azure DevOps trial.** Needs from the owner: an organisation name, a test repository, and someone who can register two Microsoft Entra applications.
 2. **Plan 4b, Keeper on Azure.** Check repository access, block merges that touch files locked by someone else, release locks after a merge.
-3. **Plan 5, locking in Gate and the command line.** Sign-in, Lock and Unlock, read-only files, who holds what.
+3. **Plan 5, locking in Gate and the command line.** Sign-in, Lock and Unlock, read-only files, who holds what. The part without Azure is `superpowers/plans/2026-12-24-plan-5a-locking-in-the-client.md`. The owner has not approved it yet, and nothing more of it is built before that.
 4. **Plans 2, 6 and 7.** Azure connector, updates and signing, other forges.
 
 The design of the link between Gate and Keeper is in `superpowers/specs/2026-12-24-link-assets-cli-design.md`. The owner has not reviewed it yet.
@@ -35,7 +36,7 @@ The design of the link between Gate and Keeper is in `superpowers/specs/2026-12-
 
 ## Working on it
 
-- Checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, at the root and again in `services/keeper`. In `apps/desktop/ui`: `npm test`, `npm run check`, `npm run build`.
+- Checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, at the root and again in `services/keeper` and `services/keeper-contract`. In `apps/desktop/ui`: `npm test`, `npm run check`, `npm run build`.
 - There are no GitHub Actions; verify locally. `main` is the old v1 and `production` is reserved.
 - Never try git commands inside a real working copy. Use a throwaway repository: a `git reset --hard` in the wrong folder has already lost uncommitted work once.
 - Decisions and deferred items: `superpowers/2026-12-23-execution-rulings.md`. Design: `superpowers/specs/2026-12-23-gitgat-rebuild-design.md`. Keeper settings: `../services/keeper/README.md`.
