@@ -1,0 +1,35 @@
+# Tests Barrage Gate's lock client against the real Keeper. A package of its
+# own because Keeper's image is built from named folders only, and because
+# Keeper's sqlx and Gate's rusqlite cannot share a lockfile.
+[workspace]
+
+[package]
+name = "barrage-keeper-contract"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+
+[dev-dependencies]
+async-trait = "0.1.92"
+barrage-core = { path = "../../crates/barrage-core" }
+barrage-keeper = { path = "../keeper" }
+barrage-locks = { path = "../../crates/barrage-locks" }
+# What Keeper's shared test code uses.
+chrono = { version = "0.4.42", default-features = false }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+postgresql_embedded = { version = "0.22.0", default-features = false, features = ["tokio", "theseus", "tls-rustls-ring"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+uuid = "1.30.0"
+
+# Nobody debugs these dependencies here, and they are many.
+[profile.dev.package."*"]
+debug = false

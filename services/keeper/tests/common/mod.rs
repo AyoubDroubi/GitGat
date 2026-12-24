@@ -317,8 +317,10 @@ async fn start() -> Server {
     settings.host = "127.0.0.1".into();
     // The watchdog owns the data directory.
     settings.temporary = false;
-    // initdb can take longer than the 5 second default.
-    settings.timeout = Some(Duration::from_secs(120));
+    // initdb takes seconds, but was seen to need minutes on a busy hard disk.
+    settings.timeout = Some(Duration::from_secs(900));
+    // The data is deleted afterwards: nothing has to survive a power cut.
+    settings.configuration.insert("fsync".into(), "off".into());
 
     let mut postgres = PostgreSQL::new(settings);
     // Started first, so that a run killed during setup is cleaned up too.
