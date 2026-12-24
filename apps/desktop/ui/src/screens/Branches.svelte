@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import BranchRow from "../lib/components/BranchRow.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -51,8 +51,9 @@
     sync.lastFetched ? `Last fetched ${relativeTime(sync.lastFetched / 1000)}` : "Not fetched yet this session",
   );
 
-  onMount(() => {
-    void branches.refresh();
+  $effect(() => {
+    void repo.opened;
+    untrack(() => void branches.refresh());
   });
 
   function blockedText(count: number | null): string {

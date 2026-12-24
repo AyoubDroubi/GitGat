@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import { friendly } from "../messages";
+import { friendly, friendlyMessage } from "../messages";
 import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -372,6 +372,8 @@ class ChangesStore {
    */
   async commit(message: string, confirm?: (files: AffectedFile[]) => Promise<boolean>): Promise<boolean> {
     if (this.committing) return false;
+    const here = repo.here();
+    const branch = repo.summary?.branch;
     this.committing = true;
     try {
       let id: string;
@@ -379,15 +381,15 @@ class ChangesStore {
         id = await api.commit(message);
       } catch (e) {
         const err = api.toApiError(e);
-        if (err.kind !== "left_over_staged" || !confirm) throw err;
-        if (!(await confirm(err.files))) return false;
+        if (err.kind !== "left_over_staged" || !confirm || !here.isOpen()) throw err;
+        if (!(await confirm(err.files)) || !here.isOpen()) return false;
         id = await api.commit(message, true);
       }
-      const branch = repo.summary?.branch;
-      toasts.success(branch ? `Committed ${shortId(id)} to ${branch}` : `Committed ${shortId(id)}. It belongs to no branch yet.`);
+      const done = `Committed ${shortId(id)}`;
+      toasts.success(here.say(branch ? `${done} to ${branch}` : `${done}. It belongs to no branch yet.`));
       return true;
     } catch (e) {
-      toasts.error(friendly(api.toApiError(e)));
+      toasts.error({ message: here.say(friendlyMessage(api.toApiError(e))) });
       return false;
     } finally {
       this.committing = false;
@@ -399,9 +401,11 @@ class ChangesStore {
   /**
    * Runs index operations strictly one after another, in the order they were
    * asked (a quick Space-Space never sends two concurrent `git add`/`reset`),
-   * then refreshes. `busy` stays true until the queue is empty.
+   * then refreshes. One still waiting when another repository opens is dropped:
+   * its paths are not files of that one. `busy` stays true until the queue is empty.
    */
   private async mutate(action: () => Promise<unknown>): Promise<void> {
+    const here = repo.here();
     this.pendingMutations++;
     this.busy = true;
     const previous = this.mutations;
@@ -409,9 +413,9 @@ class ChangesStore {
     this.mutations = new Promise<void>((r) => (done = r));
     try {
       await previous;
-      await action();
+      if (here.isOpen()) await action();
     } catch (e) {
-      toasts.error(friendly(api.toApiError(e)));
+      toasts.error(here.isOpen() ? friendly(api.toApiError(e)) : { message: here.say(friendlyMessage(api.toApiError(e))) });
     } finally {
       done();
       if (--this.pendingMutations === 0) this.busy = false;

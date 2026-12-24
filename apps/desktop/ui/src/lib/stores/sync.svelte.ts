@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { toApiError } from "../api";
-import { friendly } from "../messages";
+import { friendly, friendlyMessage } from "../messages";
 import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
@@ -44,6 +44,10 @@ class SyncStore {
   /** "Detect default branch" is running (holds the backend's network slot). */
   detecting = $state(false);
 
+  constructor() {
+    repo.onOpen(() => (this.lastFetched = null));
+  }
+
   /**
    * Runs `op`. A second start while one runs does nothing (the buttons are
    * disabled; this guards double clicks). `push` defaults to the head branch
@@ -54,6 +58,7 @@ class SyncStore {
     const target = branch ?? repo.head?.name;
     if (op === "push" && !target) return false;
     const upstream = setUpstream ?? (op === "push" && branch === undefined && (!repo.head?.upstream || repo.head.gone));
+    const here = repo.here();
     this.running = op;
     this.cancelling = false;
     let ok = false;
@@ -62,14 +67,15 @@ class SyncStore {
       else if (op === "pull") await api.pull();
       else await api.push(target!, upstream);
       ok = true;
-      if (op !== "push") this.lastFetched = Date.now();
+      if (op !== "push" && here.isOpen()) this.lastFetched = Date.now();
       toasts.success(
-        op === "fetch" ? "Fetched from origin" : op === "pull" ? "Pulled from origin" : `Pushed ${target}`,
+        here.say(op === "fetch" ? "Fetched from origin" : op === "pull" ? "Pulled from origin" : `Pushed ${target}`),
       );
     } catch (e) {
       const err = toApiError(e);
-      if (err.kind === "cancelled") toasts.info(`${op[0].toUpperCase()}${op.slice(1)} cancelled`);
-      else if (err.kind === "interrupted") toasts.info(err.message);
+      if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
+      else if (err.kind === "interrupted") toasts.info(here.say(err.message));
+      else if (!here.isOpen()) toasts.error({ message: here.say(friendlyMessage(err)) });
       else toasts.error(friendly(err));
     } finally {
       this.running = null;

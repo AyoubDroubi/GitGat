@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import CommitDetails from "../lib/components/CommitDetails.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
   import type { DiffMode } from "../lib/components/DiffView.svelte";
@@ -34,11 +34,14 @@
       : "All branches",
   );
 
-  onMount(() => {
+  $effect(() => {
+    void repo.opened;
     // Every visit shows the current history (a commit or switch may have
     // happened elsewhere); the selection is kept by commit id.
-    if (history.loaded) void history.refresh();
-    else void history.load();
+    untrack(() => {
+      if (history.loaded) void history.refresh();
+      else void history.load();
+    });
   });
 
   async function focusRow(index: number) {

@@ -12,6 +12,12 @@ class RepoStore {
   recents = $state<RecentEntry[]>([]);
   head = $state<BranchView | null>(null);
   opening = $state(false);
+  /**
+   * Grows with every open and close, also of the same folder. A screen that
+   * loads its own data does so in an effect on this: it may be shown before
+   * the repository is open, and each open empties the stores.
+   */
+  opened = $state(0);
 
   private listeners: OpenListener[] = [];
   private openSeq = 0;
@@ -41,6 +47,7 @@ class RepoStore {
       // A newer open started meanwhile: the backend already switched to it.
       if (seq !== this.openSeq) return false;
       this.summary = summary;
+      this.opened++;
       this.head = null;
       for (const w of summary.warnings) toasts.info(w.message);
       for (const l of this.listeners) l(summary);
@@ -83,6 +90,18 @@ class RepoStore {
     await this.loadRecents();
   }
 
+  /**
+   * For an operation that starts now. `isOpen`: its repository is still the
+   * open one. `say`: what to tell the person about it, with the name of its
+   * repository once another one is open.
+   */
+  here(): { isOpen: () => boolean; say: (text: string) => string } {
+    const { opened } = this;
+    const name = this.summary?.name;
+    const isOpen = () => opened === this.opened;
+    return { isOpen, say: (text) => (isOpen() ? text : `${name}: ${text}`) };
+  }
+
   /** Folder dialog, then open. */
   async pickAndOpen(): Promise<boolean> {
     let path: string | null;
@@ -101,6 +120,7 @@ class RepoStore {
   /** Forgets the open repository (UI side only; tests and future close). */
   close(): void {
     this.openSeq++;
+    this.opened++;
     this.summary = null;
     this.head = null;
     this.opening = false;
@@ -110,10 +130,10 @@ class RepoStore {
   /** Reloads the head branch (ahead/behind) after commits and syncs. */
   async refreshHead(): Promise<void> {
     if (!this.summary) return;
-    const root = this.summary.root;
+    const { opened } = this;
     try {
       const [branches, at] = await Promise.all([api.listBranches(), api.head()]);
-      if (this.summary?.root !== root) return;
+      if (opened !== this.opened || !this.summary) return;
       this.head = branches.find((b) => b.isHead) ?? null;
       // A switch (here or outside the app) moves the branch shown everywhere.
       const { branch, detachedAt } = at;
@@ -121,6 +141,7 @@ class RepoStore {
         this.summary = { ...this.summary, branch, detachedAt };
       }
     } catch {
+      if (opened !== this.opened) return;
       // Ahead/behind is decoration; the status call reports real problems.
       this.head = null;
     }

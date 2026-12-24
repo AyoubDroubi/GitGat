@@ -418,6 +418,7 @@ export function resetMock(): void {
   state = fixture();
   mockCalls.length = 0;
   holds.clear();
+  answers.clear();
   failures.clear();
   assetsCase = null;
   gitCase = null;
@@ -1217,6 +1218,18 @@ async function networkDelay(command: string): Promise<void> {
     cancelRunning = null;
   }
 }
+const answers = new Map<string, Promise<unknown>>();
+
+/**
+ * Takes the next call of `command` out of the backend's hands: it answers
+ * with what the returned function gets, whatever is open by then (tests).
+ */
+export function answerMock(command: string): (value: unknown) => void {
+  let give!: (value: unknown) => void;
+  answers.set(command, new Promise((r) => (give = r)));
+  return give;
+}
+
 const failures = new Map<string, { kind: string; message: string }>();
 
 /** Makes `command` wait until the returned release is called (tests). */
@@ -1315,6 +1328,11 @@ export function mockToolVersions(tools: ToolVersions): void {
 /** Answers `command` like the Rust backend would. */
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   mockCalls.push({ command, args });
+  const answer = answers.get(command);
+  if (answer) {
+    answers.delete(command);
+    return answer;
+  }
   const hold = holds.get(command);
   if (hold) await hold;
   const failure = failures.get(command);

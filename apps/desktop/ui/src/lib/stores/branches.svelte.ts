@@ -83,16 +83,18 @@ class BranchesStore {
   /** Switches; a dirty tree shows the blocked-switch alert. True on success. */
   async switchTo(name: string): Promise<boolean> {
     if (this.busy) return false;
+    const here = repo.here();
     this.busy = true;
     this.blocked = null;
     this.switching = name;
     try {
       await api.switchBranch(name);
-      toasts.success(`Switched to ${name}`);
+      toasts.success(here.say(`Switched to ${name}`));
       return true;
     } catch (e) {
       const err = toApiError(e);
-      if (err.kind === "dirty_worktree") {
+      if (!here.isOpen()) toasts.error({ message: here.say(friendlyMessage(err)) });
+      else if (err.kind === "dirty_worktree") {
         const entries = changes.view?.entries;
         this.blocked = {
           reason: "changes",
@@ -105,8 +107,10 @@ class BranchesStore {
       } else toasts.error(friendly(err));
       return false;
     } finally {
-      this.busy = false;
-      this.switching = null;
+      if (here.isOpen()) {
+        this.busy = false;
+        this.switching = null;
+      }
       // Also after an error: with files in use the branch did change.
       await this.afterChange();
     }
@@ -118,16 +122,17 @@ class BranchesStore {
    */
   async create(name: string, start: string | undefined): Promise<string | null> {
     if (this.busy) return null;
+    const here = repo.here();
     this.busy = true;
     try {
       await api.createBranch(name, start);
-      toasts.success(`Created ${name}`);
-      if (this.blocked?.reason === "commits") this.blocked = null;
+      toasts.success(here.say(`Created ${name}`));
+      if (here.isOpen() && this.blocked?.reason === "commits") this.blocked = null;
       return null;
     } catch (e) {
-      return friendlyMessage(toApiError(e));
+      return here.say(friendlyMessage(toApiError(e)));
     } finally {
-      this.busy = false;
+      if (here.isOpen()) this.busy = false;
       await this.refresh();
       void history.refresh();
     }
@@ -135,16 +140,17 @@ class BranchesStore {
 
   async remove(name: string): Promise<boolean> {
     if (this.busy) return false;
+    const here = repo.here();
     this.busy = true;
     try {
       await api.deleteBranch(name);
-      toasts.success(`Deleted ${name}`);
+      toasts.success(here.say(`Deleted ${name}`));
       return true;
     } catch (e) {
-      toasts.error(friendly(toApiError(e)));
+      toasts.error({ message: here.say(friendlyMessage(toApiError(e))) });
       return false;
     } finally {
-      this.busy = false;
+      if (here.isOpen()) this.busy = false;
       await this.refresh();
       void history.refresh();
     }
@@ -153,12 +159,14 @@ class BranchesStore {
   /** Remote "Check out": a tracking local branch, then a switch to it. */
   async checkout(remote: string): Promise<boolean> {
     const name = localNameOf(remote);
+    const here = repo.here();
     if (!this.local.some((b) => b.name === name)) {
       const problem = await this.create(name, remote);
       if (problem) {
         toasts.error({ message: problem });
         return false;
       }
+      if (!here.isOpen()) return false;
     }
     return this.switchTo(name);
   }
