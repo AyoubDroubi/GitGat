@@ -1,11 +1,12 @@
 //! The error type that crosses the IPC boundary.
 
 use barrage_core::PathError;
-use barrage_git::{GitError, OperationError, OperationSlot};
+use barrage_git::{AffectedFile, GitError, OperationError, OperationSlot};
 use barrage_store::StoreError;
 use serde::Serialize;
 
-/// `{ "kind": "<snake_case variant>", "message": "<display text>" }`.
+/// `{ "kind": "<snake_case variant>", "message": "<display text>" }`, and
+/// `"files": [{ "path", "state", "isNew" }]` where the engine knows them.
 ///
 /// `message` is the engine error's `Display` text, which the engine has
 /// already redacted; the UI shows it verbatim and never a debug dump.
@@ -13,6 +14,9 @@ use serde::Serialize;
 pub struct ApiError {
     pub kind: String,
     pub message: String,
+    /// Every file it is about; the message names only some.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<AffectedFile>,
 }
 
 impl ApiError {
@@ -20,6 +24,7 @@ impl ApiError {
         Self {
             kind: kind.to_owned(),
             message: message.into(),
+            files: Vec::new(),
         }
     }
 
@@ -52,7 +57,10 @@ impl ApiError {
 
 impl From<GitError> for ApiError {
     fn from(e: GitError) -> Self {
-        Self::new(e.kind().as_str(), e.user_message())
+        Self {
+            files: e.files().to_vec(),
+            ..Self::new(e.kind().as_str(), e.user_message())
+        }
     }
 }
 

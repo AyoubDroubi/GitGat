@@ -22,6 +22,7 @@
     lock = null,
     disabledReason = null,
     renamedFrom = null,
+    mark = null,
     ontoggle,
     onselect,
   }: {
@@ -35,6 +36,8 @@
     /** Set when staging is blocked; becomes the checkbox label. */
     disabledReason?: string | null;
     renamedFrom?: string | null;
+    /** A warning about the file, shown before its folder. */
+    mark?: string | null;
     ontoggle: () => void;
     onselect: () => void;
   } = $props();
@@ -102,9 +105,9 @@
     <span class="sr-only">{statusName[status] ?? status}: </span>
     <span class="text">
       <bdi class="name" dir="ltr" data-name>{parts.name}</bdi>
-      {#if parts.folder || renamedFrom}
+      {#if parts.folder || renamedFrom || mark}
         <span class="folder">
-          {#if renamedFrom}<span class="sr-only">renamed from </span><bdi dir="ltr">{renamedFrom}</bdi> → {/if}<bdi dir="ltr"
+          {#if mark}<span class="mark">{mark}</span>{#if parts.folder || renamedFrom}{" · "}{/if}{/if}{#if renamedFrom}<span class="sr-only">renamed from </span><bdi dir="ltr">{renamedFrom}</bdi> → {/if}<bdi dir="ltr"
             >{parts.folder}</bdi
           >
         </span>
@@ -197,6 +200,11 @@
   .name {
     font-weight: 500;
     color: var(--fg-0);
+  }
+  .mark {
+    color: var(--warn);
+    font-family: var(--font-ui);
+    font-weight: 600;
   }
   .folder {
     color: var(--fg-2);

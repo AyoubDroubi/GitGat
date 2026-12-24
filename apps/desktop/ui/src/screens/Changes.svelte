@@ -9,13 +9,14 @@
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
+  import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { splitPath } from "../lib/format";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
-  import type { ChangeEntry, Side } from "../lib/types";
+  import type { AffectedFile, ChangeEntry, Side } from "../lib/types";
 
   type Item =
     | { t: "header"; side: Side; label: string; count: number }
@@ -32,6 +33,12 @@
   let cancelButton: HTMLButtonElement | undefined = $state();
   let diffMode = $state<DiffMode>("unified");
   let discardTargets = $state<string[]>([]);
+  /** The dialog is about left-over files, not about the person's edits. */
+  let restoring = $state(false);
+  let commitDialog: HTMLDialogElement | undefined = $state();
+  let commitCancel: HTMLButtonElement | undefined = $state();
+  let commitLeftOver = $state<AffectedFile[]>([]);
+  let answerCommit: ((go: boolean) => void) | null = null;
 
   const items = $derived.by<Item[]>(() => {
     const out: Item[] = [];
@@ -129,25 +136,57 @@
     }
   }
 
-  async function askDiscard(paths: string[]) {
+  function markOf(path: string): string | null {
+    const file = changes.leftOver.get(path);
+    if (!file) return null;
+    return file.state === "unknown" ? "Check first" : "Left over";
+  }
+
+  function show(which: HTMLDialogElement) {
+    if (typeof which.showModal === "function") which.showModal();
+    else which.setAttribute("open", "");
+  }
+
+  function hide(which: HTMLDialogElement | undefined) {
+    if (!which) return;
+    if (typeof which.close === "function") which.close();
+    else which.removeAttribute("open");
+  }
+
+  /** The second step of a commit that contains left-over files. */
+  async function confirmLeftOver(files: AffectedFile[]): Promise<boolean> {
+    commitLeftOver = files;
+    await tick();
+    if (!commitDialog) return false;
+    const answered = new Promise<boolean>((resolve) => (answerCommit = resolve));
+    show(commitDialog);
+    commitCancel?.focus();
+    return answered;
+  }
+
+  /** Also the answer to Escape (the dialog's close event): no commit. */
+  function answer(go: boolean) {
+    answerCommit?.(go);
+    answerCommit = null;
+    hide(commitDialog);
+  }
+
+  async function askDiscard(paths: string[], leftOver = false) {
     discardTargets = paths;
+    restoring = leftOver;
     await tick();
     if (!dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
+    show(dialog);
     cancelButton?.focus();
   }
 
-  function closeDialog() {
-    if (!dialog) return;
-    if (typeof dialog.close === "function") dialog.close();
-    else dialog.removeAttribute("open");
-  }
+  const closeDialog = () => hide(dialog);
 
   async function confirmDiscard() {
     const paths = discardTargets;
+    const leftOver = restoring;
     closeDialog();
-    await changes.discard(paths);
+    await (leftOver ? changes.restoreLeftOver(paths) : changes.discard(paths));
   }
 </script>
 
@@ -207,6 +246,7 @@
     <div class="panes">
       <section class="list-pane" aria-label="Changed files">
         <LockabilityBanner {lockability} />
+        <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
 
         {#if !changes.view && changes.error}
           <div class="failed" role="alert">
@@ -271,6 +311,7 @@
                       selected={isSelected(item.side, item.entry.path)}
                       lock={lockOf(item.entry)}
                       renamedFrom={item.entry.renamedFrom}
+                      mark={markOf(item.entry.path)}
                       disabledReason={blocked(item.entry, item.side)}
                       onselect={() => changes.select({ path: item.entry.path, side: item.side })}
                       ontoggle={() => {
@@ -289,7 +330,7 @@
           stagedCount={changes.stagedTotal}
           branch={repo.summary.branch}
           busy={changes.committing}
-          oncommit={(message) => changes.commit(message)}
+          oncommit={(message) => changes.commit(message, confirmLeftOver)}
         >
           {#snippet status()}
             {#if repo.summary?.detachedAt}
@@ -298,6 +339,16 @@
                 <span>
                   No branch is checked out: this commit will belong to no branch.
                   <button type="button" class="inline-link" onclick={() => route.go("branches")}>Create a branch first</button>
+                </span>
+              </div>
+            {/if}
+            {#if changes.stagedLeftOver > 0}
+              <div class="commit-status no-branch" role="note" aria-label="Left-over files staged">
+                <Icon name="alert" size={14} />
+                <span>
+                  {changes.stagedLeftOver}
+                  {changes.stagedLeftOver === 1 ? "staged file is" : "staged files are"} left over from a {changes.view
+                    ?.unfinished?.operation}. Committing would undo or repeat somebody's work.
                 </span>
               </div>
             {/if}
@@ -385,10 +436,21 @@
     onclose={() => (discardTargets = [])}
   >
     <h2 id="discard-title">
-      Discard changes to {discardTargets.length}
-      {discardTargets.length === 1 ? "file" : "files"}?
+      {restoring ? "Restore" : "Discard changes to"}
+      {discardTargets.length}
+      {restoring ? "left-over " : ""}{discardTargets.length === 1 ? "file" : "files"}?
     </h2>
-    <p>Your edits are replaced by the last committed version. This can't be undone.</p>
+    {#if restoring}
+      <p>
+        They hold a version that git has, not your edits, and get the version of the checked-out branch. Files that
+        changed in the meantime are kept.
+      </p>
+    {:else}
+      {#if discardTargets.some((p) => changes.leftOver.get(p)?.state === "unknown")}
+        <p class="look">This file may hold somebody's own work. Look at it before you discard it.</p>
+      {/if}
+      <p>Your edits are replaced by the last committed version. This can't be undone.</p>
+    {/if}
     <ul>
       {#each discardTargets.slice(0, 10) as p (p)}
         <li><bdi class="mono" dir="ltr">{p}</bdi></li>
@@ -400,8 +462,30 @@
     <div class="dialog-actions">
       <button type="button" class="action" bind:this={cancelButton} onclick={closeDialog}>Cancel</button>
       <button type="button" class="action danger-solid" onclick={() => void confirmDiscard()}>
-        Discard {discardTargets.length === 1 ? "file" : `${discardTargets.length} files`}
+        {restoring ? "Restore" : "Discard"} {discardTargets.length === 1 ? "file" : `${discardTargets.length} files`}
       </button>
+    </div>
+  </dialog>
+
+  <dialog bind:this={commitDialog} class="confirm" aria-labelledby="left-over-title" onclose={() => answer(false)}>
+    <h2 id="left-over-title">
+      Commit {commitLeftOver.length} left-over {commitLeftOver.length === 1 ? "file" : "files"}?
+    </h2>
+    <p class="look">
+      A switch or pull that did not finish left {commitLeftOver.length === 1 ? "this file" : "these files"}. Committing
+      would undo or repeat somebody's work. Unstage and put in order what is not yours.
+    </p>
+    <ul>
+      {#each commitLeftOver.slice(0, 10) as f (f.path)}
+        <li><bdi class="mono" dir="ltr">{f.path}</bdi></li>
+      {/each}
+      {#if commitLeftOver.length > 10}
+        <li class="more">and {commitLeftOver.length - 10} more</li>
+      {/if}
+    </ul>
+    <div class="dialog-actions">
+      <button type="button" class="action" bind:this={commitCancel} onclick={() => answer(false)}>Go back</button>
+      <button type="button" class="action danger" onclick={() => answer(true)}>Commit anyway</button>
     </div>
   </dialog>
 {/if}
@@ -754,6 +838,9 @@
   .confirm p {
     margin: 0 0 12px;
     color: var(--fg-2);
+  }
+  .confirm .look {
+    color: var(--fg-0);
   }
   .confirm ul {
     margin: 0 0 16px;

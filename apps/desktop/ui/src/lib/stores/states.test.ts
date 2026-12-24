@@ -47,7 +47,9 @@ describe("files in use", () => {
     expect(repo.head?.behind).toBe(3);
     expect([...called()]).toEqual(expect.arrayContaining(["get_status", "list_branches", "head", "history_page"]));
     expect(await sync.run("pull")).toBe(false);
-    expect(messages().at(-1)).toMatch(/^A pull was stopped half way before: .* Then pull again\.$/);
+    expect(messages().at(-1)).toMatch(
+      /^Files left by an earlier attempt .* Restore 3 left-over files\. Delete 1 new left-over file/,
+    );
     // The advice followed: nothing is left, and the pull goes through.
     mockClean();
     expect(await sync.run("pull")).toBe(true);
@@ -71,6 +73,13 @@ describe("Stage all with conflicts", () => {
     await changes.stageAll(changes.unstaged.filter((e) => e.conflicted));
     expect(called()).not.toContain("stage_all");
     expect(messages()).toHaveLength(1);
+  });
+
+  it("unstaging a file that has a conflict by now says what to do", async () => {
+    await openIn("conflicts");
+    await changes.unstage(["Config/DefaultGame.ini"]);
+    expect(changes.conflicts).toBe(2);
+    expect(messages()[0]).toMatch(/^Unstaging would end a conflict .* Resolve the conflicts in those files/);
   });
 
   it("counts a conflict that only the backend knows of", async () => {

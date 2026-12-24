@@ -5,6 +5,36 @@
 export interface ApiErrorData {
   kind: string;
   message: string;
+  /** Every file it is about, where the backend knows them; the message names only some. */
+  files?: AffectedFile[];
+}
+
+/** What is known about the content of a file, see `FileState` in barrage-git. */
+export type FileState =
+  /** Exactly the version from before the switch or pull. */
+  | "previous"
+  /** Exactly the version it brings. */
+  | "incoming"
+  /** Removed; the new version was not written. */
+  | "missing"
+  /** Neither: half written, or a person's own work. */
+  | "unknown"
+  /** Unchanged, but another program holds it open. */
+  | "inUse"
+  /** The error is about it; nothing is said about its content. */
+  | "named";
+
+export interface AffectedFile {
+  path: string;
+  state: FileState;
+  /** Not in the checked-out commit: put right by deleting it, not by restoring it. */
+  isNew: boolean;
+}
+
+/** What a switch or pull that did not finish left in the folder. */
+export interface Unfinished {
+  operation: string;
+  files: AffectedFile[];
 }
 
 // ---- repo.rs -------------------------------------------------------------
@@ -28,6 +58,8 @@ export interface LeftOut {
   conflicts: string[];
   /** Folders that are repositories of their own. */
   nested: string[];
+  /** Files a switch or pull that did not finish left. */
+  leftOver: string[];
 }
 
 /** What is checked out (`head`): a branch, or a commit without one. */
@@ -90,6 +122,10 @@ export interface StatusView {
   generation: number;
   entries: ChangeEntry[];
   lockability: LockabilityState;
+  /** What a switch or pull that did not finish left among `entries`. */
+  unfinished: Unfinished | null;
+  /** Why that could not be told. */
+  unfinishedError: string | null;
 }
 
 // ---- barrage-git diff.rs -------------------------------------------------

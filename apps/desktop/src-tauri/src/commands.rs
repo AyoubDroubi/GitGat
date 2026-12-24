@@ -80,8 +80,24 @@ pub async fn discard_paths(state: State<'_, AppState>, paths: Vec<String>) -> Re
 }
 
 #[tauri::command]
-pub async fn commit(state: State<'_, AppState>, message: String) -> Result<String, ApiError> {
-    changes::commit(&state, &message).await
+pub async fn restore_left_over(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    changes::restore_left_over(&state, paths).await
+}
+
+#[tauri::command]
+pub async fn commit(
+    state: State<'_, AppState>,
+    message: String,
+    with_left_over: Option<bool>,
+) -> Result<String, ApiError> {
+    if with_left_over.unwrap_or(false) {
+        changes::commit_with_left_over(&state, &message).await
+    } else {
+        changes::commit(&state, &message).await
+    }
 }
 
 #[tauri::command]

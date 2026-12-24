@@ -4,6 +4,7 @@
 // Rejections are plain `{kind, message}` objects, as Tauri delivers them.
 
 import { mockAssets, mockAssetsPage, withNewFiles } from "./mock-assets";
+import { isLeftOver, isRestorable } from "./messages";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
   AssetQuery,
@@ -18,6 +19,8 @@ import type {
   HistoryPage,
   HistoryRow,
   LeftOut,
+  AffectedFile,
+  Unfinished,
   LockabilityState,
   LockRules,
   RefLabel,
@@ -50,6 +53,8 @@ interface MockRepo {
   assets: MockAsset[];
   /** The commits made on a detached HEAD are on no branch yet. */
   loose?: boolean;
+  /** What a switch or pull that did not finish left. */
+  unfinished?: Unfinished;
 }
 
 interface MockState {
@@ -506,8 +511,26 @@ const DIFFS: Record<string, FileDiff["kind"]> = {
   },
 };
 
-function fail(kind: string, message: string): never {
-  throw { kind, message };
+function fail(kind: string, message: string, files?: AffectedFile[]): never {
+  throw files ? { kind, message, files } : { kind, message };
+}
+
+/** Left-over files that are still among the changes. */
+function leftOverOf(r: MockRepo): Unfinished | null {
+  const files = (r.unfinished?.files ?? []).filter((f) => r.entries.some((e) => e.path === f.path));
+  return r.unfinished && files.length > 0 ? { operation: r.unfinished.operation, files } : null;
+}
+
+/** Mirrors `update::name_left_over`. */
+function nameLeftOver(files: AffectedFile[]): string {
+  const left = files.filter(isLeftOver).map((f) => f.path);
+  const unknown = files.filter((f) => f.state === "unknown").map((f) => f.path);
+  return (
+    (left.length > 0 ? ` Not your changes, but left by it: ${nameFiles(left)}.` : "") +
+    (unknown.length > 0
+      ? ` Changed too, with content of neither version, so look before you give it up: ${nameFiles(unknown)}.`
+      : "")
+  );
 }
 
 function repoOrFail(): MockRepo {
@@ -639,6 +662,9 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       generation: state.generation,
       entries: clone(r.entries),
       lockability: clone(r.lockability),
+      unfinished: clone(leftOverOf(r)),
+      unfinishedError:
+        currentGitCase() === "unfinished-unknown" ? "git diff-tree failed: bad object 1f0c3a7" : null,
     };
     return view;
   },
@@ -648,8 +674,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const paths = checkPaths(args.paths);
     const conflicts = paths.filter((p) => r.entries.some((e) => e.path === p && e.conflicted));
     const nested = paths.filter((p) => p === NESTED);
-    handlers.stage_paths({ paths: paths.filter((p) => p !== NESTED && !conflicts.includes(p)) });
-    return { conflicts, nested } satisfies LeftOut;
+    const leftOver = paths.filter((p) => leftOverOf(r)?.files.some((f) => f.path === p));
+    const out = [...conflicts, ...nested, ...leftOver];
+    handlers.stage_paths({ paths: paths.filter((p) => !out.includes(p)) });
+    return { conflicts, nested, leftOver } satisfies LeftOut;
   },
 
   stage_paths(args) {
@@ -680,6 +708,15 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   unstage_paths(args) {
     const r = repoOrFail();
+    const conflicts = r.entries.filter((e) => e.conflicted && checkPaths(args.paths).includes(e.path));
+    if (conflicts.length > 0) {
+      const names = conflicts.map((e) => e.path);
+      fail(
+        "conflicts",
+        `unstaging would end a conflict without resolving it: ${nameFiles(names)}`,
+        names.map((path) => ({ path, state: "named", isNew: false })),
+      );
+    }
     for (const p of checkPaths(args.paths)) {
       const e = r.entries.find((x) => x.path === p);
       if (!e || !e.staged) continue;
@@ -703,9 +740,27 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  restore_left_over(args) {
+    const r = repoOrFail();
+    const files = leftOverOf(r)?.files ?? [];
+    const safe = (p: string) =>
+      files.some((f) => f.path === p && isRestorable(f)) && r.entries.some((e) => e.path === p && !e.staged);
+    const paths = checkPaths(args.paths);
+    handlers.discard_paths({ paths: paths.filter(safe) });
+    return paths.filter((p) => !safe(p));
+  },
+
   commit(args) {
     const r = repoOrFail();
     const message = str(args, "message");
+    const left = (leftOverOf(r)?.files ?? []).filter((f) => r.entries.some((e) => e.path === f.path && e.staged));
+    if (left.length > 0 && args.withLeftOver !== true) {
+      fail(
+        "left_over_staged",
+        "the commit would contain files that a switch or pull left over, which would undo or repeat somebody's work",
+        left,
+      );
+    }
     if (!message.trim()) fail("invalid_input", "commit message is empty");
     if (!r.entries.some((e) => e.staged)) fail("process", "nothing to commit");
     const committed: CommitFile[] = r.entries
@@ -791,6 +846,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   switch_branch(args) {
     const r = repoOrFail();
     const name = str(args, "name");
+    const leftBefore = leftOverOf(r);
+    if (leftBefore?.files.some(isLeftOver)) {
+      fail(
+        "partly_updated",
+        `an earlier ${leftBefore.operation} did not put every file in place.${nameLeftOver(leftBefore.files)}`,
+        leftBefore.files,
+      );
+    }
     if (r.entries.some((e) => (e.unstaged && e.unstaged !== "?") || e.staged || e.conflicted)) {
       fail("dirty_worktree", "commit or discard your changes before switching branches");
     }
@@ -808,9 +871,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (currentGitCase() === "switch-in-use") {
       // Like git: the branch changed, the files that are open did not.
       r.entries = IN_USE.map((p) => entry(p, null, "M", true));
+      const files = IN_USE.map((path): AffectedFile => ({ path, state: "previous", isNew: false }));
+      r.unfinished = { operation: "switch", files };
       fail(
         "files_in_use",
-        `\`${name}\` is checked out now, but git could not replace or remove ${nameFiles(IN_USE)}: probably open in another program. They still hold the content of the branch before, so committing them would undo work on \`${name}\``,
+        `\`${name}\` is checked out now, but not every file is in place. git could not replace or remove ${nameFiles(IN_USE)}, probably open in another program.${nameLeftOver(files)} Committing them would undo or repeat somebody's work.`,
+        files,
       );
     }
     return null;
@@ -839,19 +905,23 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const which = currentGitCase();
     if (which === "no-upstream") fail("no_upstream", `\`${head.name}\` has no upstream to pull from`);
     if (which === "pull-in-use" && head.behind > 0) {
-      const names = r.entries.map((e) => e.path);
-      if (names.length > 0) {
+      const left = leftOverOf(r);
+      if (left) {
         fail(
           "partly_updated",
-          `a pull was stopped half way before: ${nameFiles(names)} already hold the new version, which \`${head.name}\` does not have yet`,
+          `files left by an earlier attempt are in the way of the pull.${nameLeftOver(left.files)} git said: Your local changes would be overwritten by merge`,
+          left.files,
         );
       }
       if (!pullStopped) {
         pullStopped = true;
         r.entries = PULLED.map((p, i) => entry(p, null, i === 0 ? "?" : "M", true));
+        const files = PULLED.map((path, i): AffectedFile => ({ path, state: "incoming", isNew: i === 0 }));
+        r.unfinished = { operation: "pull", files };
         fail(
           "files_in_use",
-          `the pull stopped half way: git could not replace ${nameFiles(IN_USE.slice(0, 1))}, probably open in another program. \`${head.name}\` did not move, but the folder is partly updated. Not your changes, but left by the pull: ${nameFiles(PULLED)}`,
+          `the pull stopped half way: \`${head.name}\` did not move, but the folder is partly updated. git could not replace or remove ${nameFiles(IN_USE.slice(0, 1))}, probably open in another program.${nameLeftOver(files)} Committing them would undo or repeat somebody's work.`,
+          [...files, { path: IN_USE[0], state: "inUse", isNew: false }],
         );
       }
     }
@@ -1014,6 +1084,9 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
  * - `conflicts`: two files with conflicts (Stage all);
  * - `switch-in-use`: every switch leaves files that another program holds open;
  * - `pull-in-use`: a pull stops half way, and once more until its files are gone;
+ * - `switch-stopped`: a switch stopped earlier; its files lie beside own changes,
+ *   one is staged (Commit), one may be somebody's work;
+ * - `unfinished-unknown`: what a stopped operation left cannot be told;
  * - `no-upstream`: Pull finds no upstream;
  * - `nested`: Plugins/Water is a repository of its own (Stage file, Stage all);
  * - `unsupported`: ShafaqTools has SHA-256 ids and does not open.
@@ -1025,6 +1098,8 @@ export type MockGitCase =
   | "conflicts"
   | "switch-in-use"
   | "pull-in-use"
+  | "switch-stopped"
+  | "unfinished-unknown"
   | "no-upstream"
   | "nested"
   | "unsupported";
@@ -1082,7 +1157,23 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
       entry("Content/Maps/L_Forest.umap", null, null, true, conflict),
     );
   } else if (which === "nested") r.entries.push(entry(NESTED, null, "?", false));
-  else if (which === "switch-in-use") r.entries = [];
+  else if (which === "switch-stopped") {
+    const files: AffectedFile[] = [
+      { path: "Content/Maps/L_Forest.umap", state: "incoming", isNew: true },
+      { path: "Content/Materials/M_Water.uasset", state: "previous", isNew: false },
+      { path: "Content/Blueprints/BP_Bridge.uasset", state: "missing", isNew: false },
+      { path: "Content/Audio/A_River.uasset", state: "unknown", isNew: false },
+      { path: "Content/Materials/M_Sand.uasset", state: "previous", isNew: false },
+    ];
+    r.entries.unshift(
+      entry(files[0].path, null, "?", true),
+      entry(files[1].path, null, "M", true),
+      entry(files[2].path, null, "D", true),
+      entry(files[3].path, null, "M", true),
+      entry(files[4].path, "M", null, true),
+    );
+    r.unfinished = { operation: "switch", files };
+  } else if (which === "switch-in-use") r.entries = [];
   else if (which === "pull-in-use") {
     r.entries = [];
     headBranch(r)!.behind = 3;
@@ -1157,7 +1248,12 @@ export function mockEditFile(path: string, opts: { index?: boolean; head?: boole
   if (!e) throw new Error(`no mock change ${path}`);
   if (opts.head) e.headOid = mockOid();
   else if (opts.index) e.indexOid = mockOid();
-  else e.worktreeStamp = mockStamp();
+  else {
+    e.worktreeStamp = mockStamp();
+    // Edited, a left-over file is the person's own.
+    const left = state.current?.unfinished;
+    if (left) left.files = left.files.filter((f) => f.path !== path);
+  }
 }
 
 /** Empties the working-tree changes of the open fixture (tests). */

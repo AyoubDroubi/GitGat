@@ -7,6 +7,7 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { relativeTime, shortId } from "../lib/format";
   import { route } from "../lib/route.svelte";
+  import { changes } from "../lib/stores/changes.svelte";
   import { branches } from "../lib/stores/branches.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { sync } from "../lib/stores/sync.svelte";
@@ -242,8 +243,13 @@
               </div>
             {:else}
               <span class="alert-body">
-                {blockedText(branches.blocked.count)} <bdi>{branches.blocked.from ?? "this branch"}</bdi>. Commit them or
-                discard tracked changes first. Untracked files are left alone.
+                {blockedText(branches.blocked.count)} <bdi>{branches.blocked.from ?? "this branch"}</bdi>.
+                {#if changes.leftOver.size > 0}
+                  Some were left by a switch or pull that did not finish, or may hold somebody's own work. Changes marks
+                  them: put those in order before you commit or discard anything.
+                {:else}
+                  Commit them or discard tracked changes first. Untracked files are left alone.
+                {/if}
               </span>
               <div>
                 <button type="button" class="btn" onclick={() => route.go("changes")}>Go to Changes</button>

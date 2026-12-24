@@ -1,7 +1,7 @@
 import * as api from "../api";
 import { shortId } from "../format";
 import { friendly } from "../messages";
-import type { ChangeEntry, FileDiff, Side, StatusView } from "../types";
+import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
@@ -48,6 +48,12 @@ class ChangesStore {
   );
   /** Total staged entries, ignoring the filter (what a commit takes). */
   stagedTotal = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null).length);
+  /** Files left by a switch or pull that did not finish, by path. */
+  leftOver = $derived(new Map((this.view?.unfinished?.files ?? []).map((f) => [f.path, f])));
+  /** How many of them a commit would contain, ignoring the filter. */
+  stagedLeftOver = $derived(
+    (this.view?.entries ?? []).filter((e) => e.staged !== null && this.leftOver.has(e.path)).length,
+  );
   total = $derived(this.view?.entries.length ?? 0);
   /** Files with conflicts among `unstaged`. */
   conflicts = $derived(this.unstaged.filter((e) => e.conflicted).length);
@@ -306,18 +312,26 @@ class ChangesStore {
   /**
    * "Stage all": staging a file with conflicts would mark it as resolved, so
    * those stay out, also one the backend finds only now, and that is said. So
-   * do repositories inside this one, which git refuses together with the rest.
+   * do repositories inside this one, which git refuses together with the rest,
+   * and files left over by a switch or pull that did not finish.
    */
   stageAll(entries: ChangeEntry[]): Promise<void> {
     return this.mutate(async () => {
       const paths = entries.filter((e) => !e.conflicted).map((e) => e.path);
-      const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [] };
+      const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [], leftOver: [] };
       const left = entries.length - paths.length + found.conflicts.length;
       if (left > 0) {
         toasts.info(
           left === 1
             ? "Left out 1 file with conflicts. Resolve it, then stage it on its own."
             : `Left out ${left} files with conflicts. Resolve them, then stage each on its own.`,
+        );
+      }
+      if (found.leftOver.length > 0) {
+        toasts.info(
+          found.leftOver.length === 1
+            ? "Left out 1 file left over by a switch or pull. Put it in order first."
+            : `Left out ${found.leftOver.length} files left over by a switch or pull. Put them in order first.`,
         );
       }
       if (found.nested.length === 1) {
@@ -336,17 +350,36 @@ class ChangesStore {
     return this.mutate(() => api.discardPaths(paths));
   }
 
+  /** Restores left-over files; the backend keeps any that changed since. */
+  restoreLeftOver(paths: string[]): Promise<void> {
+    return this.mutate(async () => {
+      const kept = (await api.restoreLeftOver(paths)).length;
+      if (kept > 0) toasts.info(`Kept ${kept} ${kept === 1 ? "file" : "files"} that changed since or ${kept === 1 ? "is" : "are"} staged.`);
+    });
+  }
+
   /** Stages or unstages one row depending on its side. */
   toggle(sel: Selection): Promise<void> {
     return sel.side === "staged" ? this.unstage([sel.path]) : this.stage([sel.path]);
   }
 
-  /** Commits the index; true on success. */
-  async commit(message: string): Promise<boolean> {
+  /**
+   * Commits the index; true on success. When the commit would contain files
+   * left over by a switch or pull, `confirm` is asked first.
+   */
+  async commit(message: string, confirm?: (files: AffectedFile[]) => Promise<boolean>): Promise<boolean> {
     if (this.committing) return false;
     this.committing = true;
     try {
-      const id = await api.commit(message);
+      let id: string;
+      try {
+        id = await api.commit(message);
+      } catch (e) {
+        const err = api.toApiError(e);
+        if (err.kind !== "left_over_staged" || !confirm) throw err;
+        if (!(await confirm(err.files))) return false;
+        id = await api.commit(message, true);
+      }
       const branch = repo.summary?.branch;
       toasts.success(branch ? `Committed ${shortId(id)} to ${branch}` : `Committed ${shortId(id)}. It belongs to no branch yet.`);
       return true;

@@ -2,8 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use barrage_core::{ChangeKind, RepoPath};
-use barrage_git::{DEFAULT_MAX_LINES, FileDiff, GitError, OperationSlot::Worktree};
+use barrage_core::{ChangeKind, FileChange, RepoPath};
+use barrage_git::{
+    AffectedFile, DEFAULT_MAX_LINES, FileDiff, FileState, GitError, OperationSlot::Worktree,
+    Unfinished,
+};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
@@ -71,6 +74,10 @@ pub struct StatusView {
     pub generation: u64,
     pub entries: Vec<ChangeEntry>,
     pub lockability: LockabilityState,
+    /// What a switch or pull that did not finish left among `entries`.
+    pub unfinished: Option<Unfinished>,
+    /// Why that could not be told. The list is complete all the same.
+    pub unfinished_error: Option<String>,
 }
 
 pub(crate) fn letter(kind: &ChangeKind) -> &'static str {
@@ -198,6 +205,10 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     state.with_assets(repo.generation, |cache| cache.local = local);
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
+    let (unfinished, unfinished_error) = match repo.git.unfinished(&changes, &repo.cancel).await {
+        Ok(found) => (found, None),
+        Err(e) => (None, Some(e.user_message())),
+    };
     let root = repo.root.clone();
     let stamps = tokio::task::spawn_blocking(move || worktree_stamps(&root, &paths))
         .await
@@ -224,6 +235,8 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
         generation: repo.generation,
         entries,
         lockability,
+        unfinished,
+        unfinished_error,
     })
 }
 
@@ -249,6 +262,17 @@ pub async fn stage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError>
     Ok(())
 }
 
+/// The files a switch or pull that did not finish left, by path. None if that
+/// cannot be told: the status then says so ([`StatusView::unfinished_error`]).
+async fn left_over(repo: &OpenRepo, changes: &[FileChange]) -> Vec<(RepoPath, AffectedFile)> {
+    let found = repo.git.unfinished(changes, &repo.cancel).await;
+    let files = found.ok().flatten().map(|u| u.files).unwrap_or_default();
+    files
+        .into_iter()
+        .filter_map(|f| Some((RepoPath::parse(&f.path).ok()?, f)))
+        .collect()
+}
+
 /// What [`stage_all`] did not stage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,10 +282,13 @@ pub struct LeftOut {
     /// Folders that are repositories of their own: one of them would make
     /// git refuse all the others.
     pub nested: Vec<String>,
+    /// Files a switch or pull that did not finish left: committing them would
+    /// undo or repeat somebody's work.
+    pub left_over: Vec<String>,
 }
 
-/// Stages `paths` ("Stage all") except files with conflicts and nested
-/// repositories, and returns those. The status is read again here: a merge
+/// Stages `paths` ("Stage all") except files with conflicts, nested
+/// repositories and files left over by a switch or pull, and returns those. The status is read again here: a merge
 /// started in a terminal can have made a conflict that the caller's list does
 /// not know of.
 pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, ApiError> {
@@ -269,7 +296,9 @@ pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, 
     let mut paths = parse_paths(&paths)?;
     let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     let (mut conflicts, mut untracked) = (HashSet::new(), HashSet::new());
-    for change in repo.git.status(&repo.cancel).await? {
+    let changes = repo.git.status(&repo.cancel).await?;
+    let left_by_it = left_over(&repo, &changes).await;
+    for change in changes {
         if change.conflicted {
             conflicts.insert(change.path);
         } else if change.unstaged == Some(ChangeKind::Untracked) {
@@ -282,6 +311,8 @@ pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, 
             &mut left_out.conflicts
         } else if untracked.contains(path) && is_folder(&repo.root, path) {
             &mut left_out.nested
+        } else if left_by_it.iter().any(|(p, _)| p == path) {
+            &mut left_out.left_over
         } else {
             return true;
         };
@@ -319,11 +350,83 @@ pub async fn discard(state: &AppState, paths: Vec<String>) -> Result<(), ApiErro
     Ok(())
 }
 
+/// Restores the named files that a switch or pull left over, and returns those
+/// it did not touch. Each is looked at again first: one that somebody edited
+/// in the meantime, or that is staged, new or of unknown content, is kept.
+pub async fn restore_left_over(
+    state: &AppState,
+    paths: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    let repo = state.current().await?;
+    let paths = parse_paths(&paths)?;
+    let _busy = state.begin_as(Worktree, "discard", &repo.git)?;
+    let changes = repo.git.status(&repo.cancel).await?;
+    let left = left_over(&repo, &changes).await;
+    let (safe, kept): (Vec<RepoPath>, Vec<RepoPath>) = paths.into_iter().partition(|path| {
+        left.iter().any(|(p, f)| {
+            p == path
+                && !f.is_new
+                && matches!(
+                    f.state,
+                    FileState::Previous | FileState::Incoming | FileState::Missing
+                )
+        }) && changes
+            .iter()
+            .any(|c| c.path == *path && c.staged.is_none())
+    });
+    let result = repo.git.discard(&safe, &repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok",
+        Err(e) => e.kind().as_str(),
+    };
+    let detail = format!("{} left-over file(s)", safe.len());
+    journal(state, &repo, "discard", detail, outcome.to_owned()).await;
+    result?;
+    Ok(kept.iter().map(|p| p.as_str().to_owned()).collect())
+}
+
 /// Commits the index; returns the full commit id. The message is passed to
-/// git and is never written to the journal.
+/// git and is never written to the journal. A commit that would contain files
+/// left over by a switch or pull is refused as `left_over_staged`, naming
+/// them; [`commit_with_left_over`] is the deliberate second step.
 pub async fn commit(state: &AppState, message: &str) -> Result<String, ApiError> {
+    commit_index(state, message, false).await
+}
+
+pub async fn commit_with_left_over(state: &AppState, message: &str) -> Result<String, ApiError> {
+    commit_index(state, message, true).await
+}
+
+async fn refuse_left_over(repo: &OpenRepo) -> Result<(), ApiError> {
+    let mut staged = repo.git.status(&repo.cancel).await?;
+    staged.retain(|c| c.staged.is_some());
+    let files: Vec<AffectedFile> = left_over(repo, &staged)
+        .await
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError {
+        files,
+        ..ApiError::new(
+            "left_over_staged",
+            "the commit would contain files that a switch or pull left over, which would undo or repeat somebody's work",
+        )
+    })
+}
+
+async fn commit_index(
+    state: &AppState,
+    message: &str,
+    with_left_over: bool,
+) -> Result<String, ApiError> {
     let repo = state.current().await?;
     let _busy = state.begin_as(Worktree, "commit", &repo.git)?;
+    if !with_left_over {
+        refuse_left_over(&repo).await?;
+    }
     let result = repo.git.commit(message, &repo.cancel).await;
     let (detail, outcome) = match &result {
         Ok(sha) => (sha.clone(), "ok".to_owned()),

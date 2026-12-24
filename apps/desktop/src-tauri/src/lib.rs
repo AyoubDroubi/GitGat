@@ -36,6 +36,7 @@ pub fn run() {
             commands::stage_all,
             commands::unstage_paths,
             commands::discard_paths,
+            commands::restore_left_over,
             commands::commit,
             commands::file_diff,
             commands::list_branches,

@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AffectedFile,
   ApiErrorData,
   AssetQuery,
   AssetsPage,
@@ -27,11 +28,13 @@ import type {
 /** Every rejected call throws this. `message` is safe to show. */
 export class ApiError extends Error implements ApiErrorData {
   readonly kind: string;
+  readonly files: AffectedFile[];
 
-  constructor(kind: string, message: string) {
+  constructor(kind: string, message: string, files: AffectedFile[] = []) {
     super(message);
     this.name = "ApiError";
     this.kind = kind;
+    this.files = files;
   }
 }
 
@@ -48,8 +51,8 @@ export function toApiError(e: unknown): ApiError {
     typeof (e as { kind?: unknown }).kind === "string" &&
     typeof (e as { message?: unknown }).message === "string"
   ) {
-    const { kind, message } = e as ApiErrorData;
-    return new ApiError(kind, message);
+    const { kind, message, files } = e as ApiErrorData;
+    return new ApiError(kind, message, files);
   }
   if (e instanceof Error) return new ApiError("internal", e.message);
   return new ApiError("internal", String(e));
@@ -105,7 +108,10 @@ export const stageAll = (paths: string[]) => call<LeftOut>("stage_all", { paths 
 export const unstagePaths = (paths: string[]) => call<null>("unstage_paths", { paths });
 export const discardPaths = (paths: string[]) => call<null>("discard_paths", { paths });
 /** Resolves with the new 40-char commit id. */
-export const commit = (message: string) => call<string>("commit", { message });
+/** Rejects with `left_over_staged` when it would contain left-over files, unless `withLeftOver`. */
+export const commit = (message: string, withLeftOver = false) => call<string>("commit", { message, withLeftOver });
+/** Restores left-over files; resolves with those it kept (edited since, staged, new or unknown). */
+export const restoreLeftOver = (paths: string[]) => call<string[]>("restore_left_over", { paths });
 export const fileDiff = (path: string, staged: boolean, full = false) =>
   call<FileDiff>("file_diff", { path, staged, full });
 

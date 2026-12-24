@@ -1,4 +1,4 @@
-import type { ApiErrorData } from "./types";
+import type { AffectedFile, ApiErrorData } from "./types";
 
 /**
  * What the UI says for error kinds the user can act on, instead of git's own
@@ -11,16 +11,56 @@ export const KIND_MESSAGE: Record<string, string> = {
   detached_head: "No branch is checked out, so there is nothing to pull into. Switch to a branch first.",
 };
 
-const FINISH_FILES = "in Changes discard those files, and delete the ones among them that are shown as new";
-
 /** What to do next, added to the backend's text, which names the files or branches. */
 const KIND_NEXT: Record<string, string> = {
-  files_in_use: `Close that program. Then ${FINISH_FILES}.`,
-  partly_updated: `To finish, ${FINISH_FILES}. Then pull again.`,
   no_upstream: "Publish the branch to put it on the remote.",
   branch_case_mismatch: "Windows can't keep two such names apart: use the existing one, or a different name.",
+  conflicts: "Resolve the conflicts in those files, then stage each of them.",
   nested_repository: "Leave that folder out, or move it out of this repository.",
 };
+
+/** The content is exactly a version that git has, and not somebody's work. */
+export const isLeftOver = (f: AffectedFile): boolean =>
+  f.state === "previous" || f.state === "incoming" || f.state === "missing";
+export const isRestorable = (f: AffectedFile): boolean => isLeftOver(f) && !f.isNew;
+
+const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+/**
+ * How to put files in order that a switch or pull did not. Never advises
+ * giving up a file whose content is unknown: it may be somebody's own work.
+ */
+export function leftOverAdvice(files: AffectedFile[]): string[] {
+  const unknown = files.filter((f) => f.state === "unknown").length;
+  const restore = files.filter(isRestorable).length;
+  const remove = files.filter((f) => isLeftOver(f) && f.isNew).length;
+  const steps: string[] = [];
+  if (files.some((f) => f.state === "inUse")) {
+    steps.push("Close the program that has the files open, then try again.");
+  }
+  if (restore > 0) steps.push(`Restore ${count(restore, "left-over file", "left-over files")}.`);
+  if (remove > 0) steps.push(`Delete ${count(remove, "new left-over file", "new left-over files")} in the folder yourself.`);
+  if (unknown > 0) {
+    steps.push(
+      unknown === 1
+        ? "1 file may hold somebody's own work: look at it before you change it."
+        : `${unknown} files may hold somebody's own work: look at each before you change it.`,
+    );
+  }
+  return steps;
+}
+
+/** The next step after `files_in_use` and `partly_updated`. */
+function afterStopped(err: ApiErrorData): string {
+  const files = err.files ?? [];
+  const steps = leftOverAdvice(files);
+  if (err.kind === "files_in_use" && !files.some((f) => f.state === "inUse")) {
+    steps.unshift("Close the program that has the files open first.");
+  }
+  if (files.some((f) => f.state !== "inUse")) steps.push("Changes shows these files.");
+  else if (steps.length === 0) steps.push("Look at the files in Changes first.");
+  return steps.join(" ");
+}
 
 /** The backend's text as a sentence of its own, followed by `next`. */
 function withNext(message: string, next: string): string {
@@ -40,7 +80,8 @@ function busyMessage(message: string): string {
 /** The text to show for `err`: a known kind's own message, else the backend's. */
 export function friendlyMessage(err: ApiErrorData): string {
   if (err.kind === "busy") return busyMessage(err.message);
-  const next = KIND_NEXT[err.kind];
+  const stopped = err.kind === "files_in_use" || err.kind === "partly_updated";
+  const next = stopped ? afterStopped(err) : KIND_NEXT[err.kind];
   if (next) return withNext(err.message, next);
   return KIND_MESSAGE[err.kind] ?? err.message;
 }
@@ -75,8 +116,14 @@ export function messageParts(message: string): MessagePart[] {
     text(plain(message.slice(at, m.index)));
     at = m.index + m[0].length;
     afterList = names.length > 2;
-    if (afterList) parts.push({ t: "files", names, more: Number(m[1] ?? 0) });
-    else {
+    if (afterList) {
+      const shown = parts.some((p) => p.t === "files" && p.names.join("\0") === names.join("\0"));
+      // The files git could not replace are often exactly the ones left over.
+      if (shown) {
+        text("the same files");
+        afterList = false;
+      } else parts.push({ t: "files", names, more: Number(m[1] ?? 0) });
+    } else {
       names.forEach((name, i) => {
         if (i > 0) text(", ");
         parts.push({ t: "name", name });

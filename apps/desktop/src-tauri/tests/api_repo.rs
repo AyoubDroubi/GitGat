@@ -441,6 +441,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
     let err = barrage_gate_lib::error::ApiError {
         kind: "no_repository".into(),
         message: "no repository is open".into(),
+        files: Vec::new(),
     };
     assert_eq!(
         serde_json::to_value(&err).unwrap(),
@@ -461,6 +462,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             worktree_stamp: Some("1:2".into()),
         }],
         lockability: changes::LockabilityState::Ok,
+        unfinished: None,
+        unfinished_error: None,
     };
     assert_eq!(
         serde_json::to_value(&ok).unwrap(),
@@ -472,7 +475,9 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
                 "conflicted": false, "renamedFrom": null, "lockable": false,
                 "headOid": null, "indexOid": "abc", "worktreeStamp": "1:2"
             }],
-            "lockability": {"state": "ok"}
+            "lockability": {"state": "ok"},
+            "unfinished": null,
+            "unfinishedError": null
         })
     );
     let bad = changes::LockabilityState::Unavailable {

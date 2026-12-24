@@ -11,6 +11,8 @@ function view(root: string, generation: number, n: number): StatusView {
   return {
     root,
     generation,
+    unfinished: null,
+    unfinishedError: null,
     lockability: { state: "ok" },
     entries: Array.from({ length: n }, (_, i) => ({
       path: `f${i}.txt`,

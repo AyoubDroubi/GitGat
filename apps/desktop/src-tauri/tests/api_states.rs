@@ -11,6 +11,7 @@ use barrage_gate_lib::{
     api::{branches, changes, history, repo},
     error::ApiError,
 };
+use barrage_git::FileState;
 use barrage_store::Store;
 use serde_json::json;
 use support::TestRepo;
@@ -132,10 +133,22 @@ async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     );
     assert_eq!(letters(&state).await, owned(&[("f.txt", "M")]));
 
-    // What the app advises: discard the file, and the switch is complete.
-    changes::discard(&state, vec!["f.txt".into()])
+    // Error and status say the same: the old content, in a file that is not new.
+    let file = json!({"path": "f.txt", "state": "previous", "isNew": false});
+    assert_eq!(serde_json::to_value(&err).unwrap()["files"], json!([file]));
+    let view = serde_json::to_value(changes::status(&state).await.unwrap()).unwrap();
+    assert_eq!(
+        view["unfinished"],
+        json!({"operation": "switch", "files": [file]})
+    );
+
+    // What the app offers: restore the file, and the switch is complete.
+    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
         .await
         .unwrap();
+    assert!(kept.is_empty());
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!((view.unfinished, view.unfinished_error), (None, None));
     assert_eq!(letters(&state).await, []);
     assert_eq!(
         std::fs::read(repo.work.path().join("f.txt")).unwrap(),
@@ -164,12 +177,128 @@ async fn a_pull_that_stopped_half_way_can_be_finished_as_advised() {
     assert!(err.message.contains("`new.txt`"), "{}", err.message);
     assert_eq!(letters(&state).await, left);
 
-    changes::discard(&state, vec!["d/gone.txt".into()])
-        .await
-        .unwrap();
+    // The new file is the person's to delete: it stays, and is named.
+    let both = vec!["d/gone.txt".into(), "new.txt".into()];
+    let kept = changes::restore_left_over(&state, both).await.unwrap();
+    assert_eq!(kept, ["new.txt"]);
+    assert_eq!(letters(&state).await, owned(&[("new.txt", "?")]));
     std::fs::remove_file(repo.work.path().join("new.txt")).unwrap();
     branches::pull(&state).await.unwrap();
     assert_eq!(letters(&state).await, []);
+}
+
+/// A switch to `side` that left `f.txt` as it was.
+#[cfg(windows)]
+async fn with_left_over() -> (TestRepo, AppState) {
+    let repo = with_side_branch();
+    let (state, _) = open(&repo).await;
+    let held = hold(&repo, "f.txt");
+    branches::switch(&state, "side").await.unwrap_err();
+    drop(held);
+    (repo, state)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn left_over_files_are_committed_only_in_a_second_step() {
+    let (repo, state) = with_left_over().await;
+    repo.write("own.txt", b"mine\n");
+    let all = vec!["f.txt".into(), "own.txt".into()];
+    let left = changes::stage_all(&state, all).await.unwrap();
+    assert_eq!(left.left_over, ["f.txt"]);
+    let staged = owned(&[("f.txt", "M"), ("own.txt", "A")]);
+    assert_eq!(letters(&state).await, staged);
+    // Without it a commit goes through at once, and leaves the notice alone.
+    changes::commit(&state, "own work").await.unwrap();
+    assert!(changes::status(&state).await.unwrap().unfinished.is_some());
+
+    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
+    // Staged, it is not restored behind the person's back.
+    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(kept, ["f.txt"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let err = changes::commit(&state, "undo").await.unwrap_err();
+    assert_eq!(err.kind, "left_over_staged");
+    assert_eq!(err.files.len(), 1);
+    assert_eq!(err.files[0].path, "f.txt");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+
+    changes::commit_with_left_over(&state, "undo on purpose")
+        .await
+        .unwrap();
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(letters(&state).await, []);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_left_over_file_that_somebody_edited_is_theirs() {
+    let (repo, state) = with_left_over().await;
+    repo.write("f.txt", b"my own edit\n");
+    assert_eq!(changes::status(&state).await.unwrap().unfinished, None);
+    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(kept, ["f.txt"]);
+    let on_disk = std::fs::read(repo.work.path().join("f.txt")).unwrap();
+    assert_eq!(on_disk, b"my own edit\n");
+    let left = changes::stage_all(&state, vec!["f.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(left, changes::LeftOut::default());
+}
+
+/// Work of the person beside the left-over file: another switch says
+/// `partly_updated`, and calls only the left-over file a leftover.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_second_switch_tells_left_over_files_from_own_work() {
+    let (repo, state) = with_left_over().await;
+    repo.write("new.txt", b"my own edit\n");
+    let err = branches::switch(&state, "main").await.unwrap_err();
+    assert_eq!(err.kind, "partly_updated");
+    let mut files: Vec<_> = err.files.iter().map(|f| (&*f.path, f.state)).collect();
+    files.sort_by_key(|(path, _)| *path);
+    let expected = [
+        ("f.txt", FileState::Previous),
+        ("new.txt", FileState::Unknown),
+    ];
+    assert_eq!(files, expected);
+}
+
+/// A record that leads nowhere (its commits are gone) must not hide the list.
+#[tokio::test]
+async fn the_status_loads_when_left_over_files_cannot_be_told() {
+    let repo = TestRepo::new();
+    let gone = ["1".repeat(40), "2".repeat(40)].join("\0");
+    let record = format!("barrage unfinished 1\0switch\0{gone}");
+    std::fs::write(repo.work.path().join(".git/barrage-unfinished"), record).unwrap();
+    repo.write("own.txt", b"mine\n");
+    let (state, _) = open(&repo).await;
+    let view = changes::status(&state).await.unwrap();
+    assert_eq!(view.entries.len(), 1);
+    assert_eq!(view.unfinished, None);
+    assert!(view.unfinished_error.is_some());
+    // Work goes on.
+    let all = vec!["own.txt".into()];
+    let left = changes::stage_all(&state, all).await.unwrap();
+    assert_eq!(left, changes::LeftOut::default());
+    changes::commit(&state, "own work").await.unwrap();
+}
+
+#[tokio::test]
+async fn unstaging_does_not_end_a_conflict() {
+    let repo = with_conflict();
+    let (state, _) = open(&repo).await;
+    let err = changes::unstage(&state, vec!["c.txt".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "conflicts");
+    assert_eq!(err.files[0].path, "c.txt");
+    let view = changes::status(&state).await.unwrap();
+    assert!(view.entries.iter().any(|e| e.conflicted));
 }
 
 #[tokio::test]
@@ -289,7 +418,7 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(left).unwrap(),
-        json!({"conflicts": [], "nested": ["inner"]})
+        json!({"conflicts": [], "nested": ["inner"], "leftOver": []})
     );
     let staged = owned(&[("inner", "?"), ("plain.txt", "A")]);
     assert_eq!(letters(&state).await, staged);

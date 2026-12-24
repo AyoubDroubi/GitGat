@@ -3,7 +3,7 @@ import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Toast from "../lib/components/Toast.svelte";
 import TopBar from "../lib/components/TopBar.svelte";
-import { MOCK_ROOT, mockGitCase, resetMock } from "../lib/mock";
+import { MOCK_ROOT, mockCalls, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
@@ -82,6 +82,114 @@ describe("files with conflicts", () => {
   });
 });
 
+describe("files left by a switch or pull that did not finish", () => {
+  const row = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-key="${key}"]`);
+  const input = (c: HTMLElement) => c.querySelector<HTMLInputElement>('form[aria-label="Commit"] input')!;
+  const open = (c: HTMLElement) => c.querySelector<HTMLElement>("dialog[open]");
+
+  it("says what stopped, how many files and what to do, and marks them", async () => {
+    await openIn("switch-stopped");
+    const { container, getByRole } = render(Changes);
+    const notice = text(getByRole("status", { name: "Unfinished switch" }))!;
+    expect(notice).toContain("A switch did not finish: 5 files are not in place");
+    expect(notice).toContain("Restore 3 left-over files. Delete 1 new left-over file in the folder yourself.");
+    expect(notice).toContain("1 of them is staged: unstage it first.");
+    expect(notice).toContain("1 file may hold somebody's own work: look at it");
+    expect(text(row(container, "unstaged:Content/Materials/M_Water.uasset"))).toContain("Left over");
+    expect(text(row(container, "unstaged:Content/Audio/A_River.uasset"))).toContain("Check first");
+    expect(text(row(container, "unstaged:Config/DefaultEngine.ini"))).not.toMatch(/Left over|Check first/);
+  });
+
+  it("restores only files whose content git has, after asking", async () => {
+    await openIn("switch-stopped");
+    const { container, getByRole } = render(Changes);
+    await fireEvent.click(getByRole("button", { name: "Restore 2 files…" }));
+    const dialog = open(container)!;
+    expect(text(dialog)).toContain("Restore 2 left-over files?");
+    expect(text(dialog)).not.toContain("A_River");
+    mockCalls.length = 0;
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Restore 2 files" }));
+    await waitFor(() => expect(changes.leftOver.size).toBe(3));
+    expect(mockCalls.find((c) => c.command === "restore_left_over")).toMatchObject({
+      args: { paths: ["Content/Materials/M_Water.uasset", "Content/Blueprints/BP_Bridge.uasset"] },
+    });
+  });
+
+  it("a commit with one needs a second, deliberate step", async () => {
+    await openIn("switch-stopped");
+    const { container, getByRole } = render(Changes);
+    expect(text(getByRole("note", { name: "Left-over files staged" }))).toContain("1 staged file is left over from a switch");
+    const commits = () => mockCalls.filter((c) => c.command === "commit").map((c) => c.args.withLeftOver);
+    const commit = async () => {
+      await fireEvent.input(input(container), { target: { value: "Water" } });
+      await fireEvent.submit(getByRole("form", { name: "Commit" }));
+      await waitFor(() => expect(open(container)).not.toBeNull());
+      return open(container)!;
+    };
+    mockCalls.length = 0;
+    const first = await commit();
+    expect(text(first)).toContain("Commit 1 left-over file?");
+    expect(text(first)).toContain("M_Sand.uasset");
+    await fireEvent.click(within(first).getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(changes.committing).toBe(false));
+    expect(commits()).toEqual([false]);
+    expect(input(container).value).toBe("Water");
+    expect(changes.stagedLeftOver).toBe(1);
+
+    const second = await commit();
+    await fireEvent.click(within(second).getByRole("button", { name: "Commit anyway" }));
+    await waitFor(() => expect(changes.stagedTotal).toBe(0));
+    expect(commits()).toEqual([false, false, true]);
+    await waitFor(() => expect(input(container).value).toBe(""));
+  });
+
+  it("Stage all leaves them out and says so", async () => {
+    await openIn("switch-stopped");
+    await changes.stageAll(changes.unstaged);
+    expect(changes.unstaged.map((e) => e.path).filter((p) => changes.leftOver.has(p))).toHaveLength(4);
+    expect(changes.stagedLeftOver).toBe(1);
+    expect(toasts.items.map((t) => t.message)).toEqual([
+      "Left out 4 files left over by a switch or pull. Put them in order first.",
+    ]);
+  });
+
+  it("discarding one of unknown content warns first", async () => {
+    await openIn("switch-stopped");
+    const { container, getByRole } = render(Changes);
+    changes.select({ path: "Content/Audio/A_River.uasset", side: "unstaged" });
+    await waitFor(() => expect(getByRole("button", { name: "Discard" })).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: "Discard" }));
+    expect(text(open(container))).toContain("may hold somebody's own work");
+  });
+
+  it("an edited one is the person's own again, and nothing is said in order", async () => {
+    await openIn("switch-stopped");
+    mockEditFile("Content/Audio/A_River.uasset");
+    await changes.refresh();
+    expect(changes.leftOver.has("Content/Audio/A_River.uasset")).toBe(false);
+    await openIn(null);
+    expect(render(Changes).queryByRole("status", { name: /Unfinished/ })).toBeNull();
+  });
+
+  it("a switch blocked by one of unknown content does not advise to commit or discard it", async () => {
+    await openIn("switch-stopped");
+    for (const f of changes.leftOver.values()) if (f.state !== "unknown") mockEditFile(f.path);
+    const { container, getByRole } = render(Branches);
+    const main = await waitFor(() => container.querySelector<HTMLElement>('[data-branch="main"]')!);
+    await fireEvent.click(within(main).getByRole("button", { name: "Switch" }));
+    const alert = await waitFor(() => getByRole("alert"));
+    await waitFor(() => expect(text(alert)).toContain("may hold somebody's own work"));
+    expect(text(alert)).not.toContain("Commit them or discard");
+  });
+
+  it("says so when they cannot be told", async () => {
+    await openIn("unfinished-unknown");
+    const { getByRole } = render(Changes);
+    expect(text(getByRole("status", { name: "Unfinished operation" }))).toContain("Look at each file before you commit it");
+    expect(changes.total).toBeGreaterThan(0);
+  });
+});
+
 describe("long errors", () => {
   it("show file names as a list and stay until dismissed", async () => {
     await openIn("switch-in-use");
@@ -94,7 +202,8 @@ describe("long errors", () => {
       expect(items).toHaveLength(11);
       expect(text(items[0])).toMatch(/MI_CanyonRock_Weathered_01\.uasset$/);
       expect(text(items[10])).toBe("and 4 more");
-      expect(text(container)).toContain("Close that program");
+      expect(text(container)).toContain("left by it: the same files.");
+      expect(text(container)).toContain("Close the program that has the files open first. Restore 14 left-over files.");
       expect(container.textContent).not.toContain("`");
       await fireEvent.click(getByRole("button", { name: "Dismiss" }));
       expect(toasts.items).toHaveLength(0);

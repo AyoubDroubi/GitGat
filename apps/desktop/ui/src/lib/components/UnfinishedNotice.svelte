@@ -1,0 +1,97 @@
+<script lang="ts">
+  import { isRestorable, leftOverAdvice } from "../messages";
+  import { changes } from "../stores/changes.svelte";
+  import Icon from "./Icon.svelte";
+
+  /** `onrestore` gets the files that can be restored without losing anything. */
+  let { onrestore }: { onrestore: (paths: string[]) => void } = $props();
+
+  const unfinished = $derived(changes.view?.unfinished ?? null);
+  const files = $derived(unfinished?.files ?? []);
+  const staged = $derived(new Set((changes.view?.entries ?? []).filter((e) => e.staged !== null).map((e) => e.path)));
+  const restorable = $derived(files.filter((f) => isRestorable(f) && !staged.has(f.path)).map((f) => f.path));
+</script>
+
+{#if unfinished}
+  <div class="notice" role="status" aria-label="Unfinished {unfinished.operation}">
+    <Icon name="alert" size={16} />
+    <div class="text">
+      <strong>
+        A {unfinished.operation} did not finish: {files.length}
+        {files.length === 1 ? "file is" : "files are"} not in place
+      </strong>
+      <span>
+        They are marked below. Committing them would undo or repeat somebody's work.
+        {leftOverAdvice(files).join(" ")}
+        {#if changes.stagedLeftOver > 0}
+          {changes.stagedLeftOver === 1 ? "1 of them is staged: unstage it" : `${changes.stagedLeftOver} of them are staged: unstage those`} first.
+        {/if}
+      </span>
+      {#if restorable.length > 0}
+        <button type="button" class="action" disabled={changes.busy} onclick={() => onrestore(restorable)}>
+          Restore {restorable.length === 1 ? "1 file" : `${restorable.length} files`}…
+        </button>
+      {/if}
+    </div>
+  </div>
+{:else if changes.view?.unfinishedError}
+  <div class="notice" role="status" aria-label="Unfinished operation">
+    <Icon name="alert" size={16} />
+    <div class="text">
+      <strong>A switch or pull may not have finished</strong>
+      <span>
+        Barrage Gate can't tell which files it left. Look at each file before you commit it.
+        ({changes.view.unfinishedError})
+      </span>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .notice {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 12px 12px 0;
+    padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+    border-radius: var(--r-md);
+    background: var(--warn-soft);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+    flex: none;
+  }
+  .notice :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--warn);
+  }
+  .text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .action {
+    margin-top: 4px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    padding: 6px 12px;
+    color: var(--fg-0);
+    font-weight: 600;
+  }
+  .action:hover:not(:disabled) {
+    background: var(--bg-4);
+    border-color: var(--line-3);
+  }
+  .action:disabled {
+    cursor: not-allowed;
+    color: var(--fg-2);
+    background: var(--bg-2);
+  }
+</style>
