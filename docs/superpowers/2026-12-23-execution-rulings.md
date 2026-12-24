@@ -5,7 +5,7 @@ Every decision the controller made on the owner's behalf during subagent-driven 
 ## 2026-12-23-plan-1-headless-engine
 
 ### Rulings
-- Ruling: R1 skip T1 step 2 (branch/worktree already made by controller in D:/00_Ai/GitGat-v2, tracked set = the two v1 docs + docs/superpowers) — keeps main checkout untouched — cost if wrong: none.
+- Ruling: R1 skip T1 step 2 (branch/worktree already made by controller in D:/Work/GitGat-v2, tracked set = the two v1 docs + docs/superpowers) — keeps main checkout untouched — cost if wrong: none.
 - Ruling: R2 T6 status uses `git status --porcelain=v2 -z --untracked-files=all --renames` — plan flag was invalid — cost if wrong: rename detection off, caught by T6 rename test.
 - Ruling: R3 license — use `license = "MIT"` (matches v1 GitGat, owner's prior choice) instead of UNLICENSED; fixed in Task 2 commit — cost if wrong: one-line change.
 - Ruling: R4 fold T2 minors (pinning tests a..b / C:foo / C: / .. ; doc comment on key() "lower-cased, not Unicode-folded, no NFC normalisation") into T3 commit — cheap regression guard — cost if wrong: none.

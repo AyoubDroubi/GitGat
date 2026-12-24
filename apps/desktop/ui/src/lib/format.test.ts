@@ -61,7 +61,7 @@ describe("where a repository comes from, for the sidebar", () => {
   ])("the host of %s", (remote, shown) => expect(remoteHost(remote)).toBe(shown));
 
   it.each([
-    ["D:\\00_Ai\\Trials\\July\\game", "D:\\…\\July"],
+    ["D:\\Work\\Trials\\July\\game", "D:\\…\\July"],
     ["D:\\Work\\Games\\game", "D:\\Work\\Games"],
     ["D:\\game", "D:\\"],
     ["D:/a/b/c/game", "D:/…/c"],
