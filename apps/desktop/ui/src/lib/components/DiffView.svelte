@@ -57,6 +57,7 @@
   import type { Snippet } from "svelte";
   import { formatBytes, splitPath } from "../format";
   import type { FileDiff } from "../types";
+  import Icon from "./Icon.svelte";
   import VirtualList from "./VirtualList.svelte";
 
   let {
@@ -137,11 +138,7 @@
   {:else if binary}
     <div class="binary-card" tabindex="-1" data-focus-target>
       <div class="tile" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
-          ><path d="M4 1.8h5.2L12.5 5v9.2H4z" /><path d="M9 1.8V5h3.5" /><path
-            d="M6 8.5h1M6 11h1M9 8.5h1M9 11h1"
-          /></svg
-        >
+        <Icon name="file" size={20} />
       </div>
       <div class="binary-text">
         <div class="binary-title">
