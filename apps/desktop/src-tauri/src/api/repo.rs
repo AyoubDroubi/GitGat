@@ -28,9 +28,12 @@ const RECENTS_SHOWN: usize = 20;
 /// Recents scanned when looking for an equivalent spelling of a path.
 const RECENTS_SCANNED: usize = 500;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoSummary {
+    /// Which open this is: every command for this repository carries it, and
+    /// it is never given out twice, not even for the same folder.
+    pub generation: u64,
     pub root: String,
     pub name: String,
     /// The checked-out branch, also one without a commit yet.
@@ -133,14 +136,22 @@ async fn read_head(git: &GitCli, cancel: &CancellationToken) -> Result<HeadView,
 }
 
 /// What the open repository has checked out.
-pub async fn head(state: &AppState) -> Result<HeadView, ApiError> {
-    let repo = state.current().await?;
+pub async fn head(state: &AppState, repo: u64) -> Result<HeadView, ApiError> {
+    let repo = state.repo(repo).await?;
     read_head(&repo.git, &repo.cancel).await
 }
 
-/// Opens the repository containing `path` and makes it the current one.
+/// Opens the repository containing `path` and makes it the open one.
+///
+/// Everything slow, and everything that can fail, comes before that moment:
+/// until then the repository before stays open and usable. After it, commands
+/// for that one are refused, also while the answer is still on its way to the
+/// window. An operation that runs there goes on, with its lock, to its end.
+///
+/// `repository_changed` when an open that started later was faster.
 pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError> {
     let dir = PathBuf::from(path);
+    let generation = state.next_generation();
     let is_dir = tokio::fs::metadata(&dir)
         .await
         .map(|m| m.is_dir())
@@ -192,18 +203,21 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     let repo = OpenRepo {
         git,
         root: root.clone(),
-        network_cancel: cancel.child_token(),
         cancel,
         info_attributes,
-        generation: 0, // assigned by `set_repo`
+        generation,
     };
-    let repo = state.set_repo(repo).await;
-    if let Err(e) = scan_ignored(state, &repo).await {
-        warnings.push(ApiError::new(
-            "ignore_scan",
-            format!("could not scan ignored folders: {}", e.message),
-        ));
-    }
+    let rules = match scan_ignored(state, &repo).await {
+        Ok(rules) => Some(rules),
+        Err(e) => {
+            warnings.push(ApiError::new(
+                "ignore_scan",
+                format!("could not scan ignored folders: {}", e.message),
+            ));
+            None
+        }
+    };
+    state.publish(repo, rules).await?;
 
     let store = state.store();
     let recent_root = root.clone();
@@ -219,6 +233,7 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     }
 
     Ok(RepoSummary {
+        generation,
         root: display(&root),
         name: folder_name(&root),
         branch: head.branch,
@@ -274,7 +289,7 @@ fn build_rules(
     b.build()
 }
 
-/// Recomputes the ignore rules the watcher applies: every `.gitignore`
+/// Reads the ignore rules the watcher applies: every `.gitignore`
 /// (tracked, or untracked and not itself ignored), `info/exclude` and
 /// `core.excludesFile`, matched at any depth.
 ///
@@ -282,9 +297,7 @@ fn build_rules(
 /// The rules are rebuilt when a `.gitignore` or `info/exclude` changes; an
 /// edit of the global excludes file (outside the repository, not watched)
 /// takes effect on the next open.
-///
-/// A scan for an open that has since been replaced writes nothing.
-async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError> {
+async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<IgnoreRules, ApiError> {
     let gitignores = repo.git.gitignore_files(&repo.cancel).await?;
     let exclude = repo.git.git_path("info/exclude", &repo.cancel).await.ok();
     let excludes_file = match repo.git.configured_excludes_file(&repo.cancel).await? {
@@ -292,7 +305,7 @@ async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError>
         None => default_excludes_file(state.git_env()),
     };
     let root = repo.root.clone();
-    let rules = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         build_rules(
             &root,
             &gitignores,
@@ -301,18 +314,21 @@ async fn scan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError>
         )
     })
     .await
-    .map_err(join_error)?;
-    if state.current_generation() == repo.generation {
-        state.ignores().replace(rules);
-    }
+    .map_err(join_error)
+}
+
+/// Writes nothing for a repository that is not the open one any more.
+async fn rescan_ignored(state: &AppState, repo: &OpenRepo) -> Result<(), ApiError> {
+    let rules = scan_ignored(state, repo).await?;
+    state.replace_ignores(repo.generation, rules).await;
     Ok(())
 }
 
 /// Recomputes the ignore rules of the open repository (call after an ignore
 /// file changed).
-pub async fn refresh_ignored(state: &AppState) -> Result<(), ApiError> {
-    let repo = state.current().await?;
-    scan_ignored(state, &repo).await
+pub async fn refresh_ignored(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let repo = state.repo(repo).await?;
+    rescan_ignored(state, &repo).await
 }
 
 /// Delay before a rescan, so a burst of `.gitignore` writes (a checkout)
@@ -322,16 +338,17 @@ const RESCAN_DELAY: Duration = Duration::from_millis(200);
 /// Starts the file watcher for the repository `summary` describes, unless
 /// another open has replaced it in the meantime. Failure becomes a warning
 /// (`watch`); the repository stays open either way. `on_change` runs from a
-/// background thread after each debounced burst.
+/// background thread after each debounced burst and is told which open it is
+/// about.
 pub async fn start_watching(
     state: &AppState,
     summary: &mut RepoSummary,
-    on_change: impl Fn() + Send + 'static,
+    on_change: impl Fn(u64) + Send + 'static,
 ) {
-    let repo = match state.current().await {
-        Ok(r) if display(&r.root) == summary.root => r,
-        _ => return, // superseded by a newer open
+    let Ok(repo) = state.repo(summary.generation).await else {
+        return; // superseded by a newer open
     };
+    let id = repo.generation;
     let ignores = state.ignores();
     let handle = tokio::runtime::Handle::current();
     // The watcher is stored inside the state, so its callbacks must not own it.
@@ -360,21 +377,25 @@ pub async fn start_watching(
                     .unwrap_or_default()
             }),
         };
-        watch_repo(spec, on_change, move || {
-            // One rescan per burst of ignore-file writes.
-            if rescan_pending.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let Some(state) = rescan_state.upgrade() else {
-                return; // the application state is gone
-            };
-            let (repo, pending) = (rescan_repo.clone(), Arc::clone(&rescan_pending));
-            handle.spawn(async move {
-                tokio::time::sleep(RESCAN_DELAY).await;
-                pending.store(false, Ordering::SeqCst);
-                let _ = scan_ignored(&state, &repo).await;
-            });
-        })
+        watch_repo(
+            spec,
+            move || on_change(id),
+            move || {
+                // One rescan per burst of ignore-file writes.
+                if rescan_pending.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let Some(state) = rescan_state.upgrade() else {
+                    return; // the application state is gone
+                };
+                let (repo, pending) = (rescan_repo.clone(), Arc::clone(&rescan_pending));
+                handle.spawn(async move {
+                    tokio::time::sleep(RESCAN_DELAY).await;
+                    pending.store(false, Ordering::SeqCst);
+                    let _ = rescan_ignored(&state, &repo).await;
+                });
+            },
+        )
     })
     .await
     .map_err(|e| ApiError::new("watch", format!("watcher task failed: {e}")))

@@ -89,22 +89,28 @@ async fn open_rejects_non_repositories_and_missing_folders() {
 async fn commands_without_an_open_repo_fail_with_no_repository() {
     let state = AppState::new(Store::open_in_memory().unwrap());
     assert_eq!(
-        changes::status(&state).await.unwrap_err().kind,
-        "no_repository"
-    );
-    assert_eq!(
-        changes::stage(&state, vec!["a.txt".into()])
+        changes::status(&state, state.current_generation())
             .await
             .unwrap_err()
             .kind,
         "no_repository"
     );
     assert_eq!(
-        changes::commit(&state, "m").await.unwrap_err().kind,
+        changes::stage(&state, state.current_generation(), vec!["a.txt".into()])
+            .await
+            .unwrap_err()
+            .kind,
         "no_repository"
     );
     assert_eq!(
-        changes::diff(&state, "a.txt", false, false)
+        changes::commit(&state, state.current_generation(), "m")
+            .await
+            .unwrap_err()
+            .kind,
+        "no_repository"
+    );
+    assert_eq!(
+        changes::diff(&state, state.current_generation(), "a.txt", false, false)
             .await
             .unwrap_err()
             .kind,
@@ -156,7 +162,9 @@ async fn status_flags_lockable_files_from_the_default_branch() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(view.lockability, changes::LockabilityState::Ok);
     let hero = entry(&view, "Content/Hero.uasset");
     assert!(hero.lockable);
@@ -180,7 +188,9 @@ async fn status_signature_changes_when_a_modified_file_is_edited_again() {
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
     repo.write("notes.txt", b"two\n");
-    let first = changes::status(&state).await.unwrap();
+    let first = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     let a = entry(&first, "notes.txt").clone();
     assert_eq!(a.unstaged.as_deref(), Some("M"));
     assert!(a.worktree_stamp.is_some());
@@ -193,21 +203,27 @@ async fn status_signature_changes_when_a_modified_file_is_edited_again() {
     // Same status letter, different content and size.
     std::thread::sleep(Duration::from_millis(20));
     repo.write("notes.txt", b"three, longer\n");
-    let second = changes::status(&state).await.unwrap();
+    let second = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     let b = entry(&second, "notes.txt").clone();
     assert_eq!(b.unstaged.as_deref(), Some("M"));
     assert_ne!(a.worktree_stamp, b.worktree_stamp);
     assert_eq!(a.index_oid, b.index_oid);
 
     // Nothing changed: the signature is stable.
-    let third = changes::status(&state).await.unwrap();
+    let third = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(entry(&third, "notes.txt"), &b);
 
     // Staging changes the index side.
-    changes::stage(&state, vec!["notes.txt".into()])
+    changes::stage(&state, state.current_generation(), vec!["notes.txt".into()])
         .await
         .unwrap();
-    let staged = changes::status(&state).await.unwrap();
+    let staged = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_ne!(entry(&staged, "notes.txt").index_oid, b.index_oid);
 }
 
@@ -221,7 +237,9 @@ async fn deleted_and_untracked_entries_have_the_expected_signature() {
     repo::open(&state, &path_str(&repo)).await.unwrap();
     std::fs::remove_file(repo.work.path().join("gone.txt")).unwrap();
     repo.write("new.txt", b"new\n");
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(entry(&view, "gone.txt").worktree_stamp, None);
     assert_eq!(entry(&view, "new.txt").index_oid, None);
     assert!(entry(&view, "new.txt").worktree_stamp.is_some());
@@ -243,7 +261,9 @@ async fn status_letters_cover_added_deleted_and_renamed() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     let renamed = entry(&view, "new name.txt");
     assert_eq!(renamed.staged.as_deref(), Some("R"));
     assert_eq!(renamed.renamed_from.as_deref(), Some("old name.txt"));
@@ -261,7 +281,9 @@ async fn attribute_override_makes_lockability_unavailable_not_an_error() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     match &view.lockability {
         changes::LockabilityState::Unavailable { kind, message } => {
             assert_eq!(kind, "attributes_overridden");
@@ -282,19 +304,27 @@ async fn lockability_cache_makes_the_second_status_free() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let first = changes::status(&state).await.unwrap();
+    let first = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 1);
-    let second = changes::status(&state).await.unwrap();
+    let second = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 1, "cache hit runs no process");
     assert_eq!(first, second);
 
     // A new path is queried once, then cached too.
     repo.write("Content/New.uasset", b"n\n");
-    let third = changes::status(&state).await.unwrap();
+    let third = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 2);
     assert!(entry(&third, "Content/New.uasset").lockable);
     assert!(entry(&third, "Content/Hero.uasset").lockable);
-    changes::status(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 2);
 }
 
@@ -304,7 +334,9 @@ async fn lockability_cache_drops_when_the_default_branch_tree_changes() {
     repo.write("Content/Hero.uasset", b"changed\n");
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    changes::status(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 1);
 
     // Default branch now also locks *.umap; the tree OID changes on push.
@@ -315,7 +347,9 @@ async fn lockability_cache_drops_when_the_default_branch_tree_changes() {
     repo.git(&["add", "--", ".gitattributes"]);
     repo.git(&["commit", "-m", "umap"]);
     repo.git(&["push", "origin", "main"]);
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 2, "tree change re-queries");
     assert!(entry(&view, "Content/Map.umap").lockable);
 }
@@ -326,13 +360,17 @@ async fn lockability_cache_drops_when_info_attributes_changes() {
     repo.write("Content/Hero.uasset", b"changed\n");
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    changes::status(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 1);
 
     let info = repo.work.path().join(".git").join("info");
     std::fs::create_dir_all(&info).unwrap();
     std::fs::write(info.join("attributes"), "* -lockable\n").unwrap();
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.lockable_query_count(), 2);
     assert!(matches!(
         view.lockability,
@@ -347,29 +385,41 @@ async fn stage_commit_unstage_and_discard_round_trip() {
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
     repo.write("a b.txt", b"one\n");
-    changes::stage(&state, vec!["a b.txt".into()])
+    changes::stage(&state, state.current_generation(), vec!["a b.txt".into()])
         .await
         .unwrap();
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(entry(&view, "a b.txt").staged.as_deref(), Some("A"));
 
-    changes::unstage(&state, vec!["a b.txt".into()])
+    changes::unstage(&state, state.current_generation(), vec!["a b.txt".into()])
         .await
         .unwrap();
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(entry(&view, "a b.txt").staged, None);
     assert_eq!(entry(&view, "a b.txt").unstaged.as_deref(), Some("?"));
 
-    changes::stage(&state, vec!["a b.txt".into()])
+    changes::stage(&state, state.current_generation(), vec!["a b.txt".into()])
         .await
         .unwrap();
-    let sha = changes::commit(&state, "add a b").await.unwrap();
+    let sha = changes::commit(&state, state.current_generation(), "add a b")
+        .await
+        .unwrap();
     assert_eq!(sha.len(), 40);
-    assert!(changes::status(&state).await.unwrap().entries.is_empty());
+    assert!(
+        changes::status(&state, state.current_generation())
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "add a b");
 
     repo.write("README.md", b"# edited\n");
-    changes::discard(&state, vec!["README.md".into()])
+    changes::discard(&state, state.current_generation(), vec!["README.md".into()])
         .await
         .unwrap();
     assert_eq!(
@@ -384,17 +434,27 @@ async fn input_errors_have_stable_kinds() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let err = changes::stage(&state, vec!["../escape.txt".into()])
+    let err = changes::stage(
+        &state,
+        state.current_generation(),
+        vec!["../escape.txt".into()],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind, "invalid_input");
+    let err = changes::commit(&state, state.current_generation(), "   ")
         .await
         .unwrap_err();
-    assert_eq!(err.kind, "invalid_input");
-    let err = changes::commit(&state, "   ").await.unwrap_err();
     assert_eq!(err.kind, "invalid_input");
 
     repo.write("untracked.txt", b"u\n");
-    let err = changes::discard(&state, vec!["untracked.txt".into()])
-        .await
-        .unwrap_err();
+    let err = changes::discard(
+        &state,
+        state.current_generation(),
+        vec!["untracked.txt".into()],
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.kind, "untracked_discard");
     assert!(repo.work.path().join("untracked.txt").exists());
 }
@@ -411,14 +471,16 @@ async fn diff_is_capped_unless_full_is_requested() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let cut = changes::diff(&state, "big.txt", false, false)
+    let cut = changes::diff(&state, state.current_generation(), "big.txt", false, false)
         .await
         .unwrap();
     let json = serde_json::to_value(&cut).unwrap();
     assert_eq!(json["kind"]["type"], "text");
     assert_eq!(json["kind"]["truncated"], true);
 
-    let full = changes::diff(&state, "big.txt", false, true).await.unwrap();
+    let full = changes::diff(&state, state.current_generation(), "big.txt", false, true)
+        .await
+        .unwrap();
     let json = serde_json::to_value(&full).unwrap();
     assert_eq!(json["kind"]["truncated"], false);
 }
@@ -429,8 +491,10 @@ async fn journal_records_commit_without_the_message() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
     repo.write("c.txt", b"c\n");
-    changes::stage(&state, vec!["c.txt".into()]).await.unwrap();
-    changes::commit(&state, "secret-looking message")
+    changes::stage(&state, state.current_generation(), vec!["c.txt".into()])
+        .await
+        .unwrap();
+    changes::commit(&state, state.current_generation(), "secret-looking message")
         .await
         .unwrap();
     assert_eq!(state.journal_len().unwrap(), 1);
@@ -564,14 +628,14 @@ async fn start_watching_installs_the_watcher_for_the_current_repo_only() {
     // Another open wins the race before the first one installs its watcher.
     let mut current = repo::open(&state, &path_str(&second)).await.unwrap();
 
-    repo::start_watching(&state, &mut stale, || {}).await;
+    repo::start_watching(&state, &mut stale, |_| {}).await;
     assert!(
         !stale.watching,
         "superseded open must not install a watcher"
     );
     assert!(stale.warnings.is_empty());
 
-    repo::start_watching(&state, &mut current, || {}).await;
+    repo::start_watching(&state, &mut current, |_| {}).await;
     assert!(current.watching);
     assert!(current.warnings.is_empty());
 }
@@ -581,10 +645,14 @@ async fn status_carries_root_and_a_generation_that_grows_per_open() {
     let repo = TestRepo::new();
     let state = state_for(&repo);
     let summary = repo::open(&state, &path_str(&repo)).await.unwrap();
-    let a = changes::status(&state).await.unwrap();
+    let a = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(a.root, summary.root);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    let b = changes::status(&state).await.unwrap();
+    let b = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(b.generation > a.generation);
     let json = serde_json::to_value(&b).unwrap();
     assert!(json["generation"].is_u64());
@@ -598,11 +666,11 @@ async fn concurrent_status_calls_share_at_most_two_git_status_runs() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
     let (a, b, c, d, e) = tokio::join!(
-        changes::status(&state),
-        changes::status(&state),
-        changes::status(&state),
-        changes::status(&state),
-        changes::status(&state),
+        changes::status(&state, state.current_generation()),
+        changes::status(&state, state.current_generation()),
+        changes::status(&state, state.current_generation()),
+        changes::status(&state, state.current_generation()),
+        changes::status(&state, state.current_generation()),
     );
     for r in [a, b, c, d, e] {
         assert_eq!(r.unwrap().entries.len(), 1);
@@ -661,7 +729,9 @@ async fn gitignore_edit_recomputes_the_ignored_directories() {
     assert!(!state.ignores().contains("Intermediate"));
 
     repo.write(".gitignore", b"Saved/\nIntermediate/\n");
-    repo::refresh_ignored(&state).await.unwrap();
+    repo::refresh_ignored(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(state.ignores().contains("Intermediate"));
 }
 
@@ -695,7 +765,7 @@ async fn single_flight_leader_returns_after_its_own_run_even_under_continuous_jo
     let first = {
         let s = state.clone();
         tokio::spawn(async move {
-            let r = changes::status(&s).await;
+            let r = changes::status(&s, s.current_generation()).await;
             (r, s.status_run_count())
         })
     };
@@ -704,7 +774,9 @@ async fn single_flight_leader_returns_after_its_own_run_even_under_continuous_jo
     for _ in 0..8 {
         tokio::time::sleep(Duration::from_millis(8)).await;
         let s = state.clone();
-        callers.push(tokio::spawn(async move { changes::status(&s).await }));
+        callers.push(tokio::spawn(async move {
+            changes::status(&s, s.current_generation()).await
+        }));
     }
     let (result, runs_at_return) = first.await.unwrap();
     assert_eq!(result.unwrap().entries.len(), 1);
@@ -900,9 +972,10 @@ fn watcher_sees_ref_changes_in_the_common_dir_of_a_linked_worktree() {
         .expect("a ref change in the common dir emits");
 }
 
-/// Two opens racing each other (both complete, in either order) must leave the
-/// CURRENT repository with the matching generation, its own ignore set and its
-/// own watcher, and the loser must not install anything.
+/// Two opens racing each other must leave the CURRENT repository with the
+/// matching generation, its own ignore set and its own watcher, and the loser
+/// must not install anything. The one that started last wins: the other either
+/// came before it or is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_concurrent_opens_leave_the_current_repo_consistent() {
     for round in 0..6 {
@@ -916,9 +989,22 @@ async fn two_concurrent_opens_leave_the_current_repo_consistent() {
         let (pa, pb) = (path_str(&a), path_str(&b));
 
         let (ra, rb) = tokio::join!(repo::open(&state, &pa), repo::open(&state, &pb));
-        let (mut sa, mut sb) = (ra.unwrap(), rb.unwrap());
+        let winner_id = state.current_generation();
+        for result in [&ra, &rb] {
+            match result {
+                Ok(s) => assert!(s.generation <= winner_id, "round {round}"),
+                Err(e) => assert_eq!(e.kind, "repository_changed", "round {round}"),
+            }
+        }
+        let lost = |id: u64, root: &str| repo::RepoSummary {
+            generation: id,
+            root: root.to_owned(),
+            ..Default::default()
+        };
+        let mut sa = ra.unwrap_or_else(|_| lost(0, "a"));
+        let mut sb = rb.unwrap_or_else(|_| lost(0, "b"));
 
-        let current = state.current().await.unwrap();
+        let current = state.repo(state.current_generation()).await.unwrap();
         assert_eq!(
             current.generation,
             state.current_generation(),
@@ -940,8 +1026,8 @@ async fn two_concurrent_opens_leave_the_current_repo_consistent() {
             "round {round}: no ignore entries of the other repo ({theirs})"
         );
 
-        repo::start_watching(&state, &mut sa, || {}).await;
-        repo::start_watching(&state, &mut sb, || {}).await;
+        repo::start_watching(&state, &mut sa, |_| {}).await;
+        repo::start_watching(&state, &mut sb, |_| {}).await;
         assert_eq!(
             [sa.watching, sb.watching].iter().filter(|w| **w).count(),
             1,

@@ -1,7 +1,7 @@
 //! The Branches view: list, create, switch, delete, and network sync.
 //!
-//! `fetch`, `pull` and `push` share the network slot: a second one
-//! while one runs fails with kind `busy`. `cancel_network` stops the running
+//! `fetch`, `pull` and `push` share the network slot of their repository: a
+//! second one while one runs fails with kind `busy`. `cancel_network` stops the running
 //! one and leaves every other operation alone.
 
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::{
     api::{changes::journal, repo::join_error},
     error::ApiError,
-    state::{AppState, BusyGuard, OpenRepo},
+    state::{AppState, OpenRepo},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,8 +36,8 @@ pub struct BranchView {
 }
 
 /// Local branches, sorted by name, with the tip commit's subject.
-pub async fn list(state: &AppState) -> Result<Vec<BranchView>, ApiError> {
-    let repo = state.current().await?;
+pub async fn list(state: &AppState, repo: u64) -> Result<Vec<BranchView>, ApiError> {
+    let repo = state.repo(repo).await?;
     let local = repo.git.branches(&repo.cancel).await?;
     let refs = repo.git.refs(&repo.cancel).await?;
     let tips: HashMap<String, String> = refs
@@ -107,8 +107,8 @@ pub struct RemoteBranchView {
 
 /// Remote-tracking branches (`refs/remotes/*`, without the `*/HEAD`
 /// pointers), sorted by name, each with its tip commit read directly.
-pub async fn list_remote(state: &AppState) -> Result<Vec<RemoteBranchView>, ApiError> {
-    let repo = state.current().await?;
+pub async fn list_remote(state: &AppState, repo: u64) -> Result<Vec<RemoteBranchView>, ApiError> {
+    let repo = state.repo(repo).await?;
     let refs = repo.git.refs(&repo.cancel).await?;
     let mut remote: Vec<(String, String)> = refs
         .into_iter()
@@ -154,9 +154,8 @@ async fn record<T>(
 
 /// Creates `name` at `start` (a branch, remote branch, tag, sha or `HEAD`)
 /// without switching to it.
-pub async fn create(state: &AppState, name: &str, start: &str) -> Result<(), ApiError> {
-    let repo = state.current().await?;
-    let _busy = state.begin_as(Worktree, "branch", &repo.git)?;
+pub async fn create(state: &AppState, repo: u64, name: &str, start: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
     let result = repo.git.create_branch(name, start, &repo.cancel).await;
     record(state, &repo, "create_branch", name, &result).await;
     Ok(result?)
@@ -164,82 +163,71 @@ pub async fn create(state: &AppState, name: &str, start: &str) -> Result<(), Api
 
 /// Switches branches; refuses while tracked files have changes
 /// (`dirty_worktree`).
-pub async fn switch(state: &AppState, name: &str) -> Result<(), ApiError> {
-    let repo = state.current().await?;
-    let _busy = state.begin_as(Worktree, "switch", &repo.git)?;
+pub async fn switch(state: &AppState, repo: u64, name: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "switch").await?;
     let result = repo.git.switch(name, &repo.cancel).await;
     record(state, &repo, "switch", name, &result).await;
     Ok(result?)
 }
 
 /// Deletes a fully merged branch (`git branch -d`; never forced).
-pub async fn delete(state: &AppState, name: &str) -> Result<(), ApiError> {
-    let repo = state.current().await?;
-    let _busy = state.begin_as(Worktree, "branch", &repo.git)?;
+pub async fn delete(state: &AppState, repo: u64, name: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
     let result = repo.git.delete_branch(name, &repo.cancel).await;
     record(state, &repo, "delete_branch", name, &result).await;
     Ok(result?)
 }
 
-/// The network slot plus the open repository, whose network token is read right
-/// after the slot is taken, so a later `cancel_network` cancels this operation.
-async fn begin_network(state: &AppState) -> Result<(OpenRepo, BusyGuard<'_>), ApiError> {
-    // The slot comes first: nothing else about this operation (repository,
-    // token) is read until it is ours.
-    let busy = state.begin(Network, "network")?;
-    let repo = state.current().await?;
-    let busy = busy.across_processes(&repo.git)?;
-    Ok((repo, busy))
-}
-
 /// `git fetch --prune origin`.
-pub async fn fetch(state: &AppState) -> Result<(), ApiError> {
-    let (repo, _busy) = begin_network(state).await?;
-    let result = repo.git.fetch(&repo.network_cancel).await;
+pub async fn fetch(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let result = repo.git.fetch(&repo.cancel).await;
     record(state, &repo, "fetch", "", &result).await;
     Ok(result?)
 }
 
 /// Fast-forward-only pull of the current branch. Writes the working tree, so a
 /// cancel is reported as `interrupted` (it may leave `index.lock` behind).
-pub async fn pull(state: &AppState) -> Result<(), ApiError> {
-    let (repo, _busy) = begin_network(state).await?;
+pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
     let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
-    let result = repo.git.pull(&repo.network_cancel).await;
+    let result = repo.git.pull(&repo.cancel).await;
     record(state, &repo, "pull", "", &result).await;
     Ok(result?)
 }
 
 /// Pushes `branch` to `origin` (never forced); `set_upstream` adds `-u`. A
 /// cancel is reported as `cancelled`.
-pub async fn push(state: &AppState, branch: &str, set_upstream: bool) -> Result<(), ApiError> {
-    let (repo, _busy) = begin_network(state).await?;
-    let result = repo
-        .git
-        .push(branch, set_upstream, &repo.network_cancel)
-        .await;
+pub async fn push(
+    state: &AppState,
+    repo: u64,
+    branch: &str,
+    set_upstream: bool,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let result = repo.git.push(branch, set_upstream, &repo.cancel).await;
     record(state, &repo, "push", branch, &result).await;
     Ok(result?)
 }
 
 /// Cancels the running fetch/pull/push, if any. Harmless when none runs.
-pub async fn cancel_network(state: &AppState) -> Result<(), ApiError> {
-    state.cancel_network().await
+pub async fn cancel_network(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    state.cancel_network(repo).await
 }
 
 /// "Detect default branch": `git remote set-head origin --auto`, which asks
 /// `origin` for its default branch and records `refs/remotes/origin/HEAD`
 /// (lockability is resolved from that branch). Uses the network slot.
 /// `no_remote` when the repository has no `origin`. Returns e.g. `origin/main`.
-pub async fn detect_default_branch(state: &AppState) -> Result<String, ApiError> {
-    let (repo, _busy) = begin_network(state).await?;
+pub async fn detect_default_branch(state: &AppState, repo: u64) -> Result<String, ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
     if repo.git.origin_url(&repo.cancel).await?.is_none() {
         return Err(ApiError::new(
             "no_remote",
             "This repository has no remote named origin.",
         ));
     }
-    let result = repo.git.detect_default_branch(&repo.network_cancel).await;
+    let result = repo.git.detect_default_branch(&repo.cancel).await;
     record(state, &repo, "detect_default_branch", "", &result).await;
     Ok(result?)
 }

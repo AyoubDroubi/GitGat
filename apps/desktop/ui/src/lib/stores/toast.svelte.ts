@@ -1,4 +1,4 @@
-import { leavesFiles } from "../messages";
+import { KIND_MESSAGE, leavesFiles } from "../messages";
 import type { ApiErrorData } from "../types";
 
 export type ToastTone = "error" | "info" | "success";
@@ -56,6 +56,11 @@ class ToastStore {
       typeof e === "object" && e !== null && typeof (e as ApiErrorData).kind === "string"
         ? (e as ApiErrorData).kind
         : "";
+    // Not a fault: the backend refused what was meant for the repository before.
+    if (kind === "repository_changed") {
+      if (!background) this.info(KIND_MESSAGE.repository_changed);
+      return;
+    }
     const key = `${kind}|${message}`;
     const now = Date.now();
     const last = this.recentErrors.get(key);

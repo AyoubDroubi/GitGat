@@ -1,6 +1,5 @@
 import * as api from "../api";
 import { toApiError } from "../api";
-import { friendly, friendlyMessage } from "../messages";
 import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
@@ -34,7 +33,11 @@ export function watchExternalChanges(): () => void {
   });
 }
 
-/** The one network operation (fetch/pull/push) that may run at a time. */
+/**
+ * The one network operation (fetch/pull/push) that may run at a time in the
+ * open repository. One that still runs in the repository before is not shown
+ * here: it goes on by itself, and only its result is told, with its name.
+ */
 class SyncStore {
   running = $state<SyncOp | null>(null);
   /** The running operation was asked to stop. */
@@ -45,7 +48,12 @@ class SyncStore {
   detecting = $state(false);
 
   constructor() {
-    repo.onOpen(() => (this.lastFetched = null));
+    repo.onOpen(() => {
+      this.running = null;
+      this.cancelling = false;
+      this.detecting = false;
+      this.lastFetched = null;
+    });
   }
 
   /**
@@ -75,11 +83,12 @@ class SyncStore {
       const err = toApiError(e);
       if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
       else if (err.kind === "interrupted") toasts.info(here.say(err.message));
-      else if (!here.isOpen()) toasts.error({ message: here.say(friendlyMessage(err)) });
-      else toasts.error(friendly(err));
+      else here.failed(err);
     } finally {
-      this.running = null;
-      this.cancelling = false;
+      if (here.isOpen()) {
+        this.running = null;
+        this.cancelling = false;
+      }
       // A failed pull can have changed files; a failed or cancelled fetch changed nothing locally.
       if (ok || op !== "fetch") await refreshAfterGitChange();
     }
@@ -93,19 +102,19 @@ class SyncStore {
    */
   async detectDefaultBranch(): Promise<boolean> {
     if (this.running || this.detecting || !repo.summary) return false;
-    const root = repo.summary.root;
+    const here = repo.here();
     this.detecting = true;
     try {
       const branch = await api.detectDefaultBranch();
-      if (repo.summary?.root === root) repo.summary = { ...repo.summary, defaultBranch: branch };
-      toasts.success(`Default branch is ${branch}`);
+      if (here.isOpen()) repo.summary = { ...repo.summary, defaultBranch: branch };
+      toasts.success(here.say(`Default branch is ${branch}`));
       await changes.refresh();
       return true;
     } catch (e) {
-      toasts.error(friendly(toApiError(e)));
+      here.failed(e);
       return false;
     } finally {
-      this.detecting = false;
+      if (here.isOpen()) this.detecting = false;
     }
   }
 

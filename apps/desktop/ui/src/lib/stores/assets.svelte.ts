@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { toApiError } from "../api";
+import { isRefused, toApiError } from "../api";
 import type { ApiErrorData, AssetFacets, AssetKind, AssetQuery, AssetRow, AssetsSummary, LockFilter } from "../types";
 import { repo } from "./repo.svelte";
 
@@ -142,7 +142,7 @@ class AssetsStore {
       this.error = null;
       if (summary.revision !== this.head?.revision) await this.restart();
     } catch (e) {
-      if (epoch !== this.epoch) return;
+      if (epoch !== this.epoch || isRefused(e)) return;
       // Fail closed: an old list could name files whose protection changed.
       this.dropList();
       const { kind, message } = toApiError(e);
@@ -255,6 +255,7 @@ class AssetsStore {
   }
 
   private failed(e: unknown): void {
+    if (isRefused(e)) return;
     const err = toApiError(e);
     // The backend dropped its list: read it again, which also tells why.
     if (err.kind === "assets_not_loaded") void this.load();

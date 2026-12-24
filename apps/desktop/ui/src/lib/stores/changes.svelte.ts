@@ -1,6 +1,5 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import { friendly, friendlyMessage } from "../messages";
 import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -58,8 +57,6 @@ class ChangesStore {
   /** Files with conflicts among `unstaged`. */
   conflicts = $derived(this.unstaged.filter((e) => e.conflicted).length);
 
-  /** Highest generation accepted for the current root. */
-  private generation = 0;
   /** Bumped by `reset`: status results of an earlier repository are dropped. */
   private epoch = 0;
   /** Stamp of the latest status request ("requested-at"; grows per request). */
@@ -108,7 +105,6 @@ class ChangesStore {
   reset(): void {
     toasts.dismissLeftFiles();
     this.view = null;
-    this.generation = 0;
     this.epoch++;
     this.acceptedAt = 0;
     this.running = null;
@@ -120,17 +116,18 @@ class ChangesStore {
     this.diffWanted = null;
     this.loading = false;
     this.error = null;
+    // Operations of the repository before end on their own.
+    this.mutations = Promise.resolve();
+    this.pendingMutations = 0;
+    this.busy = false;
+    this.committing = false;
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = null;
   }
 
-  /**
-   * Takes `view` if it belongs to the open repository and is not older than
-   * one already shown (a status from before a repo switch is dropped).
-   */
+  /** Takes `view` if it belongs to the open repository (this open of it). */
   accept(view: StatusView): boolean {
-    const root = repo.summary?.root;
-    if (!root || view.root !== root) return false;
-    if (view.generation < this.generation) return false;
-    this.generation = view.generation;
+    if (view.generation !== repo.summary?.generation || view.root !== repo.summary.root) return false;
     this.view = view;
     return true;
   }
@@ -186,7 +183,7 @@ class ChangesStore {
       this.reconcileSelection();
       this.reloadDiffAfterRefresh();
     } catch (e) {
-      if (stale()) return;
+      if (stale() || api.isRefused(e)) return;
       // Status refreshes are mostly watcher-driven: repeats are de-duplicated.
       if (this.view) toasts.error(e, { background: true });
       else this.error = (e as { message?: string }).message ?? String(e);
@@ -278,7 +275,7 @@ class ChangesStore {
       this.diff = diff;
       this.diffFull = full;
     } catch (e) {
-      if (seq !== this.diffSeq) return;
+      if (seq !== this.diffSeq || api.isRefused(e)) return;
       this.diff = null;
       this.diffWanted = null;
       toasts.error(e, { background });
@@ -389,10 +386,10 @@ class ChangesStore {
       toasts.success(here.say(branch ? `${done} to ${branch}` : `${done}. It belongs to no branch yet.`));
       return true;
     } catch (e) {
-      toasts.error({ message: here.say(friendlyMessage(api.toApiError(e))) });
+      here.failed(e);
       return false;
     } finally {
-      this.committing = false;
+      if (here.isOpen()) this.committing = false;
       await this.refresh();
       void repo.refreshHead();
     }
@@ -415,10 +412,10 @@ class ChangesStore {
       await previous;
       if (here.isOpen()) await action();
     } catch (e) {
-      toasts.error(here.isOpen() ? friendly(api.toApiError(e)) : { message: here.say(friendlyMessage(api.toApiError(e))) });
+      here.failed(e);
     } finally {
       done();
-      if (--this.pendingMutations === 0) this.busy = false;
+      if (here.isOpen() && --this.pendingMutations === 0) this.busy = false;
     }
     await this.refresh();
   }

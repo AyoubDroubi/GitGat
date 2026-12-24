@@ -3,6 +3,12 @@ import * as api from "./api";
 import { ApiError, toApiError } from "./api";
 import { MOCK_ROOT, resetMock } from "./mock";
 
+async function open(path: string) {
+  const summary = await api.openRepo(path);
+  api.useRepo(summary);
+  return summary;
+}
+
 describe("toApiError", () => {
   it("keeps kind and message of a backend error object", () => {
     const e = toApiError({ kind: "dirty_worktree", message: "commit or discard first" });
@@ -25,20 +31,23 @@ describe("toApiError", () => {
 });
 
 describe("api over the mock backend", () => {
-  beforeEach(() => resetMock());
+  beforeEach(() => {
+    resetMock();
+    api.useRepo(null);
+  });
 
   it("uses the mock outside Tauri", () => {
     expect(api.isMock()).toBe(true);
   });
 
   it("opens the fixture repository", async () => {
-    const s = await api.openRepo(MOCK_ROOT);
+    const s = await open(MOCK_ROOT);
     expect(s.name).toBe("ShafaqGame");
     expect(s.branch).toBe("feature/hero-level");
   });
 
   it("serves the 7 fixture changes", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     const v = await api.getStatus();
     expect(v.entries).toHaveLength(7);
     expect(v.entries.map((e) => e.path)).toContain("Docs/Levels/مستوى_الكهف.md");
@@ -51,7 +60,7 @@ describe("api over the mock backend", () => {
   });
 
   it("stage and unstage mutate the in-memory state", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     await api.stagePaths(["Config/DefaultEngine.ini"]);
     let e = (await api.getStatus()).entries.find((x) => x.path === "Config/DefaultEngine.ini");
     expect(e?.staged).toBe("M");
@@ -63,14 +72,14 @@ describe("api over the mock backend", () => {
   });
 
   it("discard refuses untracked files", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     await expect(api.discardPaths(["Docs/Levels/مستوى_الكهف.md"])).rejects.toMatchObject({
       kind: "untracked_discard",
     });
   });
 
   it("commit removes the staged changes and returns an id", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     const id = await api.commit("feat(level): hero door");
     expect(id).toMatch(/^[0-9a-f]{40}$/);
     const v = await api.getStatus();
@@ -79,12 +88,12 @@ describe("api over the mock backend", () => {
   });
 
   it("commit with a blank message is invalid_input", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     await expect(api.commit("  ")).rejects.toMatchObject({ kind: "invalid_input" });
   });
 
   it("diffs a text file and a binary LFS file", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     const ini = await api.fileDiff("Config/DefaultEngine.ini", false);
     expect(ini.kind.type).toBe("text");
     const umap = await api.fileDiff("Content/Maps/L_HeroLevel.umap", true);
@@ -92,9 +101,9 @@ describe("api over the mock backend", () => {
   });
 
   it("each open bumps the status generation", async () => {
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     const g1 = (await api.getStatus()).generation;
-    await api.openRepo(MOCK_ROOT);
+    await open(MOCK_ROOT);
     const g2 = (await api.getStatus()).generation;
     expect(g2).toBeGreaterThan(g1);
   });

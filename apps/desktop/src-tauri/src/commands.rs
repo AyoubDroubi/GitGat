@@ -19,7 +19,8 @@ use crate::{
     state::AppState,
 };
 
-/// Event emitted (payload `null`) when the open repository changed on disk.
+/// Event emitted when a repository changed on disk. The payload
+/// is its `RepoSummary::generation`: another one may be open by then.
 pub const REPO_CHANGED: &str = "repo-changed";
 
 #[tauri::command]
@@ -29,16 +30,16 @@ pub async fn open_repo(
     path: String,
 ) -> Result<RepoSummary, ApiError> {
     let mut summary = repo::open(&state, &path).await?;
-    repo::start_watching(&state, &mut summary, move || {
-        let _ = app.emit(REPO_CHANGED, ());
+    repo::start_watching(&state, &mut summary, move |id| {
+        let _ = app.emit(REPO_CHANGED, id);
     })
     .await;
     Ok(summary)
 }
 
 #[tauri::command]
-pub async fn head(state: State<'_, AppState>) -> Result<HeadView, ApiError> {
-    repo::head(&state).await
+pub async fn head(state: State<'_, AppState>, repo: u64) -> Result<HeadView, ApiError> {
+    repo::head(&state, repo).await
 }
 
 #[tauri::command]
@@ -52,167 +53,207 @@ pub async fn remove_recent(state: State<'_, AppState>, path: String) -> Result<(
 }
 
 #[tauri::command]
-pub async fn get_status(state: State<'_, AppState>) -> Result<StatusView, ApiError> {
-    changes::status(&state).await
+pub async fn get_status(state: State<'_, AppState>, repo: u64) -> Result<StatusView, ApiError> {
+    changes::status(&state, repo).await
 }
 
 #[tauri::command]
-pub async fn stage_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), ApiError> {
-    changes::stage(&state, paths).await
+pub async fn stage_paths(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<(), ApiError> {
+    changes::stage(&state, repo, paths).await
 }
 
 #[tauri::command]
 pub async fn stage_all(
     state: State<'_, AppState>,
+    repo: u64,
     paths: Vec<String>,
 ) -> Result<LeftOut, ApiError> {
-    changes::stage_all(&state, paths).await
+    changes::stage_all(&state, repo, paths).await
 }
 
 #[tauri::command]
-pub async fn unstage_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), ApiError> {
-    changes::unstage(&state, paths).await
+pub async fn unstage_paths(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<(), ApiError> {
+    changes::unstage(&state, repo, paths).await
 }
 
 #[tauri::command]
-pub async fn discard_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), ApiError> {
-    changes::discard(&state, paths).await
+pub async fn discard_paths(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<(), ApiError> {
+    changes::discard(&state, repo, paths).await
 }
 
 #[tauri::command]
 pub async fn restore_left_over(
     state: State<'_, AppState>,
+    repo: u64,
     paths: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
-    changes::restore_left_over(&state, paths).await
+    changes::restore_left_over(&state, repo, paths).await
 }
 
 #[tauri::command]
 pub async fn commit(
     state: State<'_, AppState>,
+    repo: u64,
     message: String,
     with_left_over: Option<bool>,
 ) -> Result<String, ApiError> {
     if with_left_over.unwrap_or(false) {
-        changes::commit_with_left_over(&state, &message).await
+        changes::commit_with_left_over(&state, repo, &message).await
     } else {
-        changes::commit(&state, &message).await
+        changes::commit(&state, repo, &message).await
     }
 }
 
 #[tauri::command]
 pub async fn file_diff(
     state: State<'_, AppState>,
+    repo: u64,
     path: String,
     staged: bool,
     full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
-    changes::diff(&state, &path, staged, full.unwrap_or(false)).await
+    changes::diff(&state, repo, &path, staged, full.unwrap_or(false)).await
 }
 
 #[tauri::command]
-pub async fn list_branches(state: State<'_, AppState>) -> Result<Vec<BranchView>, ApiError> {
-    branches::list(&state).await
+pub async fn list_branches(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<BranchView>, ApiError> {
+    branches::list(&state, repo).await
 }
 
 #[tauri::command]
 pub async fn list_remote_branches(
     state: State<'_, AppState>,
+    repo: u64,
 ) -> Result<Vec<RemoteBranchView>, ApiError> {
-    branches::list_remote(&state).await
+    branches::list_remote(&state, repo).await
 }
 
 #[tauri::command]
 pub async fn create_branch(
     state: State<'_, AppState>,
+    repo: u64,
     name: String,
     start: Option<String>,
 ) -> Result<(), ApiError> {
-    branches::create(&state, &name, start.as_deref().unwrap_or("HEAD")).await
+    branches::create(&state, repo, &name, start.as_deref().unwrap_or("HEAD")).await
 }
 
 #[tauri::command]
-pub async fn switch_branch(state: State<'_, AppState>, name: String) -> Result<(), ApiError> {
-    branches::switch(&state, &name).await
+pub async fn switch_branch(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+) -> Result<(), ApiError> {
+    branches::switch(&state, repo, &name).await
 }
 
 #[tauri::command]
-pub async fn delete_branch(state: State<'_, AppState>, name: String) -> Result<(), ApiError> {
-    branches::delete(&state, &name).await
+pub async fn delete_branch(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+) -> Result<(), ApiError> {
+    branches::delete(&state, repo, &name).await
 }
 
 #[tauri::command]
-pub async fn fetch(state: State<'_, AppState>) -> Result<(), ApiError> {
-    branches::fetch(&state).await
+pub async fn fetch(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    branches::fetch(&state, repo).await
 }
 
 #[tauri::command]
-pub async fn pull(state: State<'_, AppState>) -> Result<(), ApiError> {
-    branches::pull(&state).await
+pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    branches::pull(&state, repo).await
 }
 
 #[tauri::command]
 pub async fn push(
     state: State<'_, AppState>,
+    repo: u64,
     branch: String,
     set_upstream: Option<bool>,
 ) -> Result<(), ApiError> {
-    branches::push(&state, &branch, set_upstream.unwrap_or(false)).await
+    branches::push(&state, repo, &branch, set_upstream.unwrap_or(false)).await
 }
 
 #[tauri::command]
-pub async fn detect_default_branch(state: State<'_, AppState>) -> Result<String, ApiError> {
-    branches::detect_default_branch(&state).await
+pub async fn detect_default_branch(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<String, ApiError> {
+    branches::detect_default_branch(&state, repo).await
 }
 
 #[tauri::command]
-pub async fn cancel_network(state: State<'_, AppState>) -> Result<(), ApiError> {
-    branches::cancel_network(&state).await
+pub async fn cancel_network(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    branches::cancel_network(&state, repo).await
 }
 
 #[tauri::command]
 pub async fn history_page(
     state: State<'_, AppState>,
+    repo: u64,
     skip: usize,
     limit: usize,
 ) -> Result<HistoryPage, ApiError> {
-    history::page(&state, skip, limit).await
+    history::page(&state, repo, skip, limit).await
 }
 
 #[tauri::command]
-pub async fn commit_files(state: State<'_, AppState>, id: String) -> Result<CommitFiles, ApiError> {
-    history::files(&state, &id).await
+pub async fn commit_files(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<CommitFiles, ApiError> {
+    history::files(&state, repo, &id).await
 }
 
 #[tauri::command]
 pub async fn commit_file_diff(
     state: State<'_, AppState>,
+    repo: u64,
     id: String,
     path: String,
     full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
-    history::file_diff(&state, &id, &path, full.unwrap_or(false)).await
+    history::file_diff(&state, repo, &id, &path, full.unwrap_or(false)).await
 }
 
 #[tauri::command]
-pub async fn load_assets(state: State<'_, AppState>) -> Result<AssetsSummary, ApiError> {
-    assets::load(&state).await
+pub async fn load_assets(state: State<'_, AppState>, repo: u64) -> Result<AssetsSummary, ApiError> {
+    assets::load(&state, repo).await
 }
 
 #[tauri::command]
 pub async fn assets_page(
     state: State<'_, AppState>,
+    repo: u64,
     query: AssetQuery,
     offset: usize,
     limit: usize,
     facets: bool,
 ) -> Result<AssetsPage, ApiError> {
-    assets::page(&state, query, offset, limit, facets).await
+    assets::page(&state, repo, query, offset, limit, facets).await
 }
 
 #[tauri::command]
-pub async fn lock_rules(state: State<'_, AppState>) -> Result<LockRules, ApiError> {
-    settings::lock_rules(&state).await
+pub async fn lock_rules(state: State<'_, AppState>, repo: u64) -> Result<LockRules, ApiError> {
+    settings::lock_rules(&state, repo).await
 }
 
 #[tauri::command]
@@ -221,8 +262,11 @@ pub async fn tool_versions(state: State<'_, AppState>) -> Result<ToolVersions, A
 }
 
 #[tauri::command]
-pub async fn apply_large_repo_settings(state: State<'_, AppState>) -> Result<(), ApiError> {
-    settings::apply_large_repo_settings(&state).await
+pub async fn apply_large_repo_settings(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<(), ApiError> {
+    settings::apply_large_repo_settings(&state, repo).await
 }
 
 #[tauri::command]
@@ -240,4 +284,30 @@ pub async fn set_setting(
     value: String,
 ) -> Result<(), ApiError> {
     settings::set_setting(&state, &key, &value).await
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every command says which repository it is meant for, except those that
+    /// have nothing to do with the open one.
+    #[test]
+    fn commands_name_their_repository() {
+        const NONE: [&str; 6] = [
+            "open_repo",
+            "recent_repos",
+            "remove_recent",
+            "tool_versions",
+            "get_setting",
+            "set_setting",
+        ];
+        let source = include_str!("commands.rs").replace("\r\n", "\n");
+        let mut seen = 0;
+        for command in source.split("\n#[tauri::command]\npub async fn ").skip(1) {
+            let (head, _) = command.split_once(" {\n").unwrap();
+            let name = head.split('(').next().unwrap();
+            assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
+            seen += 1;
+        }
+        assert_eq!(seen, 32);
+    }
 }

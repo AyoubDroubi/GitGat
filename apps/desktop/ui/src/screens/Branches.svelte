@@ -107,6 +107,16 @@
     deleteCancel?.focus();
   }
 
+  // A question asked about one repository must not be answered for another.
+  $effect(() => {
+    void repo.opened;
+    untrack(() => {
+      deleteTarget = null;
+      closeModal(deleteDialog);
+      closeModal(newDialog);
+    });
+  });
+
   async function confirmDelete() {
     const name = deleteTarget;
     closeModal(deleteDialog);

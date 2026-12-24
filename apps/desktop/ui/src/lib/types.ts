@@ -45,6 +45,8 @@ export interface Unfinished {
 // ---- repo.rs -------------------------------------------------------------
 
 export interface RepoSummary {
+  /** Which open this is: never given out twice, not even for the same folder. */
+  generation: number;
   root: string;
   name: string;
   /** The checked-out branch, also one without a commit yet. */

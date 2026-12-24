@@ -40,7 +40,9 @@ async fn open(repo: &TestRepo) -> (AppState, repo::RepoSummary) {
 }
 
 async fn letters(state: &AppState) -> Vec<(String, String)> {
-    let view = changes::status(state).await.unwrap();
+    let view = changes::status(state, state.current_generation())
+        .await
+        .unwrap();
     let mut out: Vec<_> = view
         .entries
         .into_iter()
@@ -116,19 +118,31 @@ fn hold(repo: &TestRepo, path: &str) -> std::fs::File {
 async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     let repo = with_side_branch();
     let (state, _) = open(&repo).await;
-    let before = history::page(&state, 0, 10).await.unwrap().tips_signature;
+    let before = history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap()
+        .tips_signature;
     let held = hold(&repo, "f.txt");
-    let err = branches::switch(&state, "side").await.unwrap_err();
+    let err = branches::switch(&state, state.current_generation(), "side")
+        .await
+        .unwrap_err();
     drop(held);
     assert_eq!(err.kind, "files_in_use");
     assert!(err.message.contains("`f.txt`"), "{}", err.message);
 
-    let head = repo::head(&state).await.unwrap();
+    let head = repo::head(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(head.branch.as_deref(), Some("side"));
-    let listed = branches::list(&state).await.unwrap();
+    let listed = branches::list(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(listed.iter().any(|b| b.name == "side" && b.is_head));
     assert_ne!(
-        history::page(&state, 0, 10).await.unwrap().tips_signature,
+        history::page(&state, state.current_generation(), 0, 10)
+            .await
+            .unwrap()
+            .tips_signature,
         before
     );
     assert_eq!(letters(&state).await, owned(&[("f.txt", "M")]));
@@ -136,18 +150,25 @@ async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     // Error and status say the same: the old content, in a file that is not new.
     let file = json!({"path": "f.txt", "state": "previous", "isNew": false, "staged": false});
     assert_eq!(serde_json::to_value(&err).unwrap()["files"], json!([file]));
-    let view = serde_json::to_value(changes::status(&state).await.unwrap()).unwrap();
+    let view = serde_json::to_value(
+        changes::status(&state, state.current_generation())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         view["unfinished"],
         json!({"operation": "switch", "files": [file], "indexLockLeft": false})
     );
 
     // What the app offers: restore the file, and the switch is complete.
-    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
+    let kept = changes::restore_left_over(&state, state.current_generation(), vec!["f.txt".into()])
         .await
         .unwrap();
     assert!(kept.is_empty());
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!((view.unfinished, view.unfinished_error), (None, None));
     assert_eq!(letters(&state).await, []);
     assert_eq!(
@@ -163,27 +184,37 @@ async fn a_pull_that_stopped_half_way_can_be_finished_as_advised() {
     repo.git(&["push", "origin", "side:main"]);
     let (state, _) = open(&repo).await;
     let held = hold(&repo, "f.txt");
-    let err = branches::pull(&state).await.unwrap_err();
+    let err = branches::pull(&state, state.current_generation())
+        .await
+        .unwrap_err();
     drop(held);
     assert_eq!(err.kind, "files_in_use");
     // The branch stayed, the files did not: the app must read them again.
     let left = owned(&[("d/gone.txt", "D"), ("new.txt", "?")]);
     assert_eq!(letters(&state).await, left);
-    let listed = branches::list(&state).await.unwrap();
+    let listed = branches::list(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(listed.iter().find(|b| b.is_head).unwrap().behind, 1);
 
-    let err = branches::pull(&state).await.unwrap_err();
+    let err = branches::pull(&state, state.current_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "partly_updated");
     assert!(err.message.contains("`new.txt`"), "{}", err.message);
     assert_eq!(letters(&state).await, left);
 
     // The new file is the person's to delete: it stays, and is named.
     let both = vec!["d/gone.txt".into(), "new.txt".into()];
-    let kept = changes::restore_left_over(&state, both).await.unwrap();
+    let kept = changes::restore_left_over(&state, state.current_generation(), both)
+        .await
+        .unwrap();
     assert_eq!(kept, ["new.txt"]);
     assert_eq!(letters(&state).await, owned(&[("new.txt", "?")]));
     std::fs::remove_file(repo.work.path().join("new.txt")).unwrap();
-    branches::pull(&state).await.unwrap();
+    branches::pull(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(letters(&state).await, []);
 }
 
@@ -193,7 +224,9 @@ async fn with_left_over() -> (TestRepo, AppState) {
     let repo = with_side_branch();
     let (state, _) = open(&repo).await;
     let held = hold(&repo, "f.txt");
-    branches::switch(&state, "side").await.unwrap_err();
+    branches::switch(&state, state.current_generation(), "side")
+        .await
+        .unwrap_err();
     drop(held);
     (repo, state)
 }
@@ -204,28 +237,42 @@ async fn left_over_files_are_committed_only_in_a_second_step() {
     let (repo, state) = with_left_over().await;
     repo.write("own.txt", b"mine\n");
     let all = vec!["f.txt".into(), "own.txt".into()];
-    let left = changes::stage_all(&state, all).await.unwrap();
+    let left = changes::stage_all(&state, state.current_generation(), all)
+        .await
+        .unwrap();
     assert_eq!(left.left_over, ["f.txt"]);
     let staged = owned(&[("f.txt", "M"), ("own.txt", "A")]);
     assert_eq!(letters(&state).await, staged);
     // Without it a commit goes through at once, and leaves the notice alone.
-    changes::commit(&state, "own work").await.unwrap();
-    assert!(changes::status(&state).await.unwrap().unfinished.is_some());
+    changes::commit(&state, state.current_generation(), "own work")
+        .await
+        .unwrap();
+    assert!(
+        changes::status(&state, state.current_generation())
+            .await
+            .unwrap()
+            .unfinished
+            .is_some()
+    );
 
-    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
+    changes::stage(&state, state.current_generation(), vec!["f.txt".into()])
+        .await
+        .unwrap();
     // Staged, it is not restored behind the person's back.
-    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
+    let kept = changes::restore_left_over(&state, state.current_generation(), vec!["f.txt".into()])
         .await
         .unwrap();
     assert_eq!(kept, ["f.txt"]);
     let head = repo.git(&["rev-parse", "HEAD"]);
-    let err = changes::commit(&state, "undo").await.unwrap_err();
+    let err = changes::commit(&state, state.current_generation(), "undo")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "left_over_staged");
     assert_eq!(err.files.len(), 1);
     assert_eq!(err.files[0].path, "f.txt");
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 
-    changes::commit_with_left_over(&state, "undo on purpose")
+    changes::commit_with_left_over(&state, state.current_generation(), "undo on purpose")
         .await
         .unwrap();
     assert_ne!(repo.git(&["rev-parse", "HEAD"]), head);
@@ -251,14 +298,20 @@ async fn a_staged_left_over_file_is_named_under_a_later_edit() {
 async fn a_left_over_file_that_somebody_edited_is_theirs() {
     let (repo, state) = with_left_over().await;
     repo.write("f.txt", b"my own edit\n");
-    assert_eq!(changes::status(&state).await.unwrap().unfinished, None);
-    let kept = changes::restore_left_over(&state, vec!["f.txt".into()])
+    assert_eq!(
+        changes::status(&state, state.current_generation())
+            .await
+            .unwrap()
+            .unfinished,
+        None
+    );
+    let kept = changes::restore_left_over(&state, state.current_generation(), vec!["f.txt".into()])
         .await
         .unwrap();
     assert_eq!(kept, ["f.txt"]);
     let on_disk = std::fs::read(repo.work.path().join("f.txt")).unwrap();
     assert_eq!(on_disk, b"my own edit\n");
-    let left = changes::stage_all(&state, vec!["f.txt".into()])
+    let left = changes::stage_all(&state, state.current_generation(), vec!["f.txt".into()])
         .await
         .unwrap();
     assert_eq!(left, changes::LeftOut::default());
@@ -271,7 +324,9 @@ async fn a_left_over_file_that_somebody_edited_is_theirs() {
 async fn a_second_switch_tells_left_over_files_from_own_work() {
     let (repo, state) = with_left_over().await;
     repo.write("new.txt", b"my own edit\n");
-    let err = branches::switch(&state, "main").await.unwrap_err();
+    let err = branches::switch(&state, state.current_generation(), "main")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "partly_updated");
     let mut files: Vec<_> = err.files.iter().map(|f| (&*f.path, f.state)).collect();
     files.sort_by_key(|(path, _)| *path);
@@ -295,27 +350,35 @@ async fn the_status_loads_when_left_over_files_cannot_be_told() {
     std::fs::write(repo.work.path().join(".git/barrage-unfinished"), record).unwrap();
     repo.write("own.txt", b"mine\n");
     let (state, _) = open(&repo).await;
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(view.entries.len(), 1);
     assert_eq!(view.unfinished, None);
     assert!(view.unfinished_error.is_some());
     // Work goes on.
     let all = vec!["own.txt".into()];
-    let left = changes::stage_all(&state, all).await.unwrap();
+    let left = changes::stage_all(&state, state.current_generation(), all)
+        .await
+        .unwrap();
     assert_eq!(left, changes::LeftOut::default());
-    changes::commit(&state, "own work").await.unwrap();
+    changes::commit(&state, state.current_generation(), "own work")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn unstaging_does_not_end_a_conflict() {
     let repo = with_conflict();
     let (state, _) = open(&repo).await;
-    let err = changes::unstage(&state, vec!["c.txt".into()])
+    let err = changes::unstage(&state, state.current_generation(), vec!["c.txt".into()])
         .await
         .unwrap_err();
     assert_eq!(err.kind, "conflicts");
     assert_eq!(err.files[0].path, "c.txt");
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(view.entries.iter().any(|e| e.conflicted));
 }
 
@@ -323,28 +386,38 @@ async fn unstaging_does_not_end_a_conflict() {
 async fn stage_all_leaves_conflicts_out_and_names_them() {
     let repo = with_conflict();
     let (state, _) = open(&repo).await;
-    let left = changes::stage_all(&state, vec!["C.txt".into(), "ok.txt".into()])
-        .await
-        .unwrap();
+    let left = changes::stage_all(
+        &state,
+        state.current_generation(),
+        vec!["C.txt".into(), "ok.txt".into()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         left.conflicts,
         ["C.txt"],
         "compared without case, like every path"
     );
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     let of = |p: &str| view.entries.iter().find(|e| e.path == p).unwrap().clone();
     assert!(of("c.txt").conflicted);
     assert_eq!(of("ok.txt").staged.as_deref(), Some("M"));
 
     // Only conflicts: nothing to stage is not an error.
-    let left = changes::stage_all(&state, vec!["c.txt".into()])
+    let left = changes::stage_all(&state, state.current_generation(), vec!["c.txt".into()])
         .await
         .unwrap();
     assert_eq!(left.conflicts, ["c.txt"]);
 
     // Naming one on purpose still marks it as resolved.
-    changes::stage(&state, vec!["c.txt".into()]).await.unwrap();
-    let view = changes::status(&state).await.unwrap();
+    changes::stage(&state, state.current_generation(), vec!["c.txt".into()])
+        .await
+        .unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(view.entries.iter().all(|e| !e.conflicted));
 }
 
@@ -358,31 +431,56 @@ async fn a_detached_head_is_reported_and_its_commits_are_kept() {
     assert_eq!(summary.branch, None);
     assert_eq!(summary.detached_at.as_deref(), Some(at.as_str()));
     assert_eq!(
-        serde_json::to_value(repo::head(&state).await.unwrap()).unwrap(),
+        serde_json::to_value(
+            repo::head(&state, state.current_generation())
+                .await
+                .unwrap()
+        )
+        .unwrap(),
         json!({"branch": null, "detachedAt": at})
     );
     assert_eq!(
-        branches::pull(&state).await.unwrap_err().kind,
+        branches::pull(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
         "detached_head"
     );
 
     repo.write("lone.txt", b"x\n");
-    changes::stage(&state, vec!["lone.txt".into()])
+    changes::stage(&state, state.current_generation(), vec!["lone.txt".into()])
         .await
         .unwrap();
-    let sha = changes::commit(&state, "lone").await.unwrap();
-    let head = repo::head(&state).await.unwrap();
+    let sha = changes::commit(&state, state.current_generation(), "lone")
+        .await
+        .unwrap();
+    let head = repo::head(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(head.detached_at.as_deref(), Some(sha.as_str()));
 
-    let err = branches::switch(&state, "other").await.unwrap_err();
+    let err = branches::switch(&state, state.current_generation(), "other")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "unreferenced_commits");
     assert!(err.message.contains(&sha), "{}", err.message);
-    assert_eq!(repo::head(&state).await.unwrap(), head);
+    assert_eq!(
+        repo::head(&state, state.current_generation())
+            .await
+            .unwrap(),
+        head
+    );
 
     // What the app offers: a branch here, then the switch goes through.
-    branches::create(&state, "keep", "HEAD").await.unwrap();
-    branches::switch(&state, "other").await.unwrap();
-    let head = repo::head(&state).await.unwrap();
+    branches::create(&state, state.current_generation(), "keep", "HEAD")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "other")
+        .await
+        .unwrap();
+    let head = repo::head(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(head.branch.as_deref(), Some("other"));
     assert_eq!(head.detached_at, None);
     assert_eq!(repo.git(&["rev-parse", "keep"]).trim(), sha);
@@ -404,36 +502,51 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
     let kind = |r: Result<(), ApiError>| r.unwrap_err().kind;
 
     assert_eq!(
-        kind(branches::create(&state, "MAIN", "HEAD").await),
+        kind(branches::create(&state, state.current_generation(), "MAIN", "HEAD").await),
         "branch_case_mismatch"
     );
     assert_eq!(
-        kind(branches::switch(&state, "Main").await),
+        kind(branches::switch(&state, state.current_generation(), "Main").await),
         "branch_case_mismatch"
     );
     assert_eq!(
-        repo::head(&state).await.unwrap().branch.as_deref(),
+        repo::head(&state, state.current_generation())
+            .await
+            .unwrap()
+            .branch
+            .as_deref(),
         Some("main")
     );
 
-    branches::create(&state, "local", "HEAD").await.unwrap();
-    branches::switch(&state, "local").await.unwrap();
-    assert_eq!(kind(branches::pull(&state).await), "no_upstream");
+    branches::create(&state, state.current_generation(), "local", "HEAD")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "local")
+        .await
+        .unwrap();
+    assert_eq!(
+        kind(branches::pull(&state, state.current_generation()).await),
+        "no_upstream"
+    );
 
     // A repository inside this one: refused by name, left out of "Stage all".
     repo.git(&["init", "-q", "inner"]);
     repo.write("inner/a.txt", b"x\n");
     assert_eq!(
-        kind(changes::stage(&state, vec!["inner".into()]).await),
+        kind(changes::stage(&state, state.current_generation(), vec!["inner".into()]).await),
         "nested_repository"
     );
 
     repo.write("plain.txt", b"x\n");
     let all = owned(&[("inner", "?"), ("plain.txt", "?")]);
     assert_eq!(letters(&state).await, all);
-    let left = changes::stage_all(&state, vec!["inner".into(), "plain.txt".into()])
-        .await
-        .unwrap();
+    let left = changes::stage_all(
+        &state,
+        state.current_generation(),
+        vec!["inner".into(), "plain.txt".into()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         serde_json::to_value(left).unwrap(),
         json!({"conflicts": [], "nested": ["inner"], "leftOver": []})
@@ -449,7 +562,11 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
     assert!(err.message.contains("SHA-1"), "{}", err.message);
     // The repository that was open stays open.
     assert_eq!(
-        repo::head(&state).await.unwrap().branch.as_deref(),
+        repo::head(&state, state.current_generation())
+            .await
+            .unwrap()
+            .branch
+            .as_deref(),
         Some("local")
     );
 }
@@ -457,8 +574,14 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
 #[tokio::test]
 async fn the_new_commands_need_an_open_repository() {
     let state = AppState::new(Store::open_in_memory().unwrap());
-    assert_eq!(repo::head(&state).await.unwrap_err().kind, "no_repository");
-    let err = changes::stage_all(&state, vec!["a".into()])
+    assert_eq!(
+        repo::head(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
+        "no_repository"
+    );
+    let err = changes::stage_all(&state, state.current_generation(), vec!["a".into()])
         .await
         .unwrap_err();
     assert_eq!(err.kind, "no_repository");

@@ -36,7 +36,7 @@ export const MOCK_TOOLS_ROOT = "D:\\Projects\\ShafaqTools";
 const MISSING_ROOT = "E:\\Archive\\PrototypeVR";
 
 interface MockRepo {
-  summary: Omit<RepoSummary, "watching" | "warnings">;
+  summary: Omit<RepoSummary, "generation" | "watching" | "warnings">;
   entries: ChangeEntry[];
   lockability: LockabilityState;
   branches: BranchView[];
@@ -423,8 +423,7 @@ export function resetMock(): void {
   assetsCase = null;
   gitCase = null;
   assetsLoaded = null;
-  networkRunning = false;
-  cancelRunning = null;
+  networks.clear();
 }
 
 const DIFFS: Record<string, FileDiff["kind"]> = {
@@ -534,9 +533,33 @@ function nameLeftOver(files: AffectedFile[]): string {
   );
 }
 
-function repoOrFail(): MockRepo {
+/** Commands that have nothing to do with the open repository. */
+const NO_REPOSITORY = new Set([
+  "open_repo",
+  "recent_repos",
+  "remove_recent",
+  "tool_versions",
+  "get_setting",
+  "set_setting",
+]);
+
+/** The last identity given out: like in the backend, never one twice. */
+let lastGeneration = 0;
+
+/** The repository that the running command took when it started. */
+let acting: MockRepo | null = null;
+
+/** Mirrors `Inner::repo`: the open repository, if it is the one that is meant. */
+function takeRepo(generation: unknown): MockRepo {
+  if (typeof generation !== "number") throw "invalid args `repo`: missing required key repo";
   if (!state.current) fail("no_repository", "No repository is open");
+  if (generation !== state.generation) fail("repository_changed", "Another repository was opened.");
   return state.current;
+}
+
+function repoOrFail(): MockRepo {
+  if (!acting) throw new Error("not a repository command");
+  return acting;
 }
 
 function checkPaths(paths: unknown): string[] {
@@ -615,9 +638,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (currentGitCase() === "unsupported" && r.summary.root === MOCK_TOOLS_ROOT) {
       fail("unsupported_repository", `\`${path}\` uses sha256 object ids; Barrage works with SHA-1 repositories only`);
     }
+    const generation = args.generation as number;
+    // Mirrors `Inner::publish`: the open that started last stays.
+    if (generation < state.generation) fail("repository_changed", "Another repository was opened.");
     state.current = r;
     if (r.summary.root === MOCK_ROOT) enterGitCase(r, currentGitCase());
-    state.generation++;
+    state.generation = generation;
     assetsLoaded = null;
     if (urlParam("keeper") === "off") mockRealLocks();
     const now = Math.floor(Date.now() / 1000);
@@ -625,7 +651,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { path: r.summary.root, name: r.summary.name, lastOpened: now, exists: true },
       ...state.recents.filter((x) => x.path.toLowerCase() !== r.summary.root.toLowerCase()),
     ];
-    return { ...clone(r.summary), watching: true, warnings: [] } satisfies RepoSummary;
+    return { ...clone(r.summary), generation, watching: true, warnings: [] } satisfies RepoSummary;
   },
 
   head() {
@@ -953,8 +979,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
 
   cancel_network() {
-    repoOrFail();
-    cancelRunning?.();
+    networks.get(repoOrFail())?.();
     return null;
   },
 
@@ -1187,35 +1212,33 @@ function urlParam(name: string): string | null {
 
 const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
 
-/** Every call the mock answered, in order (tests inspect and clear it). */
-export const mockCalls: { command: string; args: Record<string, unknown> }[] = [];
+/** Every call the mock got, in order (tests inspect and clear it). `repo`: which open it is meant for. */
+export const mockCalls: { command: string; args: Record<string, unknown>; repo?: number }[] = [];
 
 const holds = new Map<string, Promise<void>>();
 
 /** fetch/pull/push take a while in the preview so progress and Cancel show. */
 const NETWORK = new Set(["fetch", "pull", "push", "detect_default_branch"]);
 const NETWORK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 1500;
-let networkRunning = false;
-let cancelRunning: (() => void) | null = null;
+/** What stops the network operation that runs in a repository. */
+const networks = new Map<MockRepo, () => void>();
 
-async function networkDelay(command: string): Promise<void> {
-  if (networkRunning) fail("busy", "Another sync is running");
-  networkRunning = true;
+async function networkDelay(command: string, r: MockRepo): Promise<void> {
+  if (networks.has(r)) fail("busy", "Another sync is running");
   try {
     const cancelled = await new Promise<boolean>((resolve) => {
       const t = setTimeout(() => resolve(false), NETWORK_DELAY_MS);
-      cancelRunning = () => {
+      networks.set(r, () => {
         clearTimeout(t);
         resolve(true);
-      };
+      });
     });
     if (cancelled) {
       if (command === "pull") fail("interrupted", "pull was cancelled; the working tree may need a refresh");
       fail("cancelled", `${command} was cancelled`);
     }
   } finally {
-    networkRunning = false;
-    cancelRunning = null;
+    networks.delete(r);
   }
 }
 const answers = new Map<string, Promise<unknown>>();
@@ -1302,17 +1325,17 @@ export function mockOutsideSwitch(name: string): void {
   r.summary.detachedAt = null;
 }
 
-const repoChangedListeners = new Set<() => void>();
+const repoChangedListeners = new Set<(generation: number) => void>();
 
 /** `repo-changed` subscription of the mock backend. */
-export function mockListenRepoChanged(handler: () => void): () => void {
+export function mockListenRepoChanged(handler: (generation: number) => void): () => void {
   repoChangedListeners.add(handler);
   return () => repoChangedListeners.delete(handler);
 }
 
-/** Emits `repo-changed` as the watcher would (tests). */
-export function mockEmitRepoChanged(): void {
-  for (const h of repoChangedListeners) h();
+/** Emits `repo-changed` as the watcher of an open would (tests). */
+export function mockEmitRepoChanged(generation = state.generation): void {
+  for (const h of repoChangedListeners) h(generation);
 }
 
 /** Replaces the recents list (tests). */
@@ -1326,8 +1349,12 @@ export function mockToolVersions(tools: ToolVersions): void {
 }
 
 /** Answers `command` like the Rust backend would. */
-export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
-  mockCalls.push({ command, args });
+export async function mockInvoke(command: string, sent: Record<string, unknown>): Promise<unknown> {
+  const { repo, ...args } = sent;
+  mockCalls.push(repo === undefined ? { command, args } : { command, args, repo: repo as number });
+  // Checked and taken before anything else; the rest goes on with this one.
+  const held = NO_REPOSITORY.has(command) ? null : takeRepo(repo);
+  const generation = command === "open_repo" ? ++lastGeneration : 0;
   const answer = answers.get(command);
   if (answer) {
     answers.delete(command);
@@ -1341,10 +1368,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     throw { ...failure };
   }
   if (DELAY_MS) await new Promise((r) => setTimeout(r, DELAY_MS));
-  if (NETWORK.has(command)) await networkDelay(command);
+  if (held && NETWORK.has(command)) await networkDelay(command, held);
   const handler = handlers[command];
   if (!handler) throw `command ${command} not found`;
-  return handler(args);
+  acting = held;
+  try {
+    return handler(generation ? { ...args, generation } : args);
+  } finally {
+    acting = null;
+  }
 }
 
 /** Browser preview: opens the game fixture unless the URL has `?empty`. */

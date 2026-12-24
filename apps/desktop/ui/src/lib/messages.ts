@@ -5,6 +5,7 @@ import type { AffectedFile, ApiErrorData } from "./types";
  * text (which may suggest unsafe follow-ups such as `git branch -D`).
  */
 export const KIND_MESSAGE: Record<string, string> = {
+  repository_changed: "Another repository was opened, so nothing was done.",
   rejected_non_fast_forward: "Remote has new commits — pull first",
   not_fully_merged: "This branch has commits that aren't merged. Merge it first — Barrage Gate never force-deletes.",
   diverged: "Your branch and the remote have both changed. Fast-forward isn't possible.",

@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { toApiError } from "../api";
+import { isRefused, toApiError } from "../api";
 import { GraphLayout } from "../graph";
 import type { CommitFiles, FileDiff, HistoryRow } from "../types";
 import { repo } from "./repo.svelte";
@@ -240,7 +240,7 @@ class HistoryStore {
         this.syncFiles();
       }
     } catch (e) {
-      if (seq !== this.seq) return;
+      if (seq !== this.seq || isRefused(e)) return;
       if (!this.loaded) this.error = toApiError(e).message;
       // A reload from the top follows a commit, sync or outside change; a page
       // the user scrolled to is their action.
@@ -272,7 +272,7 @@ class HistoryStore {
         if (seq !== this.filesSeq) return;
         this.files = files;
       } catch (e) {
-        if (seq !== this.filesSeq) return;
+        if (seq !== this.filesSeq || isRefused(e)) return;
         this.filesError = toApiError(e).message;
       } finally {
         if (seq === this.filesSeq) this.filesLoading = false;
@@ -292,7 +292,7 @@ class HistoryStore {
       this.fileDiff = diff;
       this.fileDiffFull = full;
     } catch (e) {
-      if (seq !== this.diffSeq) return;
+      if (seq !== this.diffSeq || isRefused(e)) return;
       this.fileDiff = null;
       toasts.error(e);
     } finally {

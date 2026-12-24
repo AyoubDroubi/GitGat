@@ -80,17 +80,16 @@ pub async fn set_setting(state: &AppState, key: &str, value: &str) -> Result<(),
 /// Lockable patterns of the default branch, never the working tree. Fails
 /// when they do not hold (`attributes_overridden`) or cannot be read
 /// (`no_default_branch` when `origin/HEAD` is unknown).
-pub async fn lock_rules(state: &AppState) -> Result<LockRules, ApiError> {
-    let repo = state.current().await?;
+pub async fn lock_rules(state: &AppState, repo: u64) -> Result<LockRules, ApiError> {
+    let repo = state.repo(repo).await?;
     Ok(barrage_lfs::lock_rules(&repo.git, &repo.cancel).await?)
 }
 
 /// Writes the large-repository settings (`feature.manyFiles`,
 /// `core.fsmonitor`, `core.untrackedCache`, `index.version=4`) to the open
 /// repository's local config only.
-pub async fn apply_large_repo_settings(state: &AppState) -> Result<(), ApiError> {
-    let repo = state.current().await?;
-    let _busy = state.begin_as(Worktree, "large_repo_settings", &repo.git)?;
+pub async fn apply_large_repo_settings(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "large_repo_settings").await?;
     let result = repo.git.apply_large_repo_settings(&repo.cancel).await;
     let outcome = match &result {
         Ok(()) => "ok".to_owned(),

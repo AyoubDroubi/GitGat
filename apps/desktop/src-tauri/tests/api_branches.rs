@@ -58,7 +58,9 @@ async fn opened() -> (TestRepo, AppState) {
 async fn list_reports_head_upstream_and_counts() {
     let (repo, state) = opened().await;
     repo.commit_at("local only", 1_700_000_100);
-    let listed = branches::list(&state).await.unwrap();
+    let listed = branches::list(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(listed.len(), 1);
     let main = &listed[0];
     assert_eq!(main.name, "main");
@@ -80,9 +82,13 @@ async fn list_remote_reports_remote_branches_with_their_tip() {
     other.git(&["add", "--", "ai.txt"]);
     other.git(&["commit", "-m", "archer ai"]);
     other.git(&["push", "-u", "origin", "feature/archer-ai"]);
-    branches::fetch(&state).await.unwrap();
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
 
-    let remote = branches::list_remote(&state).await.unwrap();
+    let remote = branches::list_remote(&state, state.current_generation())
+        .await
+        .unwrap();
     let names: Vec<&str> = remote.iter().map(|b| b.name.as_str()).collect();
     // Sorted by name; `origin/HEAD` is a pointer, not a branch.
     assert_eq!(names, ["origin/feature/archer-ai", "origin/main"]);
@@ -101,17 +107,23 @@ async fn list_remote_reports_remote_branches_with_their_tip() {
 #[tokio::test]
 async fn create_switch_and_delete_a_branch() {
     let (repo, state) = opened().await;
-    branches::create(&state, "feature/hero", "main")
+    branches::create(&state, state.current_generation(), "feature/hero", "main")
         .await
         .unwrap();
     let names = |l: Vec<branches::BranchView>| l.into_iter().map(|b| b.name).collect::<Vec<_>>();
     assert_eq!(
-        names(branches::list(&state).await.unwrap()),
+        names(
+            branches::list(&state, state.current_generation())
+                .await
+                .unwrap()
+        ),
         ["feature/hero", "main"]
     );
 
-    branches::switch(&state, "feature/hero").await.unwrap();
-    let head = branches::list(&state)
+    branches::switch(&state, state.current_generation(), "feature/hero")
+        .await
+        .unwrap();
+    let head = branches::list(&state, state.current_generation())
         .await
         .unwrap()
         .into_iter()
@@ -123,17 +135,32 @@ async fn create_switch_and_delete_a_branch() {
         "feature/hero"
     );
 
-    branches::switch(&state, "main").await.unwrap();
-    branches::delete(&state, "feature/hero").await.unwrap();
-    assert_eq!(names(branches::list(&state).await.unwrap()), ["main"]);
+    branches::switch(&state, state.current_generation(), "main")
+        .await
+        .unwrap();
+    branches::delete(&state, state.current_generation(), "feature/hero")
+        .await
+        .unwrap();
+    assert_eq!(
+        names(
+            branches::list(&state, state.current_generation())
+                .await
+                .unwrap()
+        ),
+        ["main"]
+    );
 }
 
 #[tokio::test]
 async fn switch_on_a_dirty_tree_is_dirty_worktree() {
     let (repo, state) = opened().await;
-    branches::create(&state, "other", "main").await.unwrap();
+    branches::create(&state, state.current_generation(), "other", "main")
+        .await
+        .unwrap();
     repo.write("README.md", b"changed\n");
-    let err = branches::switch(&state, "other").await.unwrap_err();
+    let err = branches::switch(&state, state.current_generation(), "other")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "dirty_worktree");
     assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "main");
 }
@@ -142,14 +169,14 @@ async fn switch_on_a_dirty_tree_is_dirty_worktree() {
 async fn bad_names_and_unmerged_deletes_are_rejected() {
     let (repo, state) = opened().await;
     assert_eq!(
-        branches::create(&state, "bad name", "main")
+        branches::create(&state, state.current_generation(), "bad name", "main")
             .await
             .unwrap_err()
             .kind,
         "invalid_ref_name"
     );
     assert_eq!(
-        branches::create(&state, "x", "no-such-start")
+        branches::create(&state, state.current_generation(), "x", "no-such-start")
             .await
             .unwrap_err()
             .kind,
@@ -157,11 +184,19 @@ async fn bad_names_and_unmerged_deletes_are_rejected() {
     );
     // `-d` only: an unmerged branch is refused with its own kind, and the
     // message never suggests git's `-D`.
-    branches::create(&state, "wip", "main").await.unwrap();
-    branches::switch(&state, "wip").await.unwrap();
+    branches::create(&state, state.current_generation(), "wip", "main")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "wip")
+        .await
+        .unwrap();
     repo.commit_at("wip work", 1_700_000_200);
-    branches::switch(&state, "main").await.unwrap();
-    let err = branches::delete(&state, "wip").await.unwrap_err();
+    branches::switch(&state, state.current_generation(), "main")
+        .await
+        .unwrap();
+    let err = branches::delete(&state, state.current_generation(), "wip")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "not_fully_merged");
     assert_eq!(
         err.message,
@@ -181,27 +216,43 @@ async fn fetch_pull_and_push_move_commits() {
     other.git(&["commit", "-m", "theirs"]);
     other.git(&["push", "origin", "main"]);
 
-    branches::fetch(&state).await.unwrap();
-    let main = &branches::list(&state).await.unwrap()[0];
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
+    let main = &branches::list(&state, state.current_generation())
+        .await
+        .unwrap()[0];
     assert_eq!((main.ahead, main.behind), (0, 1));
 
-    branches::pull(&state).await.unwrap();
+    branches::pull(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(repo.work.path().join("theirs.txt").exists());
 
     repo.commit_at("mine", 1_700_000_300);
-    branches::push(&state, "main", false).await.unwrap();
-    let main = &branches::list(&state).await.unwrap()[0];
+    branches::push(&state, state.current_generation(), "main", false)
+        .await
+        .unwrap();
+    let main = &branches::list(&state, state.current_generation())
+        .await
+        .unwrap()[0];
     assert_eq!((main.ahead, main.behind), (0, 0));
 }
 
 #[tokio::test]
 async fn push_with_set_upstream_publishes_a_new_branch() {
     let (repo, state) = opened().await;
-    branches::create(&state, "feature", "main").await.unwrap();
-    branches::switch(&state, "feature").await.unwrap();
+    branches::create(&state, state.current_generation(), "feature", "main")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "feature")
+        .await
+        .unwrap();
     repo.commit_at("feature work", 1_700_000_400);
-    branches::push(&state, "feature", true).await.unwrap();
-    let feature = branches::list(&state)
+    branches::push(&state, state.current_generation(), "feature", true)
+        .await
+        .unwrap();
+    let feature = branches::list(&state, state.current_generation())
         .await
         .unwrap()
         .into_iter()
@@ -219,7 +270,9 @@ async fn diverged_pull_is_refused_not_merged() {
     other.git(&["commit", "-m", "theirs"]);
     other.git(&["push", "origin", "main"]);
     repo.commit_at("mine", 1_700_000_500);
-    let err = branches::pull(&state).await.unwrap_err();
+    let err = branches::pull(&state, state.current_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "diverged", "ff-only pull must fail on divergence");
     assert_eq!(
         err.message,
@@ -235,10 +288,18 @@ async fn diverged_pull_is_refused_not_merged() {
 async fn branch_operations_are_journaled() {
     let (_repo, state) = opened().await;
     let before = state.journal_len().unwrap();
-    branches::create(&state, "j", "main").await.unwrap();
-    branches::switch(&state, "j").await.unwrap();
-    branches::switch(&state, "main").await.unwrap();
-    branches::delete(&state, "j").await.unwrap();
+    branches::create(&state, state.current_generation(), "j", "main")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "j")
+        .await
+        .unwrap();
+    branches::switch(&state, state.current_generation(), "main")
+        .await
+        .unwrap();
+    branches::delete(&state, state.current_generation(), "j")
+        .await
+        .unwrap();
     assert_eq!(state.journal_len().unwrap(), before + 4);
 }
 
@@ -247,58 +308,112 @@ async fn every_command_without_a_repo_is_no_repository() {
     let state = AppState::new(Store::open_in_memory().unwrap());
     let kind = |e: ApiError| e.kind;
     assert_eq!(
-        kind(branches::list(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::create(&state, "a", "HEAD").await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::switch(&state, "a").await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::delete(&state, "a").await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::list_remote(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::fetch(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::pull(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::push(&state, "a", false).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::cancel_network(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(branches::detect_default_branch(&state).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(history::page(&state, 0, 10).await.unwrap_err()),
-        "no_repository"
-    );
-    assert_eq!(
-        kind(history::files(&state, &"a".repeat(40)).await.unwrap_err()),
+        kind(
+            branches::list(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
         "no_repository"
     );
     assert_eq!(
         kind(
-            history::file_diff(&state, &"a".repeat(40), "a.txt", false)
+            branches::create(&state, state.current_generation(), "a", "HEAD")
                 .await
                 .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::switch(&state, state.current_generation(), "a")
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::delete(&state, state.current_generation(), "a")
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::list_remote(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::fetch(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::pull(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::push(&state, state.current_generation(), "a", false)
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::cancel_network(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            branches::detect_default_branch(&state, state.current_generation())
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            history::page(&state, state.current_generation(), 0, 10)
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            history::files(&state, state.current_generation(), &"a".repeat(40))
+                .await
+                .unwrap_err()
+        ),
+        "no_repository"
+    );
+    assert_eq!(
+        kind(
+            history::file_diff(
+                &state,
+                state.current_generation(),
+                &"a".repeat(40),
+                "a.txt",
+                false
+            )
+            .await
+            .unwrap_err()
         ),
         "no_repository"
     );
@@ -352,26 +467,44 @@ async fn a_second_network_operation_is_busy_and_cancel_ends_the_first() {
 
     let first = tokio::spawn({
         let state = state.clone();
-        async move { branches::push(&state, "main", false).await }
+        async move { branches::push(&state, state.current_generation(), "main", false).await }
     });
     remote.wait_for_connection().await;
 
     // Same slot for every network operation.
     assert_eq!(
-        branches::push(&state, "main", false)
+        branches::push(&state, state.current_generation(), "main", false)
             .await
             .unwrap_err()
             .kind,
         "busy"
     );
-    assert_eq!(branches::fetch(&state).await.unwrap_err().kind, "busy");
-    assert_eq!(branches::pull(&state).await.unwrap_err().kind, "busy");
+    assert_eq!(
+        branches::fetch(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
+        "busy"
+    );
+    assert_eq!(
+        branches::pull(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
+        "busy"
+    );
 
     // Other work in the same repository is unaffected by the running push.
-    changes::status(&state).await.unwrap();
-    branches::list(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
+    branches::list(&state, state.current_generation())
+        .await
+        .unwrap();
 
-    branches::cancel_network(&state).await.unwrap();
+    branches::cancel_network(&state, state.current_generation())
+        .await
+        .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(20), first)
         .await
         .expect("push did not end after cancel")
@@ -382,15 +515,23 @@ async fn a_second_network_operation_is_busy_and_cancel_ends_the_first() {
 
     // The slot is free again and the replacement token is live: a fetch from
     // the (unchanged) fetch URL works, and other operations still do.
-    branches::fetch(&state).await.unwrap();
-    changes::status(&state).await.unwrap();
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn cancel_network_with_nothing_running_is_harmless() {
     let (_repo, state) = opened().await;
-    branches::cancel_network(&state).await.unwrap();
-    branches::fetch(&state).await.unwrap();
+    branches::cancel_network(&state, state.current_generation())
+        .await
+        .unwrap();
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
 }
 
 // ------------------------------------------------------------------ history
@@ -441,7 +582,9 @@ fn nodes_of(repo: &TestRepo) -> Vec<CommitNode> {
 async fn all_pages(state: &AppState, size: usize) -> Vec<history::HistoryRow> {
     let mut rows = Vec::new();
     loop {
-        let page = history::page(state, rows.len(), size).await.unwrap();
+        let page = history::page(state, state.current_generation(), rows.len(), size)
+            .await
+            .unwrap();
         rows.extend(page.rows);
         if !page.has_more {
             return rows;
@@ -495,15 +638,23 @@ async fn pages_have_has_more_and_row_fields() {
         repo.commit_at(&format!("c{i}"), 1_700_002_000 + i * 10);
     }
     // 5 commits: initial + 4.
-    let p0 = history::page(&state, 0, 2).await.unwrap();
+    let p0 = history::page(&state, state.current_generation(), 0, 2)
+        .await
+        .unwrap();
     assert_eq!(p0.rows.len(), 2);
     assert!(p0.has_more);
-    let p2 = history::page(&state, 4, 2).await.unwrap();
+    let p2 = history::page(&state, state.current_generation(), 4, 2)
+        .await
+        .unwrap();
     assert_eq!(p2.rows.len(), 1);
     assert!(!p2.has_more);
-    let exact = history::page(&state, 0, 5).await.unwrap();
+    let exact = history::page(&state, state.current_generation(), 0, 5)
+        .await
+        .unwrap();
     assert!(!exact.has_more, "exactly the last commit: nothing more");
-    let beyond = history::page(&state, 50, 5).await.unwrap();
+    let beyond = history::page(&state, state.current_generation(), 50, 5)
+        .await
+        .unwrap();
     assert!(beyond.rows.is_empty() && !beyond.has_more);
 
     let first = &p0.rows[0];
@@ -538,7 +689,9 @@ async fn ref_labels_cover_head_remote_local_and_tags() {
     repo.git(&["tag", "v1"]);
     repo.git(&["tag", "-a", "v1-annotated", "-m", "release"]);
     repo.git(&["branch", "topic"]);
-    let page = history::page(&state, 0, 10).await.unwrap();
+    let page = history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap();
     let tip = &page.rows[0];
     let has = |name: &str, kind: RefKind| tip.refs.iter().any(|r| r.name == name && r.kind == kind);
     assert!(has("main", RefKind::Head), "{:?}", tip.refs);
@@ -558,7 +711,9 @@ async fn ref_labels_cover_head_remote_local_and_tags() {
     // A new branch at the same commit shows up without any new commit: labels
     // are not cached with the tip.
     repo.git(&["branch", "late"]);
-    let page = history::page(&state, 0, 10).await.unwrap();
+    let page = history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap();
     assert!(page.rows[0].refs.iter().any(|r| r.name == "late"));
 }
 
@@ -567,19 +722,27 @@ async fn the_walk_is_cached_per_tip_and_dropped_when_head_moves() {
     let repo = branchy_repo();
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
-    let p0 = history::page(&state, 0, 5).await.unwrap();
+    let p0 = history::page(&state, state.current_generation(), 0, 5)
+        .await
+        .unwrap();
     let walks = state.history_walk_count();
     assert!(walks >= 1);
     // Re-reading rows that are already cached walks nothing.
-    let again = history::page(&state, 0, 5).await.unwrap();
-    let inner = history::page(&state, 2, 3).await.unwrap();
+    let again = history::page(&state, state.current_generation(), 0, 5)
+        .await
+        .unwrap();
+    let inner = history::page(&state, state.current_generation(), 2, 3)
+        .await
+        .unwrap();
     assert_eq!(state.history_walk_count(), walks);
     assert_eq!(again.rows[0].id, p0.rows[0].id);
     assert_eq!(inner.rows[0].id, p0.rows[2].id);
 
     // HEAD moves: the cache is dropped and the new commit leads.
     let new = repo.commit_at("fresh", 1_800_000_000);
-    let after = history::page(&state, 0, 5).await.unwrap();
+    let after = history::page(&state, state.current_generation(), 0, 5)
+        .await
+        .unwrap();
     assert_eq!(after.rows[0].id, new);
     assert!(state.history_walk_count() > walks);
     assert_eq!(after.rows[1].id, p0.rows[0].id);
@@ -591,9 +754,13 @@ async fn switching_repositories_drops_the_history_cache() {
     let second = TestRepo::new();
     let state = state_for(&first);
     repo::open(&state, &path_str(&first)).await.unwrap();
-    let a = history::page(&state, 0, 3).await.unwrap();
+    let a = history::page(&state, state.current_generation(), 0, 3)
+        .await
+        .unwrap();
     repo::open(&state, &path_str(&second)).await.unwrap();
-    let b = history::page(&state, 0, 3).await.unwrap();
+    let b = history::page(&state, state.current_generation(), 0, 3)
+        .await
+        .unwrap();
     assert_eq!(b.rows.len(), 1, "second repo has one commit");
     assert_ne!(a.rows[0].id, b.rows[0].id);
 }
@@ -633,11 +800,17 @@ async fn a_commit_only_on_a_remote_branch_is_listed_with_its_chip() {
     other.git(&["push", "-u", "origin", "feature/archer-ai"]);
 
     // Before the fetch nothing is known locally.
-    let before = history::page(&state, 0, 20).await.unwrap();
+    let before = history::page(&state, state.current_generation(), 0, 20)
+        .await
+        .unwrap();
     assert!(before.rows.iter().all(|r| r.summary != "archer ai"));
 
-    branches::fetch(&state).await.unwrap();
-    let page = history::page(&state, 0, 20).await.unwrap();
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
+    let page = history::page(&state, state.current_generation(), 0, 20)
+        .await
+        .unwrap();
     let row = page
         .rows
         .iter()
@@ -655,7 +828,9 @@ async fn a_commit_only_on_a_remote_branch_is_listed_with_its_chip() {
     repo.git(&["switch", "-c", "wip"]);
     repo.commit_at("wip only", 1_700_003_000);
     repo.git(&["switch", "main"]);
-    let page = history::page(&state, 0, 20).await.unwrap();
+    let page = history::page(&state, state.current_generation(), 0, 20)
+        .await
+        .unwrap();
     let wip = page.rows.iter().find(|r| r.summary == "wip only").unwrap();
     assert!(
         wip.refs
@@ -709,7 +884,9 @@ async fn a_detached_head_gets_a_head_label() {
     let (repo, state) = opened().await;
     repo.commit_at("second", 1_700_007_000);
     repo.git(&["checkout", "--detach", "HEAD~1"]);
-    let page = history::page(&state, 0, 10).await.unwrap();
+    let page = history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap();
     let detached_oid = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
     let row = page.rows.iter().find(|r| r.id == detached_oid).unwrap();
     assert!(
@@ -769,14 +946,18 @@ async fn deep_scrolling_grows_the_walk_geometrically() {
     let mut skip = 0;
     loop {
         let before = state.history_walk_count();
-        let page = history::page(&state, skip, 50).await.unwrap();
+        let page = history::page(&state, state.current_generation(), skip, 50)
+            .await
+            .unwrap();
         skip += page.rows.len();
         if page.rows.is_empty() || !page.has_more {
             break;
         }
         // A page inside the cache never walks.
         let again = state.history_walk_count();
-        let repeat = history::page(&state, skip - 50, 50).await.unwrap();
+        let repeat = history::page(&state, state.current_generation(), skip - 50, 50)
+            .await
+            .unwrap();
         assert_eq!(repeat.rows.len(), 50);
         assert_eq!(state.history_walk_count(), again, "re-read walked");
         let _ = before;
@@ -803,7 +984,9 @@ async fn pushing_while_behind_is_rejected_and_the_remote_is_unchanged() {
 
     // Remote has commits we have not fetched: "(fetch first)".
     repo.commit_at("mine", 1_700_008_000);
-    let err = branches::push(&state, "main", false).await.unwrap_err();
+    let err = branches::push(&state, state.current_generation(), "main", false)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "rejected_non_fast_forward", "{}", err.message);
     assert_eq!(
         repo.git(&["ls-remote", "origin", "refs/heads/main"]),
@@ -811,8 +994,12 @@ async fn pushing_while_behind_is_rejected_and_the_remote_is_unchanged() {
     );
 
     // After a fetch the branches have diverged: "(non-fast-forward)".
-    branches::fetch(&state).await.unwrap();
-    let err = branches::push(&state, "main", false).await.unwrap_err();
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
+    let err = branches::push(&state, state.current_generation(), "main", false)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "rejected_non_fast_forward", "{}", err.message);
     assert_eq!(
         repo.git(&["ls-remote", "origin", "refs/heads/main"]),
@@ -825,11 +1012,17 @@ async fn pushing_while_behind_is_rejected_and_the_remote_is_unchanged() {
 #[tokio::test]
 async fn a_branch_whose_upstream_was_deleted_is_gone() {
     let (repo, state) = opened().await;
-    branches::create(&state, "topic", "main").await.unwrap();
-    branches::push(&state, "topic", true).await.unwrap();
+    branches::create(&state, state.current_generation(), "topic", "main")
+        .await
+        .unwrap();
+    branches::push(&state, state.current_generation(), "topic", true)
+        .await
+        .unwrap();
     repo.git(&["push", "origin", "--delete", "topic"]);
-    branches::fetch(&state).await.unwrap();
-    let topic = branches::list(&state)
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
+    let topic = branches::list(&state, state.current_generation())
         .await
         .unwrap()
         .into_iter()
@@ -853,19 +1046,29 @@ async fn commit_files_and_their_diffs() {
     repo.git(&["commit", "-m", "arabic doc"]);
     let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
 
-    let files = history::files(&state, &id).await.unwrap();
+    let files = history::files(&state, state.current_generation(), &id)
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::to_value(&files).unwrap(),
         json!({"files":[{"path":"Docs/مستوى.md","status":"A","renamedFrom":null}],"truncated":false})
     );
-    let diff = history::file_diff(&state, &id, "Docs/مستوى.md", false)
-        .await
-        .unwrap();
+    let diff = history::file_diff(
+        &state,
+        state.current_generation(),
+        &id,
+        "Docs/مستوى.md",
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(serde_json::to_value(&diff).unwrap()["kind"]["type"], "text");
 
-    let bad = history::files(&state, "HEAD").await.unwrap_err();
+    let bad = history::files(&state, state.current_generation(), "HEAD")
+        .await
+        .unwrap_err();
     assert_eq!(bad.kind, "invalid_input");
-    let bad = history::file_diff(&state, &id, "../x", false)
+    let bad = history::file_diff(&state, state.current_generation(), &id, "../x", false)
         .await
         .unwrap_err();
     assert_eq!(bad.kind, "invalid_input");
@@ -882,23 +1085,31 @@ async fn an_outside_commit_or_switch_changes_the_tips_signature() {
             .as_str()
             .map(str::to_owned)
     };
-    let a = sig(&history::page(&state, 0, 10).await.unwrap());
+    let a = sig(&history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap());
     assert!(a.is_some(), "history pages carry tipsSignature");
     assert_eq!(
         a,
-        sig(&history::page(&state, 10, 10).await.unwrap()),
+        sig(&history::page(&state, state.current_generation(), 10, 10)
+            .await
+            .unwrap()),
         "stable while nothing moves"
     );
 
     repo.commit_at("made in a terminal", 1_700_000_900);
-    let b = sig(&history::page(&state, 0, 10).await.unwrap());
+    let b = sig(&history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap());
     assert_ne!(a, b, "an outside commit moves a tip");
 
     // Same commit, another branch checked out: only HEAD moves.
     repo.git(&["switch", "-c", "elsewhere"]);
-    let c = sig(&history::page(&state, 0, 10).await.unwrap());
+    let c = sig(&history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap());
     assert_ne!(b, c, "an outside switch changes the signature");
-    let head = branches::list(&state)
+    let head = branches::list(&state, state.current_generation())
         .await
         .unwrap()
         .into_iter()
@@ -915,17 +1126,23 @@ async fn detect_default_branch_restores_origin_head() {
     let (repo, state) = opened().await;
     repo.write("x.txt", b"x\n");
     repo.git(&["remote", "set-head", "origin", "-d"]);
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::to_value(&view.lockability).unwrap()["kind"],
         "no_default_branch"
     );
 
     assert_eq!(
-        branches::detect_default_branch(&state).await.unwrap(),
+        branches::detect_default_branch(&state, state.current_generation())
+            .await
+            .unwrap(),
         "origin/main"
     );
-    let view = changes::status(&state).await.unwrap();
+    let view = changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::to_value(&view.lockability).unwrap()["state"],
         "ok"
@@ -936,15 +1153,22 @@ async fn detect_default_branch_restores_origin_head() {
 async fn detect_default_branch_without_origin_is_no_remote() {
     let (repo, state) = opened().await;
     repo.git(&["remote", "remove", "origin"]);
-    let err = branches::detect_default_branch(&state).await.unwrap_err();
+    let err = branches::detect_default_branch(&state, state.current_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "no_remote");
 }
 
 #[tokio::test]
 async fn detect_default_branch_uses_the_network_slot() {
     let (_repo, state) = opened().await;
-    let _held = state.begin(OperationSlot::Network, "network").unwrap();
-    let err = branches::detect_default_branch(&state).await.unwrap_err();
+    let git = state.repo(state.current_generation()).await.unwrap().git;
+    let _held = state
+        .begin_as(OperationSlot::Network, "network", &git)
+        .unwrap();
+    let err = branches::detect_default_branch(&state, state.current_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "busy");
 }
 
@@ -959,15 +1183,31 @@ async fn operations_of_the_command_line_and_the_app_exclude_each_other() {
 
     let held = cli.begin_operation(OperationSlot::Worktree).unwrap();
     let refused = [
-        changes::stage(&state, file()).await.unwrap_err(),
-        changes::unstage(&state, file()).await.unwrap_err(),
-        changes::discard(&state, file()).await.unwrap_err(),
-        changes::commit(&state, "x").await.unwrap_err(),
-        branches::switch(&state, "x").await.unwrap_err(),
-        branches::create(&state, "x", "HEAD").await.unwrap_err(),
-        branches::delete(&state, "x").await.unwrap_err(),
-        branches::pull(&state).await.unwrap_err(),
-        settings::apply_large_repo_settings(&state)
+        changes::stage(&state, state.current_generation(), file())
+            .await
+            .unwrap_err(),
+        changes::unstage(&state, state.current_generation(), file())
+            .await
+            .unwrap_err(),
+        changes::discard(&state, state.current_generation(), file())
+            .await
+            .unwrap_err(),
+        changes::commit(&state, state.current_generation(), "x")
+            .await
+            .unwrap_err(),
+        branches::switch(&state, state.current_generation(), "x")
+            .await
+            .unwrap_err(),
+        branches::create(&state, state.current_generation(), "x", "HEAD")
+            .await
+            .unwrap_err(),
+        branches::delete(&state, state.current_generation(), "x")
+            .await
+            .unwrap_err(),
+        branches::pull(&state, state.current_generation())
+            .await
+            .unwrap_err(),
+        settings::apply_large_repo_settings(&state, state.current_generation())
             .await
             .unwrap_err(),
     ];
@@ -976,17 +1216,36 @@ async fn operations_of_the_command_line_and_the_app_exclude_each_other() {
         assert!(e.message.contains("barrage command line"), "{}", e.message);
     }
     // Reading and fetching do not touch the working tree.
-    assert_eq!(changes::status(&state).await.unwrap().entries.len(), 1);
-    branches::fetch(&state).await.unwrap();
+    assert_eq!(
+        changes::status(&state, state.current_generation())
+            .await
+            .unwrap()
+            .entries
+            .len(),
+        1
+    );
+    branches::fetch(&state, state.current_generation())
+        .await
+        .unwrap();
     drop(held);
-    changes::stage(&state, file()).await.unwrap();
+    changes::stage(&state, state.current_generation(), file())
+        .await
+        .unwrap();
 
     let held = cli.begin_operation(OperationSlot::Network).unwrap();
     for e in [
-        branches::fetch(&state).await.unwrap_err(),
-        branches::pull(&state).await.unwrap_err(),
-        branches::push(&state, "main", false).await.unwrap_err(),
-        branches::detect_default_branch(&state).await.unwrap_err(),
+        branches::fetch(&state, state.current_generation())
+            .await
+            .unwrap_err(),
+        branches::pull(&state, state.current_generation())
+            .await
+            .unwrap_err(),
+        branches::push(&state, state.current_generation(), "main", false)
+            .await
+            .unwrap_err(),
+        branches::detect_default_branch(&state, state.current_generation())
+            .await
+            .unwrap_err(),
     ] {
         assert_eq!(e.kind, "busy_elsewhere");
         assert!(e.message.contains("syncing"), "{}", e.message);
@@ -994,13 +1253,16 @@ async fn operations_of_the_command_line_and_the_app_exclude_each_other() {
     drop(held);
 
     // The other way round, and the slot is free again afterwards.
-    let git = state.current().await.unwrap().git;
+    let git = state.repo(state.current_generation()).await.unwrap().git;
     let busy = state
         .begin_as(OperationSlot::Worktree, "switch", &git)
         .unwrap();
     assert!(cli.begin_operation(OperationSlot::Worktree).is_err());
     assert_eq!(
-        changes::stage(&state, file()).await.unwrap_err().kind,
+        changes::stage(&state, state.current_generation(), file())
+            .await
+            .unwrap_err()
+            .kind,
         "busy"
     );
     drop(busy);

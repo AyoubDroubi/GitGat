@@ -33,6 +33,12 @@ impl ApiError {
         Self::new("no_repository", "no repository is open")
     }
 
+    /// The command is meant for a repository that is not the open one any more.
+    /// Nothing was done.
+    pub fn repository_changed() -> Self {
+        Self::new("repository_changed", "Another repository was opened.")
+    }
+
     /// An operation of the same kind is already running. The message names
     /// the running operation (or its busy slot) in words the UI can show as is.
     pub fn busy(operation: &str) -> Self {

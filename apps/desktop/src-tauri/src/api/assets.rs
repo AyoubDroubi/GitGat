@@ -245,8 +245,8 @@ pub struct AssetsSummary {
 /// another repository is opened.
 ///
 /// Fails closed: after an error there is no list until a load succeeds.
-pub async fn load(state: &AppState) -> Result<AssetsSummary, ApiError> {
-    let repo = state.current().await?;
+pub async fn load(state: &AppState, repo: u64) -> Result<AssetsSummary, ApiError> {
+    let repo = state.repo(repo).await?;
     let _turn = state.assets_turn().await;
     let result = refresh(state, &repo).await;
     if result.is_err() {
@@ -717,12 +717,13 @@ fn arrange<'a>(
 /// the filter counts. `assets_not_loaded` until a [`load`] has succeeded.
 pub async fn page(
     state: &AppState,
+    repo: u64,
     query: AssetQuery,
     offset: usize,
     limit: usize,
     facets: bool,
 ) -> Result<AssetsPage, ApiError> {
-    let repo = state.current().await?;
+    let repo = state.repo(repo).await?;
     let list = state
         .with_assets(repo.generation, |cache| cache.shown.clone())
         .flatten()

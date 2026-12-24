@@ -1,7 +1,7 @@
 import * as api from "../api";
 import { route } from "../route.svelte";
 import type { BranchView, RecentEntry, RepoSummary } from "../types";
-import { friendly } from "../messages";
+import { friendly, friendlyMessage } from "../messages";
 import { toasts } from "./toast.svelte";
 
 type OpenListener = (summary: RepoSummary | null) => void;
@@ -21,6 +21,8 @@ class RepoStore {
 
   private listeners: OpenListener[] = [];
   private openSeq = 0;
+  /** Grows with every close: an open that was asked for before it is dropped. */
+  private closed = 0;
 
   /** Called after every successful open (and on close with `null`). */
   onOpen(listener: OpenListener): () => void {
@@ -41,12 +43,15 @@ class RepoStore {
   /** Opens `path`; true on success. Errors are shown as a toast unless `silent`. */
   async open(path: string, { silent = false }: { silent?: boolean } = {}): Promise<boolean> {
     const seq = ++this.openSeq;
+    const { closed } = this;
     this.opening = true;
     try {
       const summary = await api.openRepo(path);
-      // A newer open started meanwhile: the backend already switched to it.
-      if (seq !== this.openSeq) return false;
+      // Answers of two opens can come in any order; what the backend has open
+      // is always the one with the highest generation.
+      if (closed !== this.closed || summary.generation <= (this.summary?.generation ?? 0)) return false;
       this.summary = summary;
+      api.useRepo(summary);
       this.opened++;
       this.head = null;
       for (const w of summary.warnings) toasts.info(w.message);
@@ -55,7 +60,8 @@ class RepoStore {
       void this.refreshHead();
       return true;
     } catch (e) {
-      if (seq === this.openSeq && !silent) toasts.error(friendly(api.toApiError(e)));
+      // Refused: an open that started later was faster, and its answer comes too.
+      if (seq === this.openSeq && !silent && !api.isRefused(e)) toasts.error(friendly(api.toApiError(e)));
       return false;
     } finally {
       if (seq === this.openSeq) this.opening = false;
@@ -93,13 +99,19 @@ class RepoStore {
   /**
    * For an operation that starts now. `isOpen`: its repository is still the
    * open one. `say`: what to tell the person about it, with the name of its
-   * repository once another one is open.
+   * repository once another one is open. `failed`: tells about its error.
    */
-  here(): { isOpen: () => boolean; say: (text: string) => string } {
+  here(): { isOpen: () => boolean; say: (text: string) => string; failed: (e: unknown) => void } {
     const { opened } = this;
     const name = this.summary?.name;
     const isOpen = () => opened === this.opened;
-    return { isOpen, say: (text) => (isOpen() ? text : `${name}: ${text}`) };
+    const say = (text: string) => (isOpen() ? text : `${name}: ${text}`);
+    const failed = (e: unknown) => {
+      const err = api.toApiError(e);
+      if (isOpen() || api.isRefused(err)) toasts.error(friendly(err));
+      else toasts.error({ message: say(friendlyMessage(err)) });
+    };
+    return { isOpen, say, failed };
   }
 
   /** Folder dialog, then open. */
@@ -120,8 +132,10 @@ class RepoStore {
   /** Forgets the open repository (UI side only; tests and future close). */
   close(): void {
     this.openSeq++;
+    this.closed++;
     this.opened++;
     this.summary = null;
+    api.useRepo(null);
     this.head = null;
     this.opening = false;
     for (const l of this.listeners) l(null);
@@ -140,8 +154,8 @@ class RepoStore {
       if (this.summary.branch !== branch || this.summary.detachedAt !== detachedAt) {
         this.summary = { ...this.summary, branch, detachedAt };
       }
-    } catch {
-      if (opened !== this.opened) return;
+    } catch (e) {
+      if (opened !== this.opened || api.isRefused(e)) return;
       // Ahead/behind is decoration; the status call reports real problems.
       this.head = null;
     }

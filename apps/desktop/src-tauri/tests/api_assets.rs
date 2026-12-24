@@ -55,9 +55,16 @@ async fn opened() -> (TestRepo, AppState) {
 }
 
 async fn page(state: &AppState) -> AssetsPage {
-    assets::page(state, AssetQuery::default(), 0, 100, true)
-        .await
-        .unwrap()
+    assets::page(
+        state,
+        state.current_generation(),
+        AssetQuery::default(),
+        0,
+        100,
+        true,
+    )
+    .await
+    .unwrap()
 }
 
 /// (path, is new, status letter) of each row.
@@ -79,12 +86,21 @@ fn rows(page: &AssetsPage) -> Vec<(&str, bool, Option<&str>)> {
 #[tokio::test]
 async fn unchanged_files_are_listed_with_what_the_ui_reads() {
     let (_repo, state) = opened().await;
-    let e = assets::page(&state, AssetQuery::default(), 0, 10, false)
-        .await
-        .unwrap_err();
+    let e = assets::page(
+        &state,
+        state.current_generation(),
+        AssetQuery::default(),
+        0,
+        10,
+        false,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(e.kind, "assets_not_loaded");
 
-    let summary = assets::load(&state).await.unwrap();
+    let summary = assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!((summary.total, summary.source.as_str()), (2, "origin/main"));
     let page = page(&state).await;
     assert_eq!(
@@ -113,16 +129,27 @@ async fn unchanged_files_are_listed_with_what_the_ui_reads() {
 #[tokio::test]
 async fn only_new_files_and_local_changes_move_on_a_refresh() {
     let (repo, state) = opened().await;
-    let first = assets::load(&state).await.unwrap();
+    let first = assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(state.asset_listing_count(), 1);
     // Nothing happened: nothing to draw again.
-    assert_eq!(assets::load(&state).await.unwrap(), first);
+    assert_eq!(
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap(),
+        first
+    );
 
     repo.write("Content/BP_Hero.uasset", b"changed");
     repo.write("Content/BP_New.uasset", b"new file");
     repo.write("notes.txt", b"not protected");
-    changes::status(&state).await.unwrap();
-    let second = assets::load(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
+    let second = assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(second.total, 3);
     assert_ne!(second.revision, first.revision);
     assert_eq!(
@@ -137,26 +164,42 @@ async fn only_new_files_and_local_changes_move_on_a_refresh() {
     // Committed only here: still new to the default branch, no longer changed.
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-m", "local"]);
-    changes::status(&state).await.unwrap();
-    assets::load(&state).await.unwrap();
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
+    assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(
         rows(&page(&state).await)[1],
         ("Content/BP_New.uasset", true, None)
     );
 
     std::fs::remove_file(repo.work.path().join("Content/BP_New.uasset")).unwrap();
-    changes::status(&state).await.unwrap();
-    assert_eq!(assets::load(&state).await.unwrap().total, 2);
+    changes::status(&state, state.current_generation())
+        .await
+        .unwrap();
+    assert_eq!(
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap()
+            .total,
+        2
+    );
     assert_eq!(state.asset_listing_count(), 1, "listed once for all of it");
 }
 
 #[tokio::test]
 async fn a_new_default_branch_tree_is_listed_again() {
     let (repo, state) = opened().await;
-    assets::load(&state).await.unwrap();
+    assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     repo.write("Content/BP_Next.uasset", b"next");
     publish(&repo);
-    let summary = assets::load(&state).await.unwrap();
+    let summary = assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!((summary.total, state.asset_listing_count()), (3, 2));
     assert!(rows(&page(&state).await).iter().all(|r| !r.1));
 }
@@ -164,19 +207,36 @@ async fn a_new_default_branch_tree_is_listed_again() {
 #[tokio::test]
 async fn unreadable_rules_leave_no_list_behind() {
     let (repo, state) = opened().await;
-    assets::load(&state).await.unwrap();
+    assets::load(&state, state.current_generation())
+        .await
+        .unwrap();
     let info = repo.work.path().join(".git/info/attributes");
     std::fs::create_dir_all(info.parent().unwrap()).unwrap();
     std::fs::write(&info, b"*.uasset -lockable\n").unwrap();
-    let e = assets::load(&state).await.unwrap_err();
-    assert_eq!(e.kind, "attributes_overridden");
-    let e = assets::page(&state, AssetQuery::default(), 0, 10, false)
+    let e = assets::load(&state, state.current_generation())
         .await
         .unwrap_err();
+    assert_eq!(e.kind, "attributes_overridden");
+    let e = assets::page(
+        &state,
+        state.current_generation(),
+        AssetQuery::default(),
+        0,
+        10,
+        false,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(e.kind, "assets_not_loaded");
 
     std::fs::remove_file(&info).unwrap();
-    assert_eq!(assets::load(&state).await.unwrap().total, 2);
+    assert_eq!(
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap()
+            .total,
+        2
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -185,7 +245,7 @@ async fn another_repository_never_sees_the_first_ones_files() {
     let second = TestRepo::new();
     let loading = tokio::spawn({
         let state = state.clone();
-        async move { assets::load(&state).await }
+        async move { assets::load(&state, state.current_generation()).await }
     });
     repo::open(&state, &path_str(second.work.path()))
         .await
@@ -194,12 +254,25 @@ async fn another_repository_never_sees_the_first_ones_files() {
     if let Err(e) = loading.await.unwrap() {
         assert_eq!(e.kind, "cancelled", "{}", e.message);
     }
-    let e = assets::page(&state, AssetQuery::default(), 0, 10, false)
-        .await
-        .unwrap_err();
+    let e = assets::page(
+        &state,
+        state.current_generation(),
+        AssetQuery::default(),
+        0,
+        10,
+        false,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(e.kind, "assets_not_loaded");
     // The second repository protects nothing, which is an answer, not an error.
-    assert_eq!(assets::load(&state).await.unwrap().total, 0);
+    assert_eq!(
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap()
+            .total,
+        0
+    );
 }
 
 #[tokio::test]
@@ -207,7 +280,10 @@ async fn without_a_repository_or_default_branch_it_says_which() {
     let repo = TestRepo::new();
     let state = state_for(&repo);
     assert_eq!(
-        assets::load(&state).await.unwrap_err().kind,
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
         "no_repository"
     );
     repo.git(&["remote", "set-head", "origin", "--delete"]);
@@ -215,7 +291,10 @@ async fn without_a_repository_or_default_branch_it_says_which() {
         .await
         .unwrap();
     assert_eq!(
-        assets::load(&state).await.unwrap_err().kind,
+        assets::load(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
         "no_default_branch"
     );
 }

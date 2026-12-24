@@ -1,6 +1,6 @@
 import * as api from "../api";
-import { toApiError } from "../api";
-import { friendly, friendlyMessage } from "../messages";
+import { isRefused, toApiError } from "../api";
+import { friendlyMessage } from "../messages";
 import type { BranchView, RemoteBranchView } from "../types";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
@@ -73,7 +73,7 @@ class BranchesStore {
       this.loaded = true;
       this.error = null;
     } catch (e) {
-      if (seq !== this.seq) return;
+      if (seq !== this.seq || isRefused(e)) return;
       if (!this.loaded) this.error = toApiError(e).message;
       // A list reload (after a sync, a switch or outside changes), not a user action.
       else toasts.error(e, { background: true });
@@ -93,8 +93,7 @@ class BranchesStore {
       return true;
     } catch (e) {
       const err = toApiError(e);
-      if (!here.isOpen()) toasts.error({ message: here.say(friendlyMessage(err)) });
-      else if (err.kind === "dirty_worktree") {
+      if (here.isOpen() && err.kind === "dirty_worktree") {
         const entries = changes.view?.entries;
         this.blocked = {
           reason: "changes",
@@ -102,9 +101,9 @@ class BranchesStore {
           from: repo.head?.name ?? repo.summary?.branch ?? null,
           count: entries ? entries.filter((x) => x.conflicted || x.staged !== null || (x.unstaged !== null && x.unstaged !== "?")).length : null,
         };
-      } else if (err.kind === "unreferenced_commits") {
+      } else if (here.isOpen() && err.kind === "unreferenced_commits") {
         this.blocked = { reason: "commits", target: name, from: null, count: null };
-      } else toasts.error(friendly(err));
+      } else here.failed(err);
       return false;
     } finally {
       if (here.isOpen()) {
@@ -118,7 +117,7 @@ class BranchesStore {
 
   /**
    * Creates `name` at `start`. Resolves with the error message to show
-   * inline (invalid name and the like), or null on success.
+   * inline (invalid name and the like), "" if it was told, or null on success.
    */
   async create(name: string, start: string | undefined): Promise<string | null> {
     if (this.busy) return null;
@@ -130,6 +129,10 @@ class BranchesStore {
       if (here.isOpen() && this.blocked?.reason === "commits") this.blocked = null;
       return null;
     } catch (e) {
+      if (isRefused(e)) {
+        here.failed(e);
+        return "";
+      }
       return here.say(friendlyMessage(toApiError(e)));
     } finally {
       if (here.isOpen()) this.busy = false;
@@ -147,7 +150,7 @@ class BranchesStore {
       toasts.success(here.say(`Deleted ${name}`));
       return true;
     } catch (e) {
-      toasts.error({ message: here.say(friendlyMessage(toApiError(e))) });
+      here.failed(e);
       return false;
     } finally {
       if (here.isOpen()) this.busy = false;
@@ -162,8 +165,8 @@ class BranchesStore {
     const here = repo.here();
     if (!this.local.some((b) => b.name === name)) {
       const problem = await this.create(name, remote);
-      if (problem) {
-        toasts.error({ message: problem });
+      if (problem !== null) {
+        if (problem) toasts.error({ message: problem });
         return false;
       }
       if (!here.isOpen()) return false;

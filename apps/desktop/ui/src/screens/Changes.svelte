@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
   import type { DiffMode } from "../lib/components/DiffView.svelte";
@@ -182,10 +182,21 @@
 
   const closeDialog = () => hide(dialog);
 
+  // A question asked about one repository must not be answered for another.
+  $effect(() => {
+    void repo.opened;
+    untrack(() => {
+      discardTargets = [];
+      closeDialog();
+      answer(false);
+    });
+  });
+
   async function confirmDiscard() {
     const paths = discardTargets;
     const leftOver = restoring;
     closeDialog();
+    if (paths.length === 0) return;
     await (leftOver ? changes.restoreLeftOver(paths) : changes.discard(paths));
   }
 </script>

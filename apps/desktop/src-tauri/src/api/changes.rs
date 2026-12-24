@@ -153,24 +153,25 @@ async fn resolve_lockable(
 
 /// Working-tree status with a lockability flag per entry.
 ///
-/// Single-flight per repository: while one `git status` runs, further callers
+/// Single-flight per open repository: while one `git status` runs, further callers
 /// wait. The caller that started a run always returns with that run's result;
 /// callers that joined meanwhile are served by one follow-up run (on a detached
 /// task) that starts after they arrived, so a change that landed meanwhile is
 /// never missed and two status processes never overlap.
-pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
-    match state.status_join() {
+pub async fn status(state: &AppState, repo: u64) -> Result<StatusView, ApiError> {
+    let repo = state.repo(repo).await?;
+    match state.status_join(repo.generation) {
         Join::Wait(rx) => rx
             .await
             .unwrap_or_else(|_| Err(ApiError::new("internal", "status run was abandoned"))),
         Join::Lead(mut guard) => {
-            let result = run_status(state).await;
+            let result = run_status(state, &repo).await;
             let waiters = guard.take_waiters();
             if !waiters.is_empty() {
                 // Callers joined during this run: serve them from a detached task
                 // so this caller is never held back by continuous churn.
                 let state = state.clone();
-                tokio::spawn(async move { serve(state, guard, waiters).await });
+                tokio::spawn(async move { serve(state, repo, guard, waiters).await });
             }
             result
         }
@@ -182,11 +183,12 @@ pub async fn status(state: &AppState) -> Result<StatusView, ApiError> {
 /// (and so the single-process guarantee) ends only when nobody is waiting.
 async fn serve(
     state: AppState,
+    repo: OpenRepo,
     mut guard: LeaderGuard,
     mut waiters: Vec<oneshot::Sender<Result<StatusView, ApiError>>>,
 ) {
     while !waiters.is_empty() {
-        let result = run_status(&state).await;
+        let result = run_status(&state, &repo).await;
         for w in waiters {
             let _ = w.send(result.clone());
         }
@@ -194,8 +196,7 @@ async fn serve(
     }
 }
 
-async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
-    let repo = state.current().await?;
+async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, ApiError> {
     state.count_status_run();
     let started = std::time::Instant::now();
     let changes = repo.git.status(&repo.cancel).await;
@@ -204,7 +205,7 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     let local = std::sync::Arc::new(LocalChanges::of(&changes));
     state.with_assets(repo.generation, |cache| cache.local = local);
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
-    let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
+    let (lockable, lockability) = resolve_lockable(state, repo, &paths).await;
     let (unfinished, unfinished_error) = match repo.git.unfinished(&changes, &repo.cancel).await {
         Ok(found) => (found, None),
         Err(e) => (None, Some(e.user_message())),
@@ -254,10 +255,9 @@ fn is_folder(root: &std::path::Path, path: &RepoPath) -> bool {
 }
 
 /// Stages the named files. Naming a conflicted file marks it as resolved.
-pub async fn stage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
-    let repo = state.current().await?;
+pub async fn stage(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let paths = parse_paths(&paths)?;
-    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     repo.git.stage(&paths, &repo.cancel).await?;
     Ok(())
 }
@@ -292,10 +292,13 @@ pub struct LeftOut {
 /// repositories and files left over by a switch or pull, and returns those. The status is read again here: a merge
 /// started in a terminal can have made a conflict that the caller's list does
 /// not know of.
-pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, ApiError> {
-    let repo = state.current().await?;
+pub async fn stage_all(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<LeftOut, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let mut paths = parse_paths(&paths)?;
-    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     let (mut conflicts, mut untracked) = (HashSet::new(), HashSet::new());
     let changes = repo.git.status(&repo.cancel).await?;
     let left_by_it = left_over(&repo, &changes).await;
@@ -324,20 +327,18 @@ pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, 
     Ok(left_out)
 }
 
-pub async fn unstage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
-    let repo = state.current().await?;
+pub async fn unstage(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let paths = parse_paths(&paths)?;
-    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     repo.git.unstage(&paths, &repo.cancel).await?;
     Ok(())
 }
 
 /// Reverts working-tree changes of tracked files; never deletes untracked
 /// files (`untracked_discard`).
-pub async fn discard(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
-    let repo = state.current().await?;
+pub async fn discard(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let parsed = parse_paths(&paths)?;
-    let _busy = state.begin_as(Worktree, "discard", &repo.git)?;
     let result = repo.git.discard(&parsed, &repo.cancel).await;
     let (detail, outcome) = match &result {
         Ok(()) => (format!("{} file(s)", parsed.len()), "ok".to_owned()),
@@ -356,11 +357,11 @@ pub async fn discard(state: &AppState, paths: Vec<String>) -> Result<(), ApiErro
 /// in the meantime, or that is staged, new or of unknown content, is kept.
 pub async fn restore_left_over(
     state: &AppState,
+    repo: u64,
     paths: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
-    let repo = state.current().await?;
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let paths = parse_paths(&paths)?;
-    let _busy = state.begin_as(Worktree, "discard", &repo.git)?;
     let changes = repo.git.status(&repo.cancel).await?;
     let left = left_over(&repo, &changes).await;
     let (safe, kept): (Vec<RepoPath>, Vec<RepoPath>) = paths.into_iter().partition(|path| {
@@ -390,12 +391,16 @@ pub async fn restore_left_over(
 /// git and is never written to the journal. A commit that would contain files
 /// left over by a switch or pull is refused as `left_over_staged`, naming
 /// them; [`commit_with_left_over`] is the deliberate second step.
-pub async fn commit(state: &AppState, message: &str) -> Result<String, ApiError> {
-    commit_index(state, message, false).await
+pub async fn commit(state: &AppState, repo: u64, message: &str) -> Result<String, ApiError> {
+    commit_index(state, repo, message, false).await
 }
 
-pub async fn commit_with_left_over(state: &AppState, message: &str) -> Result<String, ApiError> {
-    commit_index(state, message, true).await
+pub async fn commit_with_left_over(
+    state: &AppState,
+    repo: u64,
+    message: &str,
+) -> Result<String, ApiError> {
+    commit_index(state, repo, message, true).await
 }
 
 async fn refuse_left_over(repo: &OpenRepo) -> Result<(), ApiError> {
@@ -420,11 +425,11 @@ async fn refuse_left_over(repo: &OpenRepo) -> Result<(), ApiError> {
 
 async fn commit_index(
     state: &AppState,
+    repo: u64,
     message: &str,
     with_left_over: bool,
 ) -> Result<String, ApiError> {
-    let repo = state.current().await?;
-    let _busy = state.begin_as(Worktree, "commit", &repo.git)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "commit").await?;
     if !with_left_over {
         refuse_left_over(&repo).await?;
     }
@@ -440,11 +445,12 @@ async fn commit_index(
 /// Diff of one file, capped at 5,000 lines unless `full` ("show full diff").
 pub async fn diff(
     state: &AppState,
+    repo: u64,
     path: &str,
     staged: bool,
     full: bool,
 ) -> Result<FileDiff, ApiError> {
-    let repo = state.current().await?;
+    let repo = state.repo(repo).await?;
     let path = RepoPath::parse(path)?;
     let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
     Ok(repo

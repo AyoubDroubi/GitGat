@@ -280,8 +280,13 @@ fn labels_by_commit(
 /// remote branch plus HEAD; tags are labels only), newest first in one
 /// topological order, each with its graph lanes and ref labels. `limit` is
 /// capped at [`MAX_PAGE`].
-pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<HistoryPage, ApiError> {
-    let repo = state.current().await?;
+pub async fn page(
+    state: &AppState,
+    repo: u64,
+    skip: usize,
+    limit: usize,
+) -> Result<HistoryPage, ApiError> {
+    let repo = state.repo(repo).await?;
     let limit = limit.min(MAX_PAGE);
     // Labels and tips are read per page, not cached: a branch or tag can
     // appear (a fetch) without HEAD moving.
@@ -329,19 +334,20 @@ pub async fn page(state: &AppState, skip: usize, limit: usize) -> Result<History
 
 /// Files changed by commit `id` (full hex; against its first parent), at most
 /// [`barrage_git::MAX_COMMIT_FILES`].
-pub async fn files(state: &AppState, id: &str) -> Result<CommitFiles, ApiError> {
-    let repo = state.current().await?;
+pub async fn files(state: &AppState, repo: u64, id: &str) -> Result<CommitFiles, ApiError> {
+    let repo = state.repo(repo).await?;
     Ok(repo.git.commit_files(id, &repo.cancel).await?)
 }
 
 /// Diff of `path` in commit `id`, capped at 5,000 lines unless `full`.
 pub async fn file_diff(
     state: &AppState,
+    repo: u64,
     id: &str,
     path: &str,
     full: bool,
 ) -> Result<FileDiff, ApiError> {
-    let repo = state.current().await?;
+    let repo = state.repo(repo).await?;
     let path = RepoPath::parse(path)?;
     let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
     Ok(repo

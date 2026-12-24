@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { toApiError } from "../api";
+import { isRefused, toApiError } from "../api";
 import type { LockRules } from "../types";
 import { repo } from "./repo.svelte";
 
@@ -36,7 +36,7 @@ class LocksStore {
       this.rules = rules;
       this.error = null;
     } catch (e) {
-      if (seq !== this.seq) return;
+      if (seq !== this.seq || isRefused(e)) return;
       this.rules = null;
       this.loadedFor = null;
       this.error = toApiError(e).message;

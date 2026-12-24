@@ -26,7 +26,7 @@ use crate::{
         history::HistoryCache,
     },
     error::ApiError,
-    watch::{IgnoreSet, WatchHandle},
+    watch::{IgnoreRules, IgnoreSet, WatchHandle},
 };
 
 /// The repository the user has open. Cheap to clone: commands copy it out of
@@ -35,16 +35,13 @@ use crate::{
 pub struct OpenRepo {
     pub git: GitCli,
     pub root: PathBuf,
-    /// Cancelled when another repository replaces this one.
+    /// Cancelled when another repository replaces this one: that is for
+    /// reading. An operation has a token of its own (see [`Inner::operate`]).
     pub cancel: CancellationToken,
-    /// Token of fetch/pull/push: a child of `cancel` (so a repository switch
-    /// still stops them) that `cancel_network` can fire alone and replace.
-    pub network_cancel: CancellationToken,
     /// `$GIT_DIR/info/attributes`, part of the lockability cache key.
     pub info_attributes: PathBuf,
-    /// Increases with every open; lets the UI drop results of an older open.
-    /// Assigned by `set_repo` under the repository lock (the value passed in
-    /// is ignored), so the current repository always has the latest one.
+    /// The identity of this open, from [`Inner::next_generation`]: every
+    /// command names it, and it is never given out twice in a process.
     pub generation: u64,
 }
 
@@ -85,14 +82,33 @@ pub(crate) struct LockCache {
     pub known: HashMap<RepoPath, bool>,
 }
 
-/// Who holds each operation slot in this process.
-type Holders = Vec<(OperationSlot, &'static str)>;
+/// An operation of this process that excludes others in its repository.
+#[derive(Debug)]
+struct Holder {
+    slot: OperationSlot,
+    /// What the slot belongs to (see [`slot_dir`]): the same folder opened
+    /// again is the same repository, whatever its generation.
+    dir: PathBuf,
+    operation: &'static str,
+    cancel: CancellationToken,
+}
+
+type Holders = Vec<Holder>;
+
+/// The directory whose lock file the engine uses for `slot`.
+fn slot_dir(slot: OperationSlot, git: &GitCli) -> &Path {
+    match slot {
+        OperationSlot::Worktree => git.git_dir(),
+        OperationSlot::Network => git.common_dir(),
+    }
+}
 
 /// Held while an operation that excludes others runs; released on drop.
 #[derive(Debug)]
 pub struct BusyGuard<'a> {
     holders: &'a Mutex<Holders>,
     slot: OperationSlot,
+    dir: PathBuf,
     across: Option<OperationGuard>,
 }
 
@@ -103,7 +119,7 @@ impl BusyGuard<'_> {
     ///
     /// Where the file system has no locks the operation runs without: the
     /// command line refuses to run there, so it cannot be in the way.
-    pub fn across_processes(mut self, git: &GitCli) -> Result<Self, ApiError> {
+    fn across_processes(mut self, git: &GitCli) -> Result<Self, ApiError> {
         self.across = match git.begin_operation(self.slot) {
             Ok(guard) => Some(guard),
             Err(OperationError::Io { source, .. })
@@ -122,7 +138,7 @@ impl Drop for BusyGuard<'_> {
         // The engine's slot goes first, so that the next operation of this
         // app never finds it taken by one that has already ended.
         drop(self.across.take());
-        lock(self.holders).retain(|(slot, _)| *slot != self.slot);
+        lock(self.holders).retain(|h| h.slot != self.slot || h.dir != self.dir);
     }
 }
 
@@ -135,12 +151,15 @@ pub struct Inner {
     lockable_queries: AtomicUsize,
     watcher: Mutex<Option<(u64, WatchHandle)>>,
     git_env: Vec<(OsString, OsString)>,
+    /// The last generation given out, also to an open that then failed.
     generation: AtomicU64,
+    /// The generation of the open repository.
+    open_generation: AtomicU64,
     ignores: IgnoreSet,
     status_runs: AtomicUsize,
     /// Wall time of the last finished `git status` run, in milliseconds.
     last_status_ms: AtomicU64,
-    flight: Mutex<Flight>,
+    flights: Mutex<Flights>,
     history: Mutex<Option<HistoryCache>>,
     history_walks: AtomicUsize,
     assets: Mutex<AssetCache>,
@@ -166,11 +185,9 @@ pub(crate) struct AssetCache {
 
 type StatusResult = Result<StatusView, ApiError>;
 
-#[derive(Default)]
-struct Flight {
-    running: bool,
-    waiters: Vec<oneshot::Sender<StatusResult>>,
-}
+/// By generation, so that nobody gets the status of another repository: who
+/// waits for the next run. No entry means that none runs.
+type Flights = HashMap<u64, Vec<oneshot::Sender<StatusResult>>>;
 
 /// What a `status` caller does: run git itself, or wait for a run in flight.
 pub(crate) enum Join {
@@ -182,6 +199,7 @@ pub(crate) enum Join {
 /// finishing, the waiters are released with an error instead of hanging.
 pub(crate) struct LeaderGuard {
     state: AppState,
+    generation: u64,
     done: bool,
 }
 
@@ -189,10 +207,13 @@ impl LeaderGuard {
     /// Callers that arrived during the last run. When there are none the
     /// flight ends atomically, so the next caller becomes the leader.
     pub(crate) fn take_waiters(&mut self) -> Vec<oneshot::Sender<StatusResult>> {
-        let mut f = lock(&self.state.flight);
-        let waiters = std::mem::take(&mut f.waiters);
+        let mut flights = lock(&self.state.flights);
+        let waiters = flights
+            .get_mut(&self.generation)
+            .map(std::mem::take)
+            .unwrap_or_default();
         if waiters.is_empty() {
-            f.running = false;
+            flights.remove(&self.generation);
             self.done = true;
         }
         waiters
@@ -202,9 +223,7 @@ impl LeaderGuard {
 impl Drop for LeaderGuard {
     fn drop(&mut self) {
         if !self.done {
-            let mut f = lock(&self.state.flight);
-            f.running = false;
-            f.waiters.clear();
+            lock(&self.state.flights).remove(&self.generation);
         }
     }
 }
@@ -226,10 +245,11 @@ impl Inner {
             watcher: Mutex::new(None),
             git_env: Vec::new(),
             generation: AtomicU64::new(0),
+            open_generation: AtomicU64::new(0),
             ignores: IgnoreSet::default(),
             status_runs: AtomicUsize::new(0),
             last_status_ms: AtomicU64::new(0),
-            flight: Mutex::new(Flight::default()),
+            flights: Mutex::default(),
             history: Mutex::new(None),
             history_walks: AtomicUsize::new(0),
             assets: Mutex::default(),
@@ -247,7 +267,7 @@ impl Inner {
         f: impl FnOnce(&mut AssetCache) -> R,
     ) -> Option<R> {
         let mut cache = lock(&self.assets);
-        // `set_repo` clears under this lock, after the new generation shows.
+        // `publish` clears under this lock, after the new generation shows.
         (self.current_generation() == generation).then(|| f(&mut cache))
     }
 
@@ -293,16 +313,37 @@ impl Inner {
         Arc::clone(&self.store)
     }
 
-    /// The open repository, or `no_repository`.
-    pub async fn current(&self) -> Result<OpenRepo, ApiError> {
-        self.repo
-            .read()
-            .await
-            .clone()
-            .ok_or_else(ApiError::no_repository)
+    /// The open repository, if it is still the one opened as `generation`;
+    /// `repository_changed` otherwise. The only way to it: checked and taken
+    /// under one lock, so a command never gets another one than it is meant for.
+    pub async fn repo(&self, generation: u64) -> Result<OpenRepo, ApiError> {
+        match &*self.repo.read().await {
+            None => Err(ApiError::no_repository()),
+            Some(repo) if repo.generation == generation => Ok(repo.clone()),
+            Some(_) => Err(ApiError::repository_changed()),
+        }
     }
 
-    /// The generation for the next open.
+    /// Starts an operation on the repository opened as `generation`: it holds
+    /// `slot` (see [`Self::begin_as`]) and its repository until the guard is
+    /// dropped. `cancel` of the returned repository is the operation's own:
+    /// opening another repository does not stop what changes files half way.
+    pub(crate) async fn operate(
+        &self,
+        generation: u64,
+        slot: OperationSlot,
+        operation: &'static str,
+    ) -> Result<(OpenRepo, BusyGuard<'_>), ApiError> {
+        let mut repo = self.repo(generation).await?;
+        let cancel = CancellationToken::new();
+        let busy = self
+            .hold(slot, slot_dir(slot, &repo.git), operation, cancel.clone())?
+            .across_processes(&repo.git)?;
+        repo.cancel = cancel;
+        Ok((repo, busy))
+    }
+
+    /// The generation for an open that starts now.
     pub(crate) fn next_generation(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -331,49 +372,70 @@ impl Inner {
         self.last_status_ms.store(ms, Ordering::SeqCst);
     }
 
-    /// Makes `repo` current, cancelling work on the previous one and dropping
-    /// its watcher, caches and ignore set. Returns the repository as stored,
-    /// with its generation.
+    /// Makes `repo` the open one: reading of the previous one is cancelled,
+    /// its watcher and caches are dropped, and `rules` replace its ignore set.
+    /// From here on, commands for the previous one are refused.
     ///
-    /// The generation is assigned here, under the write lock, so of two opens
-    /// racing each other the one that ends up current always holds the latest
-    /// generation (and so keeps its watcher and ignore set); the other's
-    /// late results are refused by the generation checks. The resets run
-    /// after the new generation is visible and still under the lock.
-    pub(crate) async fn set_repo(&self, mut repo: OpenRepo) -> OpenRepo {
+    /// Of two opens racing each other the one that started last stays, so the
+    /// other is refused (`repository_changed`) when it comes after it. The
+    /// resets run after the new generation is visible and still under the lock.
+    pub(crate) async fn publish(
+        &self,
+        repo: OpenRepo,
+        rules: Option<IgnoreRules>,
+    ) -> Result<(), ApiError> {
         let mut slot = self.repo.write().await;
-        repo.generation = self.next_generation();
-        let previous = slot.replace(repo.clone());
-        if let Some(old) = previous {
+        if slot
+            .as_ref()
+            .is_some_and(|open| open.generation > repo.generation)
+        {
+            return Err(ApiError::repository_changed());
+        }
+        self.open_generation
+            .store(repo.generation, Ordering::SeqCst);
+        if let Some(old) = slot.replace(repo) {
             old.cancel.cancel();
         }
         *lock(&self.lock_cache) = LockCache::default();
         *lock(&self.watcher) = None;
         *lock(&self.history) = None;
         *lock(&self.assets) = AssetCache::default();
-        self.ignores.clear();
-        repo
-    }
-
-    /// Fires the token of running fetch/pull/push of the open repository and
-    /// installs a fresh one, so later network operations (and every other
-    /// operation, which uses another token) are unaffected.
-    pub(crate) async fn cancel_network(&self) -> Result<(), ApiError> {
-        let mut slot = self.repo.write().await;
-        let repo = slot.as_mut().ok_or_else(ApiError::no_repository)?;
-        repo.network_cancel.cancel();
-        repo.network_cancel = repo.cancel.child_token();
+        match rules {
+            Some(rules) => self.ignores.replace(rules),
+            None => self.ignores.clear(),
+        }
         Ok(())
     }
 
-    /// The generation of the most recent open.
+    /// Replaces the ignore set, unless another repository is open by now.
+    pub(crate) async fn replace_ignores(&self, generation: u64, rules: IgnoreRules) {
+        let slot = self.repo.read().await;
+        if slot.as_ref().is_some_and(|r| r.generation == generation) {
+            self.ignores.replace(rules);
+        }
+    }
+
+    /// Stops the running fetch, pull or push of the repository opened as
+    /// `generation`, and no other operation.
+    pub(crate) async fn cancel_network(&self, generation: u64) -> Result<(), ApiError> {
+        let repo = self.repo(generation).await?;
+        let dir = slot_dir(OperationSlot::Network, &repo.git);
+        for holder in lock(&self.busy).iter() {
+            if holder.slot == OperationSlot::Network && holder.dir == dir {
+                holder.cancel.cancel();
+            }
+        }
+        Ok(())
+    }
+
+    /// The generation of the open repository.
     pub fn current_generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+        self.open_generation.load(Ordering::SeqCst)
     }
 
     /// Keeps the watcher of the repository opened as `generation` alive;
     /// refuses (returns `false`) when a newer open has happened since. The
-    /// check and the store share one lock, and `set_repo` clears under it.
+    /// check and the store share one lock, and `publish` clears under it.
     pub fn set_watcher(&self, generation: u64, handle: WatchHandle) -> bool {
         let mut slot = lock(&self.watcher);
         if self.current_generation() != generation {
@@ -383,36 +445,49 @@ impl Inner {
         true
     }
 
-    /// Takes `slot` for `holder` within this app only (see
-    /// [`BusyGuard::across_processes`]); the `busy` error names the operation
-    /// that holds it.
-    pub fn begin(
+    /// Takes `slot` of the repository at `dir` within this app only; the
+    /// `busy` error names the operation that holds it.
+    fn hold(
         &self,
         slot: OperationSlot,
-        holder: &'static str,
+        dir: &Path,
+        operation: &'static str,
+        cancel: CancellationToken,
     ) -> Result<BusyGuard<'_>, ApiError> {
         let mut holders = lock(&self.busy);
-        if let Some((_, running)) = holders.iter().find(|(s, _)| *s == slot) {
-            return Err(ApiError::busy(running));
+        if let Some(running) = holders.iter().find(|h| h.slot == slot && h.dir == dir) {
+            return Err(ApiError::busy(running.operation));
         }
-        holders.push((slot, holder));
+        holders.push(Holder {
+            slot,
+            dir: dir.to_owned(),
+            operation,
+            cancel,
+        });
         Ok(BusyGuard {
             holders: &self.busy,
             slot,
+            dir: dir.to_owned(),
             across: None,
         })
     }
 
-    /// Takes `slot` of the repository behind `git` for `holder`, against this
+    /// Takes `slot` of the repository behind `git` for `operation`, against this
     /// app (`busy`) and every other Barrage program (`busy_elsewhere`). Never
     /// waits.
     pub fn begin_as(
         &self,
         slot: OperationSlot,
-        holder: &'static str,
+        operation: &'static str,
         git: &GitCli,
     ) -> Result<BusyGuard<'_>, ApiError> {
-        self.begin(slot, holder)?.across_processes(git)
+        self.hold(
+            slot,
+            slot_dir(slot, git),
+            operation,
+            CancellationToken::new(),
+        )?
+        .across_processes(git)
     }
 
     /// Number of lockability queries (`check-attr` + `ls-tree` rounds) run so
@@ -515,18 +590,19 @@ impl AppState {
         WeakState(Arc::downgrade(&self.0))
     }
 
-    /// Single-flight: the first caller leads; later callers wait for a run
-    /// that starts after they arrived.
-    pub(crate) fn status_join(&self) -> Join {
-        let mut f = lock(&self.flight);
-        if f.running {
+    /// Single-flight per open repository: the first caller leads; later
+    /// callers wait for a run that starts after they arrived.
+    pub(crate) fn status_join(&self, generation: u64) -> Join {
+        let mut flights = lock(&self.flights);
+        if let Some(waiters) = flights.get_mut(&generation) {
             let (tx, rx) = oneshot::channel();
-            f.waiters.push(tx);
+            waiters.push(tx);
             Join::Wait(rx)
         } else {
-            f.running = true;
+            flights.insert(generation, Vec::new());
             Join::Lead(LeaderGuard {
                 state: self.clone(),
+                generation,
                 done: false,
             })
         }
@@ -539,32 +615,44 @@ mod tests {
 
     use super::*;
 
+    fn hold<'a>(
+        state: &'a AppState,
+        slot: OperationSlot,
+        dir: &str,
+        operation: &'static str,
+    ) -> Result<BusyGuard<'a>, ApiError> {
+        state.hold(slot, Path::new(dir), operation, CancellationToken::new())
+    }
+
     #[test]
     fn a_slot_is_busy_until_dropped_and_the_slots_are_independent() {
         let state = AppState::new(Store::open_in_memory().unwrap());
-        let guard = state.begin(Network, "network").unwrap();
-        let err = state.begin(Network, "network").unwrap_err();
+        let guard = hold(&state, Network, "a", "network").unwrap();
+        let err = hold(&state, Network, "a", "network").unwrap_err();
         assert_eq!(
             (err.kind.as_str(), err.message.as_str()),
             ("busy", "Another sync is running")
         );
-        assert!(state.begin(Worktree, "switch").is_ok());
+        assert!(hold(&state, Worktree, "a", "switch").is_ok());
+        let other = hold(&state, Network, "b", "network").unwrap();
         drop(guard);
-        assert!(state.begin(Network, "network").is_ok());
+        assert!(hold(&state, Network, "a", "network").is_ok());
+        assert!(hold(&state, Network, "b", "network").is_err());
+        drop(other);
     }
 
     #[test]
     fn a_busy_worktree_names_the_operation_holding_it() {
         let state = AppState::new(Store::open_in_memory().unwrap());
-        let pull = state.begin(Worktree, "pull").unwrap();
-        let err = state.begin(Worktree, "switch").unwrap_err();
+        let pull = hold(&state, Worktree, "a", "pull").unwrap();
+        let err = hold(&state, Worktree, "a", "switch").unwrap_err();
         assert_eq!(
             (err.kind.as_str(), err.message.as_str()),
             ("busy", "A pull is updating the working tree")
         );
         drop(pull);
-        let _switch = state.begin(Worktree, "switch").unwrap();
-        let err = state.begin(Worktree, "pull").unwrap_err();
+        let _switch = hold(&state, Worktree, "a", "switch").unwrap();
+        let err = hold(&state, Worktree, "a", "pull").unwrap_err();
         assert_eq!(err.message, "A branch switch is in progress");
     }
 

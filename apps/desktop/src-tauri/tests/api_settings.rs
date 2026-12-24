@@ -62,7 +62,9 @@ fn repo_with_rules() -> TestRepo {
 async fn lock_rules_reads_lockable_patterns_from_the_default_branch() {
     let repo = repo_with_rules();
     let state = opened(&repo).await;
-    let rules = settings::lock_rules(&state).await.unwrap();
+    let rules = settings::lock_rules(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(rules.patterns, ["*.uasset", "*.umap"]);
     assert_eq!(rules.source, "origin/main");
     assert_eq!(
@@ -79,7 +81,9 @@ async fn lock_rules_ignore_the_working_tree_and_unpushed_commits() {
     repo.git(&["commit", "-am", "local rules"]);
     repo.write(".gitattributes", b"*.txt lockable\n");
     let state = opened(&repo).await;
-    let rules = settings::lock_rules(&state).await.unwrap();
+    let rules = settings::lock_rules(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(rules.patterns, ["*.uasset", "*.umap"]);
 }
 
@@ -87,7 +91,9 @@ async fn lock_rules_ignore_the_working_tree_and_unpushed_commits() {
 async fn lock_rules_are_empty_without_a_root_gitattributes() {
     let repo = TestRepo::new();
     let state = opened(&repo).await;
-    let rules = settings::lock_rules(&state).await.unwrap();
+    let rules = settings::lock_rules(&state, state.current_generation())
+        .await
+        .unwrap();
     assert!(rules.patterns.is_empty());
     assert_eq!(rules.source, "origin/main");
 }
@@ -97,7 +103,9 @@ async fn lock_rules_without_a_default_branch_fail_with_its_kind() {
     let repo = repo_with_rules();
     repo.git(&["remote", "set-head", "origin", "-d"]);
     let state = opened(&repo).await;
-    let err = settings::lock_rules(&state).await.unwrap_err();
+    let err = settings::lock_rules(&state, state.current_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "no_default_branch");
 }
 
@@ -105,11 +113,14 @@ async fn lock_rules_without_a_default_branch_fail_with_its_kind() {
 async fn settings_commands_need_an_open_repository_where_they_touch_one() {
     let state = AppState::new(Store::open_in_memory().unwrap());
     assert_eq!(
-        settings::lock_rules(&state).await.unwrap_err().kind,
+        settings::lock_rules(&state, state.current_generation())
+            .await
+            .unwrap_err()
+            .kind,
         "no_repository"
     );
     assert_eq!(
-        settings::apply_large_repo_settings(&state)
+        settings::apply_large_repo_settings(&state, state.current_generation())
             .await
             .unwrap_err()
             .kind,
@@ -168,7 +179,9 @@ fn git_config(repo: &TestRepo, key: &str) -> String {
 async fn large_repo_settings_are_written_to_the_local_config() {
     let repo = TestRepo::new();
     let state = opened(&repo).await;
-    settings::apply_large_repo_settings(&state).await.unwrap();
+    settings::apply_large_repo_settings(&state, state.current_generation())
+        .await
+        .unwrap();
     assert_eq!(git_config(&repo, "feature.manyFiles"), "true");
     assert_eq!(git_config(&repo, "core.untrackedCache"), "true");
     assert_eq!(git_config(&repo, "index.version"), "4");
@@ -200,7 +213,9 @@ async fn a_branch_whose_tip_cannot_be_read_has_no_summary_instead_of_failing_the
     let ref_file = repo.work.path().join(".git/refs/heads/broken");
     std::fs::write(&ref_file, format!("{}\n", blob.trim())).unwrap();
     let state = opened(&repo).await;
-    let listed = branches::list(&state).await.unwrap();
+    let listed = branches::list(&state, state.current_generation())
+        .await
+        .unwrap();
     let broken = listed.iter().find(|b| b.name == "broken").unwrap();
     assert_eq!(broken.tip_summary, None);
     let main = listed.iter().find(|b| b.name == "main").unwrap();

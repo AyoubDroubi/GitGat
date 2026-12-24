@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import * as api from "../lib/api";
-  import { toApiError } from "../lib/api";
+  import { isRefused, toApiError } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
   import { repo } from "../lib/stores/repo.svelte";
+  import { toasts } from "../lib/stores/toast.svelte";
   import { theme } from "../lib/theme.svelte";
   import type { Theme, ToolVersions } from "../lib/types";
   // Read at build time; a test keeps it equal to the app's own version.
@@ -31,8 +32,10 @@
 
   // A result belongs to the repository it ran on.
   $effect(() => {
-    void repo.summary?.root;
+    void repo.opened;
     applied = null;
+    applying = false;
+    untrack(closeDialog);
   });
 
   async function askOptimise() {
@@ -53,14 +56,18 @@
     closeDialog();
     if (applying) return;
     applying = true;
+    const here = repo.here();
     const name = repo.summary?.name ?? "the repository";
     try {
       await api.applyLargeRepoSettings();
-      applied = { ok: true, text: `Large-repository settings applied to ${name}.` };
+      const text = `Large-repository settings applied to ${name}.`;
+      if (here.isOpen()) applied = { ok: true, text };
+      else toasts.success(text);
     } catch (e) {
-      applied = { ok: false, text: `Could not apply the settings: ${toApiError(e).message}` };
+      if (!here.isOpen() || isRefused(e)) here.failed(e);
+      else applied = { ok: false, text: `Could not apply the settings: ${toApiError(e).message}` };
     } finally {
-      applying = false;
+      if (here.isOpen()) applying = false;
     }
   }
 </script>
