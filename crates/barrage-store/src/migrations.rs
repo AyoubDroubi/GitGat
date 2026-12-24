@@ -3,9 +3,9 @@
 //! Each entry in `MIGRATIONS` upgrades the schema by one version. The store
 //! holds Barrage Gate-only metadata: no tokens, no secrets, no shadow of Git state.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     // v1
     "CREATE TABLE recent_repos (
         path        TEXT PRIMARY KEY NOT NULL,
@@ -37,6 +37,27 @@ const MIGRATIONS: &[&str] = &[
         repo_id    TEXT PRIMARY KEY NOT NULL,
         fetched_at INTEGER NOT NULL
      );",
+    // v2: the cache had no id, without which a lock cannot be released. Both of
+    // its tables start empty: a time without its rows would say "no locks".
+    "DROP TABLE lock_cache;
+     DELETE FROM lock_cache_meta;
+     CREATE TABLE lock_cache (
+        repo_id      TEXT NOT NULL,
+        path_key     TEXT NOT NULL,
+        id           TEXT NOT NULL,
+        path         TEXT NOT NULL,
+        owner_oid    TEXT NOT NULL,
+        owner_name   TEXT NOT NULL,
+        note         TEXT,
+        created_at   INTEGER NOT NULL,
+        confirmed_at INTEGER NOT NULL,
+        PRIMARY KEY (repo_id, path_key)
+     );
+     CREATE TABLE keeper_link (
+        repo_root TEXT PRIMARY KEY NOT NULL,
+        address   TEXT NOT NULL,
+        repo_id   TEXT
+     );",
 ];
 
 use crate::StoreError;
@@ -44,23 +65,29 @@ use crate::StoreError;
 /// Apply every migration newer than the database's `user_version`.
 /// Refuses databases written by a newer Barrage Gate (`SchemaTooNew`).
 pub fn run(conn: &mut Connection) -> Result<(), StoreError> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let supported = MIGRATIONS.len() as i64;
-    if current > supported {
-        return Err(StoreError::SchemaTooNew {
-            found: current,
-            supported,
-        });
+    let found = version(conn)?;
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
     }
-    for (idx, sql) in MIGRATIONS.iter().enumerate() {
-        let version = idx as i64 + 1;
-        if version <= current {
-            continue;
-        }
-        let tx = conn.transaction()?;
+    if found == supported {
+        return Ok(());
+    }
+    // Another program may be doing the same: the version counts only once
+    // nobody else can write.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found = version(&tx)?;
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    for sql in &MIGRATIONS[found as usize..] {
         tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", version)?;
-        tx.commit()?;
     }
+    tx.pragma_update(None, "user_version", supported)?;
+    tx.commit()?;
     Ok(())
+}
+
+fn version(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }

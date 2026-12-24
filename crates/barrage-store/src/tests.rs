@@ -1,11 +1,14 @@
 use super::*;
 
-fn lock(path: &str, owner: &str) -> Lock {
-    Lock {
+fn lock(path: &str, owner: &str) -> CachedLock {
+    CachedLock {
+        id: format!("id of {path}"),
         path: RepoPath::parse(path).unwrap(),
         owner_oid: owner.into(),
         owner_name: "Ayoub".into(),
+        note: None,
         created_at: 100,
+        confirmed_at: 200,
     }
 }
 
@@ -26,12 +29,12 @@ fn migrations_set_user_version_and_do_not_rerun() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("g.db");
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 1);
+    assert_eq!(version(&s), 2);
     s.set_setting("k", "v").unwrap();
     drop(s);
     // Reopen: a re-run of `CREATE TABLE` would fail; data must survive.
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 1);
+    assert_eq!(version(&s), 2);
     assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
 }
 
@@ -144,6 +147,122 @@ fn lock_cache_replaces_and_keeps_display_case() {
     assert_eq!(s.cached_locks("r1").unwrap(), (vec![], Some(800)));
 }
 
+#[test]
+fn a_cached_lock_comes_back_whole() {
+    let s = Store::open_in_memory().unwrap();
+    let noted = CachedLock {
+        note: Some("new hair".into()),
+        ..lock("Content/Hero.uasset", "u1")
+    };
+    let plain = lock("Content/Zoo.uasset", "u2");
+    s.replace_lock_cache("r", &[noted.clone(), plain.clone()], 500)
+        .unwrap();
+    assert_eq!(
+        s.cached_locks("r").unwrap(),
+        (vec![noted, plain], Some(500))
+    );
+}
+
+/// A database as version 0.1.1 leaves it.
+fn database_of_0_1_1(db: &Path) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute_batch(migrations::MIGRATIONS[0]).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         INSERT INTO recent_repos VALUES ('C:/game', 7);
+         INSERT INTO settings VALUES ('k', 'v');
+         INSERT INTO lock_cache VALUES ('r', 'a', 'A', 'u', 'n', 1);
+         INSERT INTO lock_cache_meta VALUES ('r', 42);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_database_of_0_1_1_keeps_recents_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    database_of_0_1_1(&db);
+    let s = Store::open(&db).unwrap();
+    assert_eq!(s.recents(10).unwrap()[0].path, Path::new("C:/game"));
+    assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
+    // Never "fetched, and nobody holds a lock": that was not asked.
+    assert_eq!(s.cached_locks("r").unwrap(), (vec![], None));
+}
+
+#[test]
+fn two_programs_can_open_an_old_database_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..10 {
+        let db = dir.path().join(format!("{round}.db"));
+        database_of_0_1_1(&db);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let open = || {
+                start.wait();
+                Store::open(&db).map(|store| version(&store))
+            };
+            let opened: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
+            for store in opened {
+                assert_eq!(store.join().unwrap().unwrap(), 2);
+            }
+        });
+    }
+}
+
+#[test]
+fn a_repository_is_linked_to_one_keeper() {
+    let s = Store::open_in_memory().unwrap();
+    let (game, other) = (Path::new("C:/game"), Path::new("C:/other"));
+    assert_eq!(s.keeper_link(game).unwrap(), None);
+    let mut link = KeeperLink {
+        address: "https://keeper.example.com".into(),
+        repo_id: None,
+    };
+    s.set_keeper_link(game, &link).unwrap();
+    assert_eq!(s.keeper_link(game).unwrap().as_ref(), Some(&link));
+    link.repo_id = Some("0001".into());
+    s.set_keeper_link(game, &link).unwrap();
+    assert_eq!(s.keeper_link(game).unwrap(), Some(link));
+    assert_eq!(s.keeper_link(other).unwrap(), None);
+    assert!(s.remove_keeper_link(game).unwrap());
+    assert!(!s.remove_keeper_link(game).unwrap());
+    assert_eq!(s.keeper_link(game).unwrap(), None);
+}
+
+/// Another Keeper has other locks, also for the same repository.
+#[test]
+fn cached_locks_do_not_outlive_their_keeper() {
+    let s = Store::open_in_memory().unwrap();
+    let game = Path::new("C:/game");
+    let link = |address: &str| KeeperLink {
+        address: address.into(),
+        repo_id: Some("0001".into()),
+    };
+    let known = || s.cached_locks("0001").unwrap().1;
+
+    s.set_keeper_link(game, &link("https://one.example.com"))
+        .unwrap();
+    s.replace_lock_cache("0001", &[], 5).unwrap();
+    s.replace_lock_cache("0002", &[], 5).unwrap();
+    s.set_keeper_link(game, &link("https://one.example.com"))
+        .unwrap();
+    assert_eq!(known(), Some(5), "nothing has changed");
+
+    s.set_keeper_link(game, &link("https://two.example.com"))
+        .unwrap();
+    assert_eq!(known(), None);
+
+    s.replace_lock_cache("0001", &[], 6).unwrap();
+    s.remove_keeper_link(game).unwrap();
+    assert_eq!(known(), None);
+    assert_eq!(
+        s.cached_locks("0002").unwrap().1,
+        Some(5),
+        "of another repository"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn non_utf8_path_is_rejected() {
@@ -214,7 +333,7 @@ fn newer_schema_is_refused() {
         Store::open(&db),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 1
+            supported: 2
         })
     ));
 }
@@ -226,7 +345,7 @@ fn unreadable_cache_rows_are_skipped() {
         .unwrap();
     s.conn
         .execute(
-            "INSERT INTO lock_cache VALUES ('r', 'bad', '../escape', 'u', 'n', 1)",
+            "INSERT INTO lock_cache VALUES ('r', 'bad', 'id', '../escape', 'u', 'n', NULL, 1, 1)",
             [],
         )
         .unwrap();

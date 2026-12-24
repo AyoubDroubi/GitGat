@@ -10,9 +10,9 @@ mod migrations;
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use barrage_core::{Lock, RepoPath};
+use barrage_core::RepoPath;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Errors from the local store.
@@ -40,6 +40,27 @@ pub struct JournalEntry {
     pub operation: String,
     pub detail: String,
     pub outcome: String,
+}
+
+/// A lock as the lock service last reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedLock {
+    /// Names the grant, for its release.
+    pub id: String,
+    pub path: RepoPath,
+    pub owner_oid: String,
+    pub owner_name: String,
+    pub note: Option<String>,
+    pub created_at: i64,
+    pub confirmed_at: i64,
+}
+
+/// The lock service a repository uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperLink {
+    pub address: String,
+    /// The GUID the service knows the repository by, once that is known.
+    pub repo_id: Option<String>,
 }
 
 /// The local metadata store.
@@ -72,12 +93,14 @@ impl Store {
     }
 
     fn init(mut conn: Connection) -> Result<Store, StoreError> {
-        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        // Another program may be migrating, and a slow disk can take seconds.
+        conn.busy_timeout(Duration::from_secs(30))?;
         // `journal_mode` returns the mode granted; never fail on a refusal.
         let journal_mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrations::run(&mut conn)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         Ok(Store { conn, journal_mode })
     }
 
@@ -177,7 +200,7 @@ impl Store {
     pub fn replace_lock_cache(
         &self,
         repo_id: &str,
-        locks: &[Lock],
+        locks: &[CachedLock],
         fetched_at: i64,
     ) -> Result<(), StoreError> {
         // `unchecked_transaction` because we only hold `&self`; it must not be
@@ -187,17 +210,21 @@ impl Store {
         {
             let mut ins = tx.prepare(
                 "INSERT OR REPLACE INTO lock_cache
-                 (repo_id, path_key, path, owner_oid, owner_name, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (repo_id, path_key, id, path, owner_oid, owner_name, note,
+                  created_at, confirmed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for l in locks {
                 ins.execute(params![
                     repo_id,
                     l.path.key(),
+                    l.id,
                     l.path.as_str(),
                     l.owner_oid,
                     l.owner_name,
-                    l.created_at
+                    l.note,
+                    l.created_at,
+                    l.confirmed_at
                 ])?;
             }
         }
@@ -212,7 +239,10 @@ impl Store {
 
     /// Cached locks for `repo_id` plus when they were fetched; the timestamp
     /// is `None` when the repo was never cached.
-    pub fn cached_locks(&self, repo_id: &str) -> Result<(Vec<Lock>, Option<i64>), StoreError> {
+    pub fn cached_locks(
+        &self,
+        repo_id: &str,
+    ) -> Result<(Vec<CachedLock>, Option<i64>), StoreError> {
         let fetched_at: Option<i64> = self
             .conn
             .query_row(
@@ -222,33 +252,85 @@ impl Store {
             )
             .optional()?;
         let mut stmt = self.conn.prepare(
-            "SELECT path, owner_oid, owner_name, created_at FROM lock_cache
-             WHERE repo_id = ?1 ORDER BY path_key",
+            "SELECT path, id, owner_oid, owner_name, note, created_at, confirmed_at
+             FROM lock_cache WHERE repo_id = ?1 ORDER BY path_key",
         )?;
         let rows = stmt
             .query_map([repo_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
+                // A row whose stored path no longer parses is treated as a cache
+                // miss for that path; the rest of the cache stays usable.
+                let Ok(path) = RepoPath::parse(&r.get::<_, String>(0)?) else {
+                    return Ok(None);
+                };
+                Ok(Some(CachedLock {
+                    path,
+                    id: r.get(1)?,
+                    owner_oid: r.get(2)?,
+                    owner_name: r.get(3)?,
+                    note: r.get(4)?,
+                    created_at: r.get(5)?,
+                    confirmed_at: r.get(6)?,
+                }))
             })?
+            .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut locks = Vec::with_capacity(rows.len());
-        for (path, owner_oid, owner_name, created_at) in rows {
-            // A row whose stored path no longer parses is treated as a cache
-            // miss for that path; the rest of the cache stays usable.
-            let Ok(path) = RepoPath::parse(&path) else {
-                continue;
-            };
-            locks.push(Lock {
-                path,
-                owner_oid,
-                owner_name,
-                created_at,
-            });
-        }
-        Ok((locks, fetched_at))
+        Ok((rows, fetched_at))
     }
+
+    /// The lock service of the repository at `root`, if it uses one.
+    pub fn keeper_link(&self, root: &Path) -> Result<Option<KeeperLink>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT address, repo_id FROM keeper_link WHERE repo_root = ?1",
+                [utf8(root)?],
+                |r| {
+                    Ok(KeeperLink {
+                        address: r.get(0)?,
+                        repo_id: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The locks known from another service are forgotten.
+    pub fn set_keeper_link(&self, root: &Path, link: &KeeperLink) -> Result<(), StoreError> {
+        let before = self.keeper_link(root)?;
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(before) = before
+            && before.address != link.address
+        {
+            forget_locks(&tx, before.repo_id.as_deref())?;
+            forget_locks(&tx, link.repo_id.as_deref())?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO keeper_link (repo_root, address, repo_id)
+             VALUES (?1, ?2, ?3)",
+            params![utf8(root)?, link.address, link.repo_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns whether there was a link. The locks known from it are forgotten.
+    pub fn remove_keeper_link(&self, root: &Path) -> Result<bool, StoreError> {
+        let Some(link) = self.keeper_link(root)? else {
+            return Ok(false);
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        forget_locks(&tx, link.repo_id.as_deref())?;
+        tx.execute(
+            "DELETE FROM keeper_link WHERE repo_root = ?1",
+            [utf8(root)?],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+fn forget_locks(conn: &Connection, repo_id: Option<&str>) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM lock_cache WHERE repo_id = ?1", [repo_id])?;
+    conn.execute("DELETE FROM lock_cache_meta WHERE repo_id = ?1", [repo_id])?;
+    Ok(())
 }
