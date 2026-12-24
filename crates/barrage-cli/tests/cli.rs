@@ -1510,6 +1510,11 @@ fn killing_barrage_by_name_stops_git_every_time() {
 #[test]
 fn killing_only_the_watcher_never_leaves_git_running_unwatched() {
     let repo = with_slow_hook();
+    // Finding the watcher can take seconds, so the hook ends only when told to.
+    pre_commit(
+        &repo,
+        "echo > .git/started; i=0; while [ ! -e .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+    );
     let before = repo.git(&["rev-parse", "HEAD"]);
     {
         let copy = Copied::new(true);
@@ -1524,7 +1529,8 @@ fn killing_only_the_watcher_never_leaves_git_running_unwatched() {
             .unwrap();
         assert!(!killed.stdout.is_empty(), "no watcher found");
         assert!(!child.wait().unwrap().success());
-        unlock(&repo);
+        // A git that is still running would commit now.
+        repo.write(".git/go", b"");
         std::thread::sleep(Duration::from_secs(4));
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
     }
