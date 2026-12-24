@@ -4,13 +4,18 @@
 //! `spawn <ms> <pidfile>` starts a grandchild `sleep` and waits for it;
 //! `detach <ms> <pidfile>` starts a null-stdio grandchild `sleep` and exits at once;
 //! `flood <bytes> <holdms>` writes a known pattern, optionally while a grandchild holds stdout;
+//! `watched <program> <args…>` runs that command as an app does, then says so;
 //! `sleep <ms> [pidfile]` optionally writes its PID to `pidfile`, then sleeps.
 
 use std::{env, fs, io::Write, thread, time::Duration};
 
+use barrage_process::{CommandSpec, run};
+use tokio_util::sync::CancellationToken;
+
 // `detach` intentionally never waits on its grandchild: it simulates a daemon.
 #[allow(clippy::zombie_processes)]
 fn main() {
+    barrage_process::supervise_if_asked();
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("env") => {
@@ -19,6 +24,14 @@ fn main() {
                 "{}",
                 env::var(name).unwrap_or_else(|_| "<unset>".to_owned())
             );
+        }
+        Some("watched") => {
+            let spec = CommandSpec::new(&args[1], env::current_dir().expect("cwd"))
+                .args(&args[2..])
+                .stop_with_parent();
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let out = runtime.block_on(run(spec, &CancellationToken::new()));
+            println!("ended: {:?}", out.map(|o| (o.code, o.truncated)));
         }
         Some("sleep") => {
             let ms: u64 = args

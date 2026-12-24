@@ -47,7 +47,10 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
         Command::Rules => rules(&open(&[]).await?).await,
         Command::Stage(paths) => stage(&open(&[Worktree]).await?, paths).await,
         Command::Unstage(paths) => unstage(&open(&[Worktree]).await?, paths).await,
-        Command::Commit(message) => commit(&open(&[Worktree]).await?, message).await,
+        Command::Commit {
+            message,
+            with_left_over,
+        } => commit(&open(&[Worktree]).await?, message, with_left_over).await,
         Command::Switch { branch } => switch(&open(&[Worktree]).await?, &branch).await,
         Command::Branch(BranchCommand::Create { name, from }) => {
             create_branch(&open(&[Worktree]).await?, name, &from).await
@@ -221,6 +224,8 @@ struct Status {
     /// Files a stopped switch or pull left here: not the person's changes.
     /// `null` when there are none.
     unfinished: Option<Unfinished>,
+    /// Why that could not be told.
+    unfinished_error: Option<String>,
     lockability: Lockability,
     files: Vec<ChangedFile>,
     total: usize,
@@ -252,13 +257,28 @@ fn is_untracked(change: &FileChange) -> bool {
     change.unstaged == Some(ChangeKind::Untracked)
 }
 
+/// How to put a file in order that a switch or pull left.
+fn advice(f: &AffectedFile) -> &'static str {
+    match (f.state, f.staged, f.is_new) {
+        (FileState::Unknown, ..) => "look at it first",
+        (_, false, true) => "delete it",
+        (_, false, false) => "restore it",
+        (_, true, true) => "unstage it, then delete it",
+        (_, true, false) => "unstage it, then restore it",
+    }
+}
+
 async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
     let branch = repo.current_branch().await?;
     let head = repo.head().await?;
     let mut changes = repo.git.status(repo.cancel).await?;
     let total = changes.len();
     let is_clean = changes.iter().all(is_untracked);
-    let unfinished = repo.git.unfinished(&changes, repo.cancel).await?;
+    let (unfinished, unfinished_error) = match repo.git.unfinished(&changes, repo.cancel).await {
+        Ok(found) => (found, None),
+        Err(e) if e.kind() == GitErrorKind::Cancelled => return Err(e.into()),
+        Err(e) => (None, Some(barrage_process::redact(&e.user_message()))),
+    };
     changes.truncate(limit);
 
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
@@ -307,6 +327,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             behind,
             clean: is_clean,
             unfinished,
+            unfinished_error,
             lockability,
             files,
             total,
@@ -324,19 +345,29 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             if let Lockability::Unavailable { message, .. } = &s.lockability {
                 let _ = write!(out, "\nProtection is unknown: {}", clean(message));
             }
-            if let Some(u) = &s.unfinished {
+            if let Some(e) = &s.unfinished_error {
                 let _ = write!(
                     out,
-                    "\nAn earlier {} did not finish. These files are not your changes; do not commit them:",
-                    clean(&u.operation)
+                    "\nA switch or pull may not have finished. Look at each file before you commit it: {}",
+                    clean(e)
                 );
+            }
+            if let Some(u) = &s.unfinished {
+                let _ = write!(out, "\nAn earlier {} did not finish.", clean(&u.operation));
+                if u.index_lock_left {
+                    out.push_str(
+                        " It left `index.lock` in the git directory, and git changes nothing until that is gone. If no git program is running, a person has to remove it.",
+                    );
+                }
+                if !u.files.is_empty() {
+                    out.push_str(" These files are not your changes; do not commit them");
+                    if u.files.iter().any(|f| f.state == FileState::Unknown) {
+                        out.push_str(" (one to look at first may hold your work, or half a file)");
+                    }
+                    out.push(':');
+                }
                 for f in &u.files {
-                    let advice = match (f.state, f.is_new) {
-                        (FileState::Unknown, _) => "look at it first",
-                        (_, true) => "delete it",
-                        (_, false) => "restore it",
-                    };
-                    let _ = write!(out, "\n  {} ({advice})", clean(&f.path));
+                    let _ = write!(out, "\n  {} ({})", clean(&f.path), advice(f));
                 }
                 out.push_str("\nAll changes:");
             }
@@ -744,6 +775,7 @@ fn refuse_conflicts(changes: &[FileChange], so: &str) -> Result<(), Failure> {
             path: c.path.as_str().to_owned(),
             state: FileState::Named,
             is_new: false,
+            staged: false,
         })
         .collect();
     let Some(first) = files.first() else {
@@ -754,6 +786,28 @@ fn refuse_conflicts(changes: &[FileChange], so: &str) -> Result<(), Failure> {
         files,
         ..Failure::new(Code::Git(GitErrorKind::Conflicts), message)
     })
+}
+
+/// The files a stopped switch or pull left that a commit would take now.
+async fn staged_left_over(repo: &Repo<'_>) -> Result<Vec<AffectedFile>, GitError> {
+    if !repo.git.may_be_unfinished() {
+        return Ok(Vec::new());
+    }
+    let changes = repo.git.status(repo.cancel).await?;
+    let found = repo.git.unfinished(&changes, repo.cancel).await?;
+    let mut files = found.map(|u| u.files).unwrap_or_default();
+    files.retain(|f| f.staged);
+    Ok(files)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Staged {
+    /// The paths handed to git, as git spells them.
+    paths: Vec<String>,
+    /// Those that are staged now, but were left by a stopped switch or pull.
+    /// `null` when that could not be told.
+    left_over: Option<Vec<AffectedFile>>,
 }
 
 async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
@@ -777,7 +831,30 @@ async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
         parse_paths(&args.paths)?
     };
     let staged = repo.git.stage(&paths, repo.cancel).await?;
-    Ok(touched(&staged, |t| format!("Staged {}", t.paths.len())))
+    // They are staged: nothing after this may report a failure.
+    let left_over = staged_left_over(repo).await.ok();
+    Ok(reply(
+        Staged {
+            paths: staged.iter().map(|p| p.as_str().to_owned()).collect(),
+            left_over,
+        },
+        |s| {
+            let mut out = format!("Staged {}", s.paths.len());
+            for f in s.left_over.iter().flatten() {
+                let is = match f.state {
+                    FileState::Unknown => "may be half a file",
+                    _ => "is not your change",
+                };
+                let _ = write!(
+                    out,
+                    "\n  {} {is}: a stopped switch or pull left it ({})",
+                    clean(&f.path),
+                    advice(f)
+                );
+            }
+            out
+        },
+    ))
 }
 
 async fn unstage(repo: &Repo<'_>, args: Paths) -> Answer {
@@ -812,7 +889,7 @@ struct Committed {
     truncated: bool,
 }
 
-async fn commit(repo: &Repo<'_>, message: Message) -> Answer {
+async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answer {
     let message = match (message.message, message.message_file) {
         (Some(text), _) => text,
         (None, Some(file)) => {
@@ -843,6 +920,20 @@ async fn commit(repo: &Repo<'_>, message: Message) -> Answer {
             Code::Git(GitErrorKind::NothingToCommit),
             "nothing is staged",
         ));
+    }
+    if !with_left_over {
+        let files = match staged_left_over(repo).await {
+            Err(e) if e.kind() == GitErrorKind::Cancelled => return Err(e.into()),
+            // Not known: `status` says so.
+            found => found.unwrap_or_default(),
+        };
+        if !files.is_empty() {
+            let message = "the commit would contain files that a stopped switch or pull left, which would undo or repeat somebody's work";
+            return Err(Failure {
+                files,
+                ..Failure::new(Code::LeftOverStaged, message)
+            });
+        }
     }
     let id = repo.git.commit(message, repo.cancel).await?;
     // The commit exists: nothing after this may report a failure.

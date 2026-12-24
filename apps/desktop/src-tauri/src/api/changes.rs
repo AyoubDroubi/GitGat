@@ -264,6 +264,7 @@ pub async fn stage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError>
 
 /// The files a switch or pull that did not finish left, by path. None if that
 /// cannot be told: the status then says so ([`StatusView::unfinished_error`]).
+/// `changes` is the whole status.
 async fn left_over(repo: &OpenRepo, changes: &[FileChange]) -> Vec<(RepoPath, AffectedFile)> {
     let found = repo.git.unfinished(changes, &repo.cancel).await;
     let files = found.ok().flatten().map(|u| u.files).unwrap_or_default();
@@ -398,12 +399,12 @@ pub async fn commit_with_left_over(state: &AppState, message: &str) -> Result<St
 }
 
 async fn refuse_left_over(repo: &OpenRepo) -> Result<(), ApiError> {
-    let mut staged = repo.git.status(&repo.cancel).await?;
-    staged.retain(|c| c.staged.is_some());
-    let files: Vec<AffectedFile> = left_over(repo, &staged)
+    let changes = repo.git.status(&repo.cancel).await?;
+    let files: Vec<AffectedFile> = left_over(repo, &changes)
         .await
         .into_iter()
         .map(|(_, f)| f)
+        .filter(|f| f.staged)
         .collect();
     if files.is_empty() {
         return Ok(());

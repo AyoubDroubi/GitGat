@@ -134,12 +134,12 @@ async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     assert_eq!(letters(&state).await, owned(&[("f.txt", "M")]));
 
     // Error and status say the same: the old content, in a file that is not new.
-    let file = json!({"path": "f.txt", "state": "previous", "isNew": false});
+    let file = json!({"path": "f.txt", "state": "previous", "isNew": false, "staged": false});
     assert_eq!(serde_json::to_value(&err).unwrap()["files"], json!([file]));
     let view = serde_json::to_value(changes::status(&state).await.unwrap()).unwrap();
     assert_eq!(
         view["unfinished"],
-        json!({"operation": "switch", "files": [file]})
+        json!({"operation": "switch", "files": [file], "indexLockLeft": false})
     );
 
     // What the app offers: restore the file, and the switch is complete.
@@ -232,6 +232,20 @@ async fn left_over_files_are_committed_only_in_a_second_step() {
     assert_eq!(letters(&state).await, []);
 }
 
+/// What a commit takes is the staged content, whatever the disk holds.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_staged_left_over_file_is_named_under_a_later_edit() {
+    let (repo, state) = with_left_over().await;
+    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
+    repo.write("f.txt", b"my own edit\n");
+    let err = changes::commit(&state, "x").await.unwrap_err();
+    assert_eq!(err.kind, "left_over_staged");
+    assert_eq!(err.files[0].state, FileState::Unknown);
+    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
+    changes::commit(&state, "x").await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_left_over_file_that_somebody_edited_is_theirs() {
@@ -268,12 +282,16 @@ async fn a_second_switch_tells_left_over_files_from_own_work() {
     assert_eq!(files, expected);
 }
 
-/// A record that leads nowhere (its commits are gone) must not hide the list.
+/// A record that cannot be compared (these are no commits) must not hide the
+/// list.
 #[tokio::test]
 async fn the_status_loads_when_left_over_files_cannot_be_told() {
     let repo = TestRepo::new();
-    let gone = ["1".repeat(40), "2".repeat(40)].join("\0");
-    let record = format!("barrage unfinished 1\0switch\0{gone}");
+    repo.write("a.txt", b"a\n");
+    repo.git(&["add", "-A"]);
+    let blob = repo.git(&["rev-parse", ":a.txt"]);
+    repo.git(&["commit", "-m", "a"]);
+    let record = format!("barrage unfinished 1\0switch\0{0}\0{0}", blob.trim());
     std::fs::write(repo.work.path().join(".git/barrage-unfinished"), record).unwrap();
     repo.write("own.txt", b"mine\n");
     let (state, _) = open(&repo).await;

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AffectedFile, FileState, GitCli, GitError, GitErrorKind,
     cli::{LONG_OPERATION_TIMEOUT, QUIET_FETCH},
-    unfinished::Versions,
+    unfinished::{ABSENT, Versions},
 };
 
 /// Most file names a message lists.
@@ -110,6 +110,16 @@ impl GitCli {
         let what = format!("git {}", update.operation);
         let from = self.head_or_empty(cancel).await?;
         let mut record = self.load_record();
+        if self.is_lock_left(&record) {
+            // git would refuse as well, but the record has to stay.
+            return Err(GitError::specific(
+                GitErrorKind::IndexLocked,
+                format!(
+                    "an earlier {} was killed and left `index.lock` in the git directory",
+                    record.operation
+                ),
+            ));
+        }
         let earlier = record.files.clone();
         update.operation.clone_into(&mut record.operation);
         record.running = update.to.map(|to| (from.clone(), to.to_owned()));
@@ -146,10 +156,11 @@ impl GitCli {
                 .await?;
             // Without a record a file could be a person's deletion or half of
             // their work, so then everything has to be the incoming version.
+            // What the record holds was compared with it just before.
             let is_ours = if earlier.is_empty() {
                 !old.is_empty() && old.iter().all(|f| f.state == FileState::Incoming)
             } else {
-                old.iter().any(AffectedFile::is_left_over)
+                old.iter().any(|f| earlier.contains_key(&f.path))
             };
             if error.kind() != GitErrorKind::WouldOverwrite || !is_ours {
                 return Err(error);
@@ -158,10 +169,9 @@ impl GitCli {
             return Err(GitError::about(
                 GitErrorKind::PartlyUpdated,
                 format!(
-                    "files left by an earlier attempt are in the way of the {}.{} git said: {}",
+                    "files left by an earlier attempt are in the way of the {}.{}",
                     update.operation,
-                    name_left_over(&old),
-                    error.user_message()
+                    name_left_over(&old)
                 ),
                 old,
             ));
@@ -182,6 +192,9 @@ impl GitCli {
         let reason = if blocked.is_empty() {
             result
                 .err()
+                .map(GitError::from)
+                // There git advises to commit or stash, the opposite of this.
+                .filter(|e| e.kind() != GitErrorKind::WouldOverwrite)
                 .map(|e| format!(" git said: {e}"))
                 .unwrap_or_default()
         } else {
@@ -205,6 +218,7 @@ impl GitCli {
                     path,
                     state: FileState::InUse,
                     is_new: false,
+                    staged: false,
                 });
             }
         }
@@ -266,7 +280,8 @@ impl GitCli {
         just_now: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<(AffectedFile, Versions)>, GitError> {
-        let contents = self.contents(changes, cancel).await?;
+        let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
+        let contents = self.contents(&paths, cancel).await?;
         Ok(changes
             .iter()
             .zip(contents)
@@ -274,15 +289,20 @@ impl GitCli {
                 let path = change.path.as_str().to_owned();
                 let mut versions = versions.get(&path)?.clone();
                 if just_now {
-                    versions.seen = content.clone().unwrap_or_default();
+                    versions.seen.clone_from(&content);
                 }
-                let state = content.as_deref().and_then(|c| versions.state_of(c));
+                let state = content
+                    .as_deref()
+                    // Not just now, a deletion may be the person's.
+                    .filter(|c| just_now || *c != ABSENT || versions.seen.is_some())
+                    .and_then(|c| versions.state_of(c));
                 let state = state.unwrap_or(FileState::Unknown);
                 let is_new = change.head_oid.is_none();
                 let file = AffectedFile {
                     path,
                     state,
                     is_new,
+                    staged: change.staged.is_some(),
                 };
                 Some((file, versions))
             })

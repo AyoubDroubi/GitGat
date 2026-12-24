@@ -22,8 +22,11 @@ use crate::{
     output::{Finished, failed, finish, note, reply},
 };
 
+/// Belongs next to this program. See `guard.rs`.
+const GUARD: &str = "barrage-guard";
+
 fn main() -> ExitCode {
-    barrage_process::supervise_if_asked();
+    barrage_process::supervise_with_guard(GUARD);
     std::panic::set_hook(Box::new(|info| {
         note(&format!("{}\n", barrage_process::redact(&info.to_string())));
     }));

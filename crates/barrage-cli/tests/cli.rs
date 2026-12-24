@@ -1150,3 +1150,380 @@ fn unstaging_all_of_a_case_only_rename_keeps_the_files() {
         "{files}"
     );
 }
+
+// ---- what a stopped switch or pull leaves, however it stopped -------------
+
+/// A filter that takes long enough to stop git in the middle.
+const SLOW: &str = "sh -c 'echo > .git/started; sleep 20; cat'";
+
+/// Starts `args` in a [`with_filter`] repository and kills it half way.
+fn killed_half_way(args: &[&str]) -> TestRepo {
+    let repo = with_filter(SLOW);
+    repo.git(&["push", "origin", "side:main"]);
+    let mut child = command(&repo, args).spawn().unwrap();
+    wait_for(&repo.work.path().join(".git/started"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    repo
+}
+
+fn unlock(repo: &TestRepo) {
+    let _ = std::fs::remove_file(repo.work.path().join(".git/index.lock"));
+}
+
+fn file<'a>(files: &'a Value, path: &str) -> &'a Value {
+    let found = files
+        .as_array()
+        .and_then(|l| l.iter().find(|f| f["path"] == path));
+    found.unwrap_or_else(|| panic!("{path} is not in {files}"))
+}
+
+fn text(repo: &TestRepo, args: &[&str]) -> String {
+    let out = finish(command(repo, args));
+    String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+}
+
+#[test]
+fn a_half_written_file_is_never_taken_for_an_own_edit() {
+    for args in [&["switch", "side"][..], &["pull"]] {
+        let repo = killed_half_way(args);
+        unlock(&repo);
+        // What git leaves when it dies while it writes: a part.
+        repo.write("a.txt", b"si");
+        repo.write("d/03.txt", b"s");
+        repo.write("own.txt", b"mine");
+        let s = ok(&repo, &["status"]);
+        let files = &s["unfinished"]["files"];
+        assert_eq!(file(files, "a.txt")["state"], "unknown");
+        assert_eq!(file(files, "d/03.txt")["state"], "unknown");
+        assert_eq!(file(files, "d/03.txt")["isNew"], true);
+        assert!(!files.to_string().contains("own.txt"));
+        assert!(text(&repo, &["status"]).contains("a.txt (look at it first)"));
+        let (_, doc) = run(&repo, args);
+        assert_eq!(doc["error"]["code"], "partly_updated", "{doc}");
+        assert_eq!(file(&doc["error"]["files"], "a.txt")["state"], "unknown");
+
+        // Staged after all, it is still named, and once more on the commit.
+        let staged = ok(&repo, &["stage", "--all"]);
+        assert_eq!(file(&staged["leftOver"], "a.txt")["staged"], true);
+        assert_eq!(file(&staged["leftOver"], "d/03.txt")["state"], "unknown");
+        assert!(!staged["leftOver"].to_string().contains("own.txt"));
+        let (exit, doc) = run(&repo, &["commit", "-m", "x"]);
+        let error = &doc["error"];
+        assert_eq!((exit, &error["code"]), (3, &"left_over_staged".into()));
+        assert_eq!(file(&error["files"], "a.txt")["state"], "unknown");
+        ok(&repo, &["commit", "-m", "x", "--with-left-over"]);
+        assert!(ok(&repo, &["status"])["unfinished"].is_null());
+    }
+}
+
+#[test]
+fn an_edit_made_after_the_stop_was_seen_is_the_persons_own() {
+    let repo = killed_half_way(&["switch", "side"]);
+    unlock(&repo);
+    repo.write("a.txt", b"si");
+    ok(&repo, &["status"]);
+    repo.write("a.txt", b"my own edit\n");
+    let s = ok(&repo, &["status"]);
+    assert!(!s["unfinished"].to_string().contains("a.txt"), "{s}");
+}
+
+#[test]
+fn a_lock_a_killed_git_left_is_named() {
+    let repo = killed_half_way(&["switch", "side"]);
+    assert!(repo.work.path().join(".git/index.lock").exists());
+    let s = ok(&repo, &["status"]);
+    assert_eq!(s["unfinished"]["indexLockLeft"], true, "{s}");
+    assert_eq!(
+        file(&s["unfinished"]["files"], "a.txt")["state"],
+        "incoming"
+    );
+    assert!(text(&repo, &["status"]).contains("index.lock"));
+    // Commands that fail because of it do not make it forgotten. This switch
+    // finds no tracked file changed, only half of a new one.
+    repo.write("a.txt", b"main\n");
+    repo.write("d/03.txt", b"s");
+    fails(&repo, &["stage", "d/03.txt"], 1, "index_locked");
+    fails(&repo, &["switch", "side"], 1, "index_locked");
+    fails(&repo, &["pull"], 1, "index_locked");
+    let s = ok(&repo, &["status"]);
+    assert_eq!(s["unfinished"]["indexLockLeft"], true, "{s}");
+    unlock(&repo);
+    // Of all it left, only the half file is in the way.
+    std::fs::remove_file(repo.work.path().join(".gitattributes")).unwrap();
+    for entry in std::fs::read_dir(repo.work.path().join("d")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "03.txt" {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let s = ok(&repo, &["status"]);
+    assert_eq!(s["unfinished"]["indexLockLeft"], false);
+    assert_eq!(
+        file(&s["unfinished"]["files"], "d/03.txt")["state"],
+        "unknown"
+    );
+    // The switch names it, too, instead of advising to commit it.
+    fails(&repo, &["switch", "side"], 3, "partly_updated");
+}
+
+/// Does for every file exactly what the advice says.
+fn follow_the_advice(repo: &TestRepo, files: &Value) {
+    for f in files.as_array().unwrap() {
+        let path = f["path"].as_str().unwrap();
+        if f["staged"] == true {
+            ok(repo, &["unstage", path]);
+        }
+        if f["isNew"] == true {
+            std::fs::remove_file(repo.work.path().join(path)).unwrap();
+        } else {
+            repo.git(&["restore", "--", path]);
+        }
+    }
+}
+
+#[test]
+fn the_advice_works_for_staged_leftovers() {
+    let repo = with_filter("false");
+    run(&repo, &["switch", "side"]);
+    let staged = ok(&repo, &["stage", "a.txt", "d/00.txt"]);
+    assert_eq!(file(&staged["leftOver"], "a.txt")["state"], "incoming");
+    assert_eq!(file(&staged["leftOver"], "d/00.txt")["isNew"], true);
+    assert!(text(&repo, &["stage", "d/01.txt"]).contains("not your change"));
+    let shown = text(&repo, &["status"]);
+    assert!(
+        shown.contains("a.txt (unstage it, then restore it)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("d/00.txt (unstage it, then delete it)"),
+        "{shown}"
+    );
+    assert!(shown.contains("d/02.txt (delete it)"), "{shown}");
+    let (_, doc) = run(&repo, &["switch", "side"]);
+    let error = &doc["error"];
+    assert!(error["hint"].as_str().unwrap().contains("barrage unstage"));
+    follow_the_advice(&repo, &error["files"]);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(ok(&repo, &["status"])["unfinished"].is_null());
+}
+
+#[test]
+fn a_staged_leftover_is_recognised_under_an_edit_on_the_disk() {
+    let repo = with_filter("false");
+    run(&repo, &["switch", "side"]);
+    ok(&repo, &["stage", "a.txt"]);
+    repo.write("a.txt", b"my own edit\n");
+    let s = ok(&repo, &["status"]);
+    let a = file(&s["unfinished"]["files"], "a.txt");
+    assert_eq!(
+        (&a["state"], &a["staged"]),
+        (&"unknown".into(), &true.into())
+    );
+    let (_, doc) = run(&repo, &["commit", "-m", "x"]);
+    assert_eq!(doc["error"]["code"], "left_over_staged", "{doc}");
+    assert_eq!(doc["error"]["files"].as_array().unwrap().len(), 1);
+
+    // The other way round, the commit takes only the person's own work.
+    let repo = with_filter("false");
+    run(&repo, &["switch", "side"]);
+    repo.write("a.txt", b"my own edit\n");
+    ok(&repo, &["stage", "a.txt"]);
+    ok(&repo, &["commit", "-m", "x"]);
+}
+
+#[test]
+fn plain_git_may_finish_the_job() {
+    let repo = with_filter("false");
+    run(&repo, &["switch", "side"]);
+    repo.git(&["config", "filter.f.smudge", "cat"]);
+    repo.git(&["config", "filter.f.clean", "cat"]);
+    repo.git(&["clean", "-fdq"]);
+    repo.git(&["switch", "-f", "side"]);
+    assert!(ok(&repo, &["status"])["unfinished"].is_null());
+    assert!(!repo.work.path().join(".git/barrage-unfinished").exists());
+    // Going back to the old content is a decision now, not a leftover.
+    repo.write("a.txt", b"main\n");
+    assert!(ok(&repo, &["status"])["unfinished"].is_null());
+}
+
+#[test]
+fn a_useless_record_does_no_harm() {
+    let repo = with_filter("cat");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let gone = "1".repeat(40);
+    repo.write("a.txt", b"edit\n");
+    for (from, to) in [
+        (head.trim(), gone.as_str()),
+        (&gone, head.trim()),
+        ("--output=pwned", head.trim()),
+        (head.trim(), "--output=pwned"),
+        ("HEAD", "side"),
+    ] {
+        let record = format!("barrage unfinished 1\0switch\0{from}\0{to}");
+        std::fs::write(repo.work.path().join(".git/barrage-unfinished"), record).unwrap();
+        let s = ok(&repo, &["status"]);
+        assert!(s["unfinished"].is_null(), "{from} {to}: {s}");
+        assert!(!repo.work.path().join("pwned").exists());
+        ok(&repo, &["stage", "a.txt"]);
+        ok(&repo, &["unstage", "a.txt"]);
+    }
+    // Ids git has, but not of commits: that is said, and nothing fails.
+    let blob = repo.git(&["rev-parse", "HEAD:a.txt"]);
+    let record = format!("barrage unfinished 1\0switch\0{0}\0{0}", blob.trim());
+    std::fs::write(repo.work.path().join(".git/barrage-unfinished"), record).unwrap();
+    let s = ok(&repo, &["status"]);
+    assert!(s["unfinished"].is_null() && s["unfinishedError"].is_string());
+    ok(&repo, &["stage", "a.txt"]);
+    ok(&repo, &["commit", "-m", "x"]);
+}
+
+#[test]
+fn nobody_is_told_to_commit_or_stash_leftovers() {
+    let repo = with_filter("false");
+    repo.git(&["push", "origin", "side:main"]);
+    run(&repo, &["pull"]);
+    let (_, doc) = run(&repo, &["pull"]);
+    assert_eq!(doc["error"]["code"], "partly_updated", "{doc}");
+    let said = doc["error"]["message"].as_str().unwrap().to_lowercase();
+    for wrong in ["stash", "commit your changes", "move or remove"] {
+        assert!(!said.contains(wrong), "{said}");
+    }
+}
+
+// ---- killing barrage in every way -----------------------------------------
+
+/// A copy with a name of its own, so that it can be killed by name; with the
+/// guard, as installed, or alone in its folder.
+#[cfg(windows)]
+struct Copied {
+    dir: tempfile::TempDir,
+    name: String,
+}
+
+#[cfg(windows)]
+impl Copied {
+    fn new(with_guard: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unique = dir.path().file_name().unwrap().to_string_lossy();
+        let name = format!("brg-{}.exe", unique.trim_start_matches('.'));
+        let built = Path::new(env!("CARGO_BIN_EXE_barrage"));
+        std::fs::copy(built, dir.path().join(&name)).unwrap();
+        if with_guard {
+            let guard = built.with_file_name("barrage-guard.exe");
+            std::fs::copy(guard, dir.path().join("barrage-guard.exe")).unwrap();
+        }
+        Self { dir, name }
+    }
+
+    fn command(&self, repo: &TestRepo, args: &[&str]) -> Command {
+        let like = command(repo, args);
+        let mut c = Command::new(self.dir.path().join(&self.name));
+        c.args(args)
+            .current_dir(repo.work.path())
+            .envs(like.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+
+    /// Starts a commit whose hook runs for three seconds.
+    fn commit(&self, repo: &TestRepo) -> std::process::Child {
+        let started = repo.work.path().join(".git/started");
+        let _ = std::fs::remove_file(&started);
+        let child = self.command(repo, &["commit", "-m", "x"]).spawn().unwrap();
+        wait_for(&started);
+        child
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", &self.name])
+            .output();
+    }
+}
+
+#[cfg(windows)]
+fn with_slow_hook() -> TestRepo {
+    let repo = TestRepo::new();
+    pre_commit(&repo, "echo > .git/started; sleep 3");
+    repo.write("a.txt", b"1");
+    ok(&repo, &["stage", "a.txt"]);
+    repo
+}
+
+#[cfg(windows)]
+#[test]
+fn killing_barrage_by_name_stops_git_every_time() {
+    let repo = with_slow_hook();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    for with_guard in [false, true] {
+        let copy = Copied::new(with_guard);
+        for _ in 0..4 {
+            let mut child = copy.commit(&repo);
+            let killed = Command::new("taskkill")
+                .args(["/F", "/IM", &copy.name])
+                .output()
+                .unwrap();
+            assert!(killed.status.success());
+            child.wait().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            unlock(&repo);
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), before, "{with_guard}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn killing_only_the_watcher_never_leaves_git_running_unwatched() {
+    let repo = with_slow_hook();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    {
+        let copy = Copied::new(true);
+        let mut child = copy.commit(&repo);
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | ? {{ $_.CommandLine -match 'barrage-supervise' }} | % {{ Stop-Process -Force -Id $_.ProcessId; $_.ProcessId }}",
+            child.id()
+        );
+        let killed = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(!killed.stdout.is_empty(), "no watcher found");
+        assert!(!child.wait().unwrap().success());
+        unlock(&repo);
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    }
+}
+
+/// Without the guard git's file watcher ends with barrage. What must not happen
+/// is that whoever reads the output waits for it.
+#[cfg(windows)]
+#[test]
+fn a_barrage_without_its_guard_never_waits_for_a_background_program() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "core.fsmonitor", "true"]);
+    pre_commit(&repo, "sleep 30 </dev/null >/dev/null 2>&1 &");
+    repo.write("a.txt", b"1");
+    let copy = Copied::new(false);
+    let start = Instant::now();
+    for args in [&["stage", "a.txt"][..], &["commit", "-m", "x"], &["pull"]] {
+        let mut c = copy.command(&repo, args);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let out = finish(c);
+        assert!(out.status.success(), "{args:?}");
+    }
+    assert!(start.elapsed() < Duration::from_secs(25), "it waited");
+    let mut doctor = copy.command(&repo, &["doctor"]);
+    doctor.stdout(Stdio::piped());
+    let out = finish(doctor);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("barrage-guard"));
+    repo.git(&["fsmonitor--daemon", "stop"]);
+}

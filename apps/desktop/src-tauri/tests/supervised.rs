@@ -11,7 +11,7 @@ use std::{
 fn supervised(args: &[&str], cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_barrage-gate"));
     command
-        .args(["--barrage-supervise", "-"])
+        .args(["--barrage-supervise", "stay", "WORD", "-"])
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -44,7 +44,11 @@ fn it_runs_the_command_and_passes_on_output_and_exit_code() {
     assert!(out.stdout.starts_with(b"git version"));
     let out = finish(supervised(&["git", "rev-parse", "HEAD"], dir.path()));
     assert_eq!(out.status.code(), Some(128));
-    assert!(!out.stderr.is_empty());
+    assert!(out.stderr.starts_with(b"fatal: "));
+    // So the app knows the end and the exit code while the supervisor stays.
+    for output in [&out.stdout, &out.stderr] {
+        assert!(output.ends_with(b"\0barrage-end WORD 128\n"));
+    }
 }
 
 #[test]

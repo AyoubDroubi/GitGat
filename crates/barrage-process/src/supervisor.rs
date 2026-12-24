@@ -3,68 +3,105 @@
 //!
 //! Windows can kill a job when its last handle closes, but that also happens
 //! after the command ended well, and then hits those programs. The limit can
-//! only be lifted again through an `unsafe` call. So a copy of this program
-//! stands in between: it runs the command in a job of its own and holds one end
-//! of a pipe. When the pipe breaks, this process is gone, and the copy stops
-//! the job. When the command ends by itself, the copy just ends as well.
+//! only be lifted again through an `unsafe` call. So a second program stands in
+//! between: it runs the command in a job of its own and holds one end of a
+//! pipe. When the pipe breaks, this process is gone, and it stops the job.
+//!
+//! Killing by name can hit both at once if they have the same name. A copy of
+//! this program therefore lets Windows kill the job together with it, and stays
+//! until everything in the job has ended. A guard has a name of its own and
+//! just ends with the command. If only the supervisor is killed, this process
+//! stops the command (see [`crate::ProcessError::Unwatched`]).
 
 use std::{
     ffi::{OsStr, OsString},
-    io::Read as _,
-    path::{Path, PathBuf},
+    io::{Read as _, Write as _},
+    path::PathBuf,
     process::Stdio,
     sync::OnceLock,
 };
 
-use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject};
+use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
 use tokio::{io::AsyncWriteExt as _, sync::oneshot};
 
-use crate::CREATE_NO_WINDOW;
+use crate::{
+    CREATE_NO_WINDOW,
+    supervision::{FLAG, LEAVE, STAY, Supervision, end_line},
+};
 
-/// Followed by the number of bytes meant for the command's stdin (`-` if it
-/// has none), the command and its arguments.
-const FLAG: &str = "--barrage-supervise";
-const NO_STDIN: &str = "-";
 const NOT_STARTED: i32 = 127;
 
-/// This program, once it is known to understand [`FLAG`].
-static SELF: OnceLock<PathBuf> = OnceLock::new();
+/// The program that watches, which has to understand [`FLAG`], and its mode.
+static WATCHER: OnceLock<(PathBuf, &'static str)> = OnceLock::new();
 
-pub(crate) fn program() -> Option<&'static Path> {
-    SELF.get().map(PathBuf::as_path)
+pub(crate) fn supervision() -> Option<Supervision> {
+    let (program, mode) = WATCHER.get()?;
+    Some(Supervision::new(program.clone(), mode))
 }
 
-pub(crate) fn arguments(program: &Path, args: &[OsString], stdin: Option<usize>) -> Vec<OsString> {
-    let stdin = stdin.map_or_else(|| NO_STDIN.to_owned(), |len| len.to_string());
-    [FLAG.into(), stdin.into(), program.into()]
-        .into_iter()
-        .chain(args.iter().cloned())
-        .collect()
+pub(crate) fn use_guard(name: &str) {
+    if let Some(guard) = guard(name) {
+        let _ = WATCHER.set((guard, LEAVE));
+    }
+}
+
+pub(crate) fn guard(name: &str) -> Option<PathBuf> {
+    let guard = std::env::current_exe().ok()?.with_file_name(name);
+    let guard = guard.with_extension("exe");
+    guard.is_file().then_some(guard)
 }
 
 pub(crate) fn run_if_asked() {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(FLAG)) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = SELF.set(exe);
+        if let Ok(own) = std::env::current_exe() {
+            let _ = WATCHER.set((own, STAY));
         }
         return;
     }
-    let stdin = args.next().and_then(|len| len.to_str()?.parse().ok());
+    let mut text = || args.next()?.into_string().ok();
+    let (Some(mode), Some(word), Some(stdin)) = (text(), text(), text()) else {
+        std::process::exit(NOT_STARTED)
+    };
     let code = match args.next() {
-        Some(program) => supervise(&program, args.collect(), stdin),
+        Some(program) => supervise(
+            &program,
+            args.collect(),
+            stdin.parse().ok(),
+            &word,
+            mode != LEAVE,
+        ),
         None => NOT_STARTED,
     };
     std::process::exit(code)
 }
 
-fn supervise(program: &OsStr, args: Vec<OsString>, stdin: Option<usize>) -> i32 {
+/// Tells the parent that the command has ended.
+fn report(word: &str, code: i32) -> i32 {
+    let line = end_line(word, code);
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let _ = out.write_all(&line).and_then(|()| out.flush());
+    let _ = err.write_all(&line).and_then(|()| err.flush());
+    code
+}
+
+fn supervise(
+    program: &OsStr,
+    args: Vec<OsString>,
+    stdin: Option<usize>,
+    word: &str,
+    stay: bool,
+) -> i32 {
+    let not_started = |e: &std::io::Error| {
+        eprintln!("cannot start `{}`: {e}", program.display());
+        report(word, NOT_STARTED)
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
-        Err(e) => return not_started(program, &e),
+        Err(e) => return not_started(&e),
     };
     runtime.block_on(async {
         let mut command = CommandWrap::with_new(program, |command| {
@@ -75,11 +112,16 @@ fn supervise(program: &OsStr, args: Vec<OsString>, stdin: Option<usize>) -> i32 
             });
         });
         command.wrap(CreationFlags(CREATE_NO_WINDOW));
+        if stay {
+            command.wrap(KillOnDrop);
+        }
         command.wrap(JobObject);
         let mut child = match command.spawn() {
             Ok(child) => child,
-            Err(e) => return not_started(program, &e),
+            Err(e) => return not_started(&e),
         };
+        // Whoever stays must not keep the folder from being removed.
+        let _ = std::env::set_current_dir(std::env::temp_dir());
 
         let (send_input, input) = oneshot::channel();
         let (send_alone, alone) = oneshot::channel();
@@ -108,14 +150,15 @@ fn supervise(program: &OsStr, args: Vec<OsString>, stdin: Option<usize>) -> i32 
             status = child.inner_mut().wait() => status.ok().and_then(|s| s.code()),
             _ = alone => None,
         };
-        ended.unwrap_or_else(|| {
+        let Some(code) = ended else {
             let _ = child.start_kill();
-            1
-        })
+            return 1;
+        };
+        report(word, code);
+        if stay {
+            // This also waits for the rest of the job.
+            let _ = child.wait().await;
+        }
+        code
     })
-}
-
-fn not_started(program: &OsStr, e: &std::io::Error) -> i32 {
-    eprintln!("cannot start `{}`: {e}", program.display());
-    NOT_STARTED
 }

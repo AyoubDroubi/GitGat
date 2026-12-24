@@ -58,6 +58,20 @@ fn failed(name: &'static str, e: impl Into<Failure>) -> Check {
     }
 }
 
+fn guard() -> Check {
+    if barrage_process::has_guard(crate::GUARD) {
+        return check("guard", State::Ok, "git ends when barrage is killed");
+    }
+    Check {
+        hint: Some("Keep `barrage.exe` and `barrage-guard.exe` in the same folder."),
+        ..check(
+            "guard",
+            State::Warning,
+            "`barrage-guard.exe` is missing: programs that git leaves running, such as gpg-agent, end with each barrage command",
+        )
+    }
+}
+
 /// Never fails itself: what is wrong is the answer.
 pub async fn doctor(dir: &Path, cancel: &CancellationToken) -> Box<dyn Reply> {
     let mut checks = vec![
@@ -87,6 +101,7 @@ pub async fn doctor(dir: &Path, cancel: &CancellationToken) -> Box<dyn Reply> {
             }
         }
     }
+    checks.push(guard());
     checks.push(check(
         "keeper",
         State::Skipped,

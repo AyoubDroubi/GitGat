@@ -191,6 +191,22 @@ describe("files left by a switch or pull that did not finish", () => {
   });
 });
 
+describe("a killed switch that left index.lock", () => {
+  it("is named, with and without files", async () => {
+    await openIn("switch-stopped");
+    const left = changes.view!.unfinished!;
+    const { getByRole } = render(Changes);
+    const notice = () => text(getByRole("status", { name: "Unfinished switch" }))!;
+    expect(notice()).not.toContain("index.lock");
+    changes.view = { ...changes.view!, unfinished: { ...left, indexLockLeft: true } };
+    await waitFor(() => expect(notice()).toContain("It left the file index.lock"));
+    expect(notice()).toContain("files are not in place");
+    changes.view = { ...changes.view!, unfinished: { ...left, files: [], indexLockLeft: true } };
+    await waitFor(() => expect(notice()).not.toContain("in place"));
+    expect(notice()).toContain("If no other git program is running, delete it.");
+  });
+});
+
 describe("one file left by a switch", () => {
   it("is spoken of as one, in the notice and the dialog", async () => {
     await openIn("switch-stopped");

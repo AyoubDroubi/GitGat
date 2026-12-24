@@ -26,10 +26,16 @@
     <Icon name="alert" size={16} />
     <div class="text">
       <strong>
-        A {unfinished.operation} did not finish: {files.length}
-        {one ? "file is" : "files are"} not in place
+        A {unfinished.operation} did not finish{#if files.length > 0}: {files.length}
+          {one ? "file is" : "files are"} not in place{/if}
       </strong>
-      <span>
+      {#if unfinished.indexLockLeft}
+        <span>
+          It left the file index.lock in the .git folder, and git changes nothing until that is gone. If no other git
+          program is running, delete it.
+        </span>
+      {/if}
+      {#if files.length > 0}<span>
         {one ? "It is marked below. Committing it" : "They are marked below. Committing them"} would undo or repeat somebody's
         work.
         {leftOverAdvice(files).join(" ")}
@@ -41,7 +47,7 @@
         {:else if changes.stagedLeftOver > 0}
           {changes.stagedLeftOver === 1 ? "1 of them is staged: unstage it" : `${changes.stagedLeftOver} of them are staged: unstage those`} first.
         {/if}
-      </span>
+      </span>{/if}
       {#if restorable.length > 0}
         <button type="button" class="action" disabled={changes.busy} onclick={() => onrestore(restorable)}>
           Restore {restorable.length === 1 ? "1 file" : `${restorable.length} files`}…

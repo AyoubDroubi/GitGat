@@ -77,7 +77,13 @@ pub enum Command {
     /// Take changes out of the next commit; the files keep their contents
     Unstage(Paths),
     /// Commit what is staged. Needs --message or --message-file
-    Commit(Message),
+    Commit {
+        #[command(flatten)]
+        message: Message,
+        /// Commit files that a stopped switch or pull left, too. Refused without it
+        #[arg(long)]
+        with_left_over: bool,
+    },
     /// Switch to another branch. Refused while tracked files have changes
     Switch {
         /// Branch name; one that exists only on origin is created and tracked

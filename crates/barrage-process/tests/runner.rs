@@ -484,3 +484,88 @@ async fn a_background_program_outlives_a_command_that_ends_with_its_parent() {
     kill_pid(pid);
     assert!(alive, "background program was killed");
 }
+
+/// A program that watches over its command with a copy of itself, as the app
+/// does. It has a name of its own, so that it can be killed by name.
+#[cfg(windows)]
+struct Watched {
+    dir: tempfile::TempDir,
+    name: String,
+}
+
+#[cfg(windows)]
+impl Watched {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unique = dir.path().file_name().expect("name").to_string_lossy();
+        let name = format!("brh-{}.exe", unique.trim_start_matches('.'));
+        std::fs::copy(helper(), dir.path().join(&name)).expect("copy");
+        Self { dir, name }
+    }
+
+    fn exe(&self) -> PathBuf {
+        self.dir.path().join(&self.name)
+    }
+
+    /// Starts the helper in `mode` under it. Returns the pid file as well.
+    fn start(&self, mode: &str, ms: &str) -> (std::process::Child, PathBuf) {
+        let pidfile = self.dir.path().join("pid");
+        let _ = std::fs::remove_file(&pidfile);
+        let child = std::process::Command::new(self.exe())
+            .arg("watched")
+            .arg(helper())
+            .args([mode, ms])
+            .arg(&pidfile)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start");
+        (child, pidfile)
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_app_killed_by_name_takes_its_command_along() {
+    let app = Watched::new();
+    for _ in 0..6 {
+        let (mut child, pidfile) = app.start("sleep", "20000");
+        let pid = wait_for_pid(&pidfile).await;
+        let killed = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", &app.name])
+            .output()
+            .expect("taskkill");
+        assert!(killed.status.success());
+        child.wait().expect("wait");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let alive = pid_exists(pid);
+        if alive {
+            kill_pid(pid);
+        }
+        assert!(!alive, "the command goes on");
+    }
+}
+
+/// The app knows the result at once; the watching copy stays with what the
+/// command left running, and leaves with it.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_app_does_not_wait_for_what_its_command_left_running() {
+    use std::io::{BufRead as _, Read as _};
+    let app = Watched::new();
+    let (mut child, pidfile) = app.start("detach", "4000");
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    out.read_line(&mut line).expect("read");
+    assert_eq!(line.trim(), "ended: Ok((0, false))");
+    let pid = wait_for_pid(&pidfile).await;
+    assert!(child.wait().expect("wait").success());
+    assert!(pid_exists(pid), "background program was killed");
+    // The copy holds the pipe as long as it stays.
+    out.read_to_string(&mut line).expect("read");
+    assert!(!pid_exists(pid));
+    let started = Instant::now();
+    while std::fs::remove_file(app.exe()).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "still there");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

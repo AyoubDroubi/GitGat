@@ -29,12 +29,17 @@ export interface AffectedFile {
   state: FileState;
   /** Not in the checked-out commit: put right by deleting it, not by restoring it. */
   isNew: boolean;
+  /** A commit would take it: it has to be unstaged before it can be put right. */
+  staged?: boolean;
 }
 
 /** What a switch or pull that did not finish left in the folder. */
 export interface Unfinished {
   operation: string;
+  /** Can be empty while `indexLockLeft` is set. */
   files: AffectedFile[];
+  /** It was killed and left `index.lock`: git refuses every change until that is removed. */
+  indexLockLeft?: boolean;
 }
 
 // ---- repo.rs -------------------------------------------------------------

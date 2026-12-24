@@ -6,6 +6,8 @@
 //! helpers such as `git-remote-https` and `git-lfs`.
 
 mod redact;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod supervision;
 #[cfg(windows)]
 mod supervisor;
 
@@ -25,6 +27,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub use redact::{mask_address, redact};
+use supervision::{End, Supervision};
 
 /// Environment forced on every child. Applied after caller-supplied variables
 /// so a caller can never re-enable prompts.
@@ -145,8 +148,10 @@ impl CommandSpec {
     ///
     /// What the command leaves running when it ends by itself is left alone.
     /// Windows: the whole process tree is killed. That needs
-    /// [`supervise_if_asked`] in `main`; without it, programs the command left
-    /// running are killed too, but only when this process ends. Linux: the
+    /// [`supervise_if_asked`] or a guard; without one, programs the command left
+    /// running are killed too, but only when this process ends. If only the
+    /// supervisor ends, the command is killed and the result is
+    /// [`ProcessError::Unwatched`]. Linux: the
     /// command itself gets `SIGTERM`; its helpers end with their pipes.
     /// Elsewhere this has no effect.
     #[must_use]
@@ -162,13 +167,43 @@ impl CommandSpec {
     }
 }
 
-/// Call this first in `main` of a program that uses
-/// [`CommandSpec::stop_with_parent`]. On Windows the program is started a
-/// second time to watch over each such command. In that copy this function does
-/// the work and never returns.
+/// Call this first in `main` of a program with a window that uses
+/// [`CommandSpec::stop_with_parent`], and of a guard (see
+/// [`supervise_with_guard`]). On Windows the program is started a second time
+/// to watch over each such command. In that copy this function does the work
+/// and never returns.
+///
+/// If the command leaves programs running, the copy stays with them until they
+/// end. So does every pipe this program got as its own output: a program whose
+/// output others read needs a guard.
 pub fn supervise_if_asked() {
     #[cfg(windows)]
     supervisor::run_if_asked();
+}
+
+/// Call this first in `main` of a command-line program that uses
+/// [`CommandSpec::stop_with_parent`]. On Windows the program `name` in the same
+/// folder watches over each such command. It has a name of its own, so killing
+/// this program by name does not hit it, and it does not outlast the command.
+///
+/// Without the guard, what a command leaves running is killed when this program
+/// ends.
+pub fn supervise_with_guard(name: &str) {
+    #[cfg(windows)]
+    supervisor::use_guard(name);
+    #[cfg(not(windows))]
+    let _ = name;
+}
+
+/// `false` if [`supervise_with_guard`] finds no guard of that name but needs it.
+pub fn has_guard(name: &str) -> bool {
+    #[cfg(windows)]
+    return supervisor::guard(name).is_some();
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        true
+    }
 }
 
 /// Captured result of a finished process. `stderr` is already redacted.
@@ -221,6 +256,10 @@ pub enum ProcessError {
     Timeout { after: Duration },
     #[error("process was cancelled")]
     Cancelled,
+    /// The supervisor ended before the command did. The command was killed;
+    /// how far it got is not known.
+    #[error("the program that watches over it was stopped")]
+    Unwatched,
     #[error("{what} failed with exit code {code}: {}", .stderr.trim())]
     Failed {
         what: String,
@@ -230,30 +269,26 @@ pub enum ProcessError {
 }
 
 enum Outcome {
-    Finished(io::Result<std::process::ExitStatus>, Cut),
+    /// The exit code, or `None` if the supervisor ended without giving one.
+    Finished(io::Result<Option<i32>>, Cut),
     TimedOut,
     Cancelled,
 }
 
 /// The program that watches over the command, if there is to be one.
-fn supervisor_of(spec: &CommandSpec) -> Option<&'static std::path::Path> {
+fn supervisor_of(spec: &CommandSpec) -> Option<Supervision> {
     #[cfg(windows)]
     if spec.stop_with_parent {
-        return supervisor::program();
+        return supervisor::supervision();
     }
     let _ = spec;
     None
 }
 
-fn build_command(spec: &CommandSpec) -> CommandWrap {
-    let supervisor = supervisor_of(spec);
-    #[cfg(windows)]
-    let supervised = supervisor.map(|_| {
-        supervisor::arguments(&spec.program, &spec.args, spec.stdin.as_ref().map(Vec::len))
-    });
-    #[cfg(not(windows))]
-    let supervised: Option<Vec<OsString>> = None;
-    let program = supervisor.unwrap_or(&spec.program);
+fn build_command(spec: &CommandSpec, supervisor: Option<&Supervision>) -> CommandWrap {
+    let supervised = supervisor
+        .map(|s| s.arguments(&spec.program, &spec.args, spec.stdin.as_ref().map(Vec::len)));
+    let program = supervisor.map_or(&spec.program, |s| &s.program);
     let mut wrap = CommandWrap::with_new(program, |command| {
         command
             .args(supervised.as_ref().unwrap_or(&spec.args))
@@ -348,6 +383,10 @@ impl Drop for TreeGuard {
 /// inherit our pipe handles even with null stdio).
 const POST_EXIT_IDLE: Duration = Duration::from_millis(500);
 
+/// How long the end of a supervised command may take to arrive once the
+/// supervisor is gone. Then the command counts as unwatched and is killed.
+const END_WAIT: Duration = Duration::from_secs(1);
+
 /// Why reading a pipe stopped before its end; the later ones are worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Cut {
@@ -361,6 +400,9 @@ enum Cut {
 /// Reads `pipe` to EOF into `buf`, or up to the post-exit idle deadline or a
 /// read error.
 ///
+/// With `end` it stops where the supervisor says that the command ended; what
+/// others still write after that is not part of the output.
+///
 /// Note: on Windows tokio reads child pipes with a blocking read on a worker
 /// thread. When we stop at the idle deadline the in-flight read is abandoned
 /// but its thread stays parked until the pipe-holding grandchild exits or
@@ -369,10 +411,14 @@ async fn drain<R: AsyncRead + Unpin>(
     pipe: &mut Option<R>,
     buf: &mut Vec<u8>,
     exited: &CancellationToken,
+    mut end: Option<&mut End>,
 ) -> Cut {
     let Some(pipe) = pipe.as_mut() else {
         return Cut::No;
     };
+    if end.as_ref().is_some_and(|end| end.code.is_some()) {
+        return Cut::No;
+    }
     let idle = tokio::time::sleep(POST_EXIT_IDLE);
     tokio::pin!(idle);
     let mut armed = false;
@@ -382,15 +428,22 @@ async fn drain<R: AsyncRead + Unpin>(
             read = pipe.read_buf(buf) => match read {
                 Ok(0) => return Cut::No,
                 Err(_) => return Cut::ReadFailed,
-                Ok(_) => {
-                    if armed {
+                Ok(read) => {
+                    if let Some(end) = end.as_deref_mut() {
+                        if end.take_from(buf, read) {
+                            return Cut::No;
+                        }
+                        // What the supervisor wrote is here already, so more
+                        // output only says that the command goes on.
+                    } else if armed {
                         idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
                     }
                 }
             },
             () = exited.cancelled(), if !armed => {
                 armed = true;
-                idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
+                let wait = if end.is_some() { END_WAIT } else { POST_EXIT_IDLE };
+                idle.as_mut().reset(tokio::time::Instant::now() + wait);
             }
             () = &mut idle, if armed => return Cut::Idle,
         }
@@ -414,11 +467,11 @@ async fn write_stdin(
     None
 }
 
-fn finish(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: &[u8], cut: Cut) -> Output {
+fn finish(code: i32, stdout: Vec<u8>, stderr: &[u8], cut: Cut) -> Output {
     Output {
         truncated: cut != Cut::No,
         read_failed: cut == Cut::ReadFailed,
-        code: status.code().unwrap_or(-1),
+        code,
         stdout,
         stderr: redact(&String::from_utf8_lossy(stderr)),
     }
@@ -438,7 +491,9 @@ pub async fn run(
     mut spec: CommandSpec,
     cancel: &CancellationToken,
 ) -> Result<Output, ProcessError> {
-    let child = build_command(&spec)
+    // It takes the end of its stdin for the end of this process.
+    let supervisor = supervisor_of(&spec);
+    let child = build_command(&spec, supervisor.as_ref())
         .spawn()
         .map_err(|source| ProcessError::Spawn {
             program: spec.program.display().to_string(),
@@ -448,8 +503,9 @@ pub async fn run(
         child: Some(child),
         armed: true,
     };
-    // A supervisor takes the end of this pipe for the end of this process.
-    let supervised = supervisor_of(&spec).is_some();
+    let supervised = supervisor.is_some();
+    let mut end_out = supervisor.as_ref().map(Supervision::end);
+    let mut end_err = end_out.clone();
 
     let stdin_pipe = guard.child().stdin().take();
     let mut stdout_pipe = guard.child().stdout().take();
@@ -460,61 +516,97 @@ pub async fn run(
     let exited = CancellationToken::new();
 
     let outcome = {
-        let work = async {
-            // Wait for the direct child only; the wrapper's own `wait` would
-            // also wait for every descendant in the job / group.
-            let (status, _pipe, cut_out, cut_err) = tokio::join!(
-                async {
-                    let status = guard.child().inner_mut().wait().await;
-                    exited.cancel();
-                    status
-                },
-                write_stdin(stdin_pipe, stdin_bytes, supervised),
-                drain(&mut stdout_pipe, &mut stdout, &exited),
-                drain(&mut stderr_pipe, &mut stderr, &exited),
+        let output = async {
+            let (cut_out, cut_err) = tokio::join!(
+                drain(&mut stdout_pipe, &mut stdout, &exited, end_out.as_mut()),
+                drain(&mut stderr_pipe, &mut stderr, &exited, end_err.as_mut()),
             );
-            (status, cut_out.max(cut_err))
+            cut_out.max(cut_err)
+        };
+        // Wait for the direct child only; the wrapper's own `wait` would
+        // also wait for every descendant in the job / group.
+        let exit = async {
+            let status = guard.child().inner_mut().wait().await;
+            exited.cancel();
+            status
+        };
+        let input = write_stdin(stdin_pipe, stdin_bytes, supervised);
+        let work = async {
+            if !supervised {
+                let (status, _, cut) = tokio::join!(exit, input, output);
+                return (status.map(|s| Some(s.code().unwrap_or(-1))), cut);
+            }
+            // The output tells when the command has ended. The supervisor may
+            // stay longer, for what the command left running.
+            let watch = async {
+                let _held = tokio::join!(exit, input);
+                std::future::pending().await
+            };
+            let cut = tokio::select! {
+                cut = output => cut,
+                never = watch => never,
+            };
+            (Ok(None), cut)
         };
         tokio::select! {
             biased;
             () = cancel.cancelled() => Outcome::Cancelled,
             () = tokio::time::sleep(spec.timeout) => Outcome::TimedOut,
-            (status, cut) = work => Outcome::Finished(status, cut),
+            (code, cut) = work => Outcome::Finished(code, cut),
         }
     };
 
-    let was_cancelled = matches!(outcome, Outcome::Cancelled);
-    match outcome {
-        Outcome::Finished(status, cut) => {
-            guard.disarm();
-            let status = status.map_err(|source| ProcessError::Io {
-                what: "wait for process".to_owned(),
-                source,
-            })?;
-            Ok(finish(status, stdout, &stderr, cut))
-        }
-        Outcome::Cancelled | Outcome::TimedOut => {
-            // The child may have exited right as the cancel/timeout fired:
-            // report the finished result instead of an error.
-            if let Ok(Some(status)) = guard.child().inner_mut().try_wait() {
+    let failure = match outcome {
+        Outcome::Finished(code, cut) => {
+            let code = code.map_err(|source| {
                 guard.disarm();
-                exited.cancel();
-                let (cut_out, cut_err) = tokio::join!(
-                    drain(&mut stdout_pipe, &mut stdout, &exited),
-                    drain(&mut stderr_pipe, &mut stderr, &exited),
-                );
-                return Ok(finish(status, stdout, &stderr, cut_out.max(cut_err)));
+                ProcessError::Io {
+                    what: "wait for process".to_owned(),
+                    source,
+                }
+            })?;
+            if let Some(code) = code.or_else(|| ended(&end_out, &end_err)) {
+                guard.disarm();
+                return Ok(finish(code, stdout, &stderr, cut));
             }
             kill_tree(&mut guard).await;
-            Err(if was_cancelled {
-                ProcessError::Cancelled
-            } else {
-                ProcessError::Timeout {
-                    after: spec.timeout,
-                }
-            })
+            return Err(ProcessError::Unwatched);
         }
+        Outcome::Cancelled => ProcessError::Cancelled,
+        Outcome::TimedOut => ProcessError::Timeout {
+            after: spec.timeout,
+        },
+    };
+    // The command may have ended right as the cancel/timeout fired: report the
+    // finished result instead of an error.
+    let status = guard.child().inner_mut().try_wait().ok().flatten();
+    if supervised || status.is_none() {
+        kill_tree(&mut guard).await;
     }
+    guard.disarm();
+    exited.cancel();
+    if !supervised && status.is_none() {
+        return Err(failure);
+    }
+    // A supervisor may have said so in output that is not read yet.
+    let (cut_out, cut_err) = tokio::join!(
+        drain(&mut stdout_pipe, &mut stdout, &exited, end_out.as_mut()),
+        drain(&mut stderr_pipe, &mut stderr, &exited, end_err.as_mut()),
+    );
+    let code = if supervised {
+        ended(&end_out, &end_err)
+    } else {
+        status.map(|s| s.code().unwrap_or(-1))
+    };
+    match code {
+        Some(code) => Ok(finish(code, stdout, &stderr, cut_out.max(cut_err))),
+        None => Err(failure),
+    }
+}
+
+/// The exit code, if both pipes were read up to the end of the command.
+fn ended(out: &Option<End>, err: &Option<End>) -> Option<i32> {
+    err.as_ref()?.code.and(out.as_ref()?.code)
 }
 
 /// Kills the job object / process group and reaps the direct child.
@@ -560,15 +652,15 @@ mod tests {
             &mut Some(Broken(false)),
             &mut out,
             &CancellationToken::new(),
+            None,
         )
         .await;
         assert_eq!(out, b"some");
         assert_eq!(cut, Cut::ReadFailed);
-        let status = std::process::ExitStatus::default();
-        let out = finish(status, out, b"", cut);
+        let out = finish(0, out, b"", cut);
         assert!(out.truncated && out.read_failed);
-        let out = finish(status, Vec::new(), b"", Cut::Idle);
+        let out = finish(0, Vec::new(), b"", Cut::Idle);
         assert!(out.truncated && !out.read_failed);
-        assert!(!finish(status, Vec::new(), b"", Cut::No).truncated);
+        assert!(!finish(0, Vec::new(), b"", Cut::No).truncated);
     }
 }

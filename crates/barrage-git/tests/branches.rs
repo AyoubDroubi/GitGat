@@ -1011,16 +1011,25 @@ async fn a_push_may_be_silent_for_longer_than_a_fetch() {
     let cli = repo.cli().await.with_env("GIT_TRACE2_EVENT", &trace);
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(4)).await;
+    let started = || {
+        let trace = std::fs::read_to_string(&trace).unwrap_or_default();
+        let mut lines = trace.lines();
+        lines
+            .find(|l| l.contains(r#""event":"start""#) && l.contains(r#""push""#))
+            .map(str::to_owned)
+    };
+    let watch = async {
+        // However long the machine takes to get there.
+        while started().is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         stop.cancel();
-    });
-    cli.push("main", false, &cancel).await.unwrap_err();
-    let trace = std::fs::read_to_string(trace).unwrap();
-    let push = trace
-        .lines()
-        .find(|l| l.contains(r#""event":"start""#) && l.contains(r#""push""#))
-        .unwrap();
+    };
+    let limit = Duration::from_secs(90);
+    let work = async { tokio::join!(cli.push("main", false, &cancel), watch) };
+    let (result, ()) = tokio::time::timeout(limit, work).await.unwrap();
+    result.unwrap_err();
+    let push = started().unwrap();
     assert!(push.contains("http.lowSpeedTime=300"), "{push}");
     assert!(push.contains("http.lowSpeedLimit=1"), "{push}");
 }
@@ -1146,4 +1155,42 @@ async fn an_own_deletion_is_not_called_a_leftover() {
     let err = cli.pull(&cancel).await.unwrap_err();
     assert_ne!(err.kind().as_str(), "partly_updated", "{err}");
     assert!(err.files().is_empty());
+}
+
+/// Cancelled (a timeout takes the same way), git leaves half of a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_switch_or_pull_leaves_no_file_unnamed() {
+    for pull in [false, true] {
+        let repo = with_failing_filter();
+        repo.git(&[
+            "config",
+            "filter.broken.smudge",
+            "sh -c 'echo > .git/started; sleep 20; cat'",
+        ]);
+        let cli = repo.cli().await;
+        let cancel = CancellationToken::new();
+        let (stop, started) = (cancel.clone(), repo.work.path().join(".git/started"));
+        tokio::spawn(async move {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stop.cancel();
+        });
+        let result = if pull {
+            cli.pull(&cancel).await
+        } else {
+            cli.switch("side", &cancel).await
+        };
+        assert_eq!(code(result), "interrupted");
+        let _ = std::fs::remove_file(repo.work.path().join(".git/index.lock"));
+        repo.write("f.txt", b"si");
+        repo.write("new.txt", b"s");
+        let cancel = CancellationToken::new();
+        let changes = cli.status(&cancel).await.unwrap();
+        let found = cli.unfinished(&changes, &cancel).await.unwrap().unwrap();
+        for (path, is_new) in [("f.txt", false), ("new.txt", true)] {
+            let file = found.files.iter().find(|f| f.path == path).unwrap();
+            assert_eq!((file.state, file.is_new), (FileState::Unknown, is_new));
+        }
+    }
 }

@@ -335,8 +335,8 @@ impl GitCli {
         Ok(run(spec, cancel).await?.ensure_success(what)?)
     }
 
-    /// Runs an index- or worktree-writing operation. A timeout or a
-    /// cancellation anywhere inside it becomes [`GitError::Interrupted`],
+    /// Runs an index- or worktree-writing operation. A timeout, a
+    /// cancellation or the end of the supervisor anywhere inside it becomes [`GitError::Interrupted`],
     /// reporting whether git left `index.lock` behind (killed git never
     /// removes it, and every later index write then fails).
     async fn interruptible<T>(
@@ -346,7 +346,9 @@ impl GitCli {
     ) -> Result<T, GitError> {
         match work.await {
             Err(GitError::Process(
-                source @ (ProcessError::Timeout { .. } | ProcessError::Cancelled),
+                source @ (ProcessError::Timeout { .. }
+                | ProcessError::Cancelled
+                | ProcessError::Unwatched),
             )) => Err(GitError::Interrupted {
                 operation,
                 index_lock_left: index_lock_exists(&self.git_dir),
@@ -609,6 +611,13 @@ impl GitCli {
         if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(GitError::Parse(format!("unexpected HEAD sha `{sha}`")));
         }
+        // What was committed is no leftover any more. The commit exists:
+        // nothing here may report a failure.
+        if self.may_be_unfinished()
+            && let Ok(changes) = self.status(cancel).await
+        {
+            let _ = self.settle(&changes, cancel).await;
+        }
         Ok(sha)
     }
 
@@ -677,7 +686,7 @@ impl GitCli {
     /// The status, if no tracked file has a change (staged, unstaged or
     /// conflicted); untracked files alone are not dirty. Otherwise
     /// `DirtyWorktree`, or `PartlyUpdated` if a switch or pull that did not
-    /// finish left some of the changes.
+    /// finish left some of the changes, or may have.
     async fn require_clean(&self, cancel: &CancellationToken) -> Result<Vec<FileChange>, GitError> {
         let changes = self.status(cancel).await?;
         let (record, mut files) = self.settle(&changes, cancel).await?;
@@ -695,7 +704,7 @@ impl GitCli {
             return Ok(changes);
         }
         let is_dirty = |f: &AffectedFile| dirty.iter().any(|c| c.path.as_str() == f.path);
-        if !files.iter().any(|f| f.is_left_over() && is_dirty(f)) {
+        if !files.iter().any(is_dirty) {
             return Err(GitError::DirtyWorktree);
         }
         for change in &dirty {
@@ -704,6 +713,7 @@ impl GitCli {
                     path: change.path.as_str().to_owned(),
                     state: FileState::Unknown,
                     is_new: change.head_oid.is_none(),
+                    staged: change.staged.is_some(),
                 });
             }
         }

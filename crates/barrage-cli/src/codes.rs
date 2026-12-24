@@ -23,6 +23,7 @@ pub enum Code {
     Busy,
     NoCommits,
     NoRemote,
+    LeftOverStaged,
     RemoteTimeout,
     Io,
     Internal,
@@ -41,6 +42,7 @@ impl Code {
                 Code::Busy,
                 Code::NoCommits,
                 Code::NoRemote,
+                Code::LeftOverStaged,
                 Code::RemoteTimeout,
                 Code::Io,
                 Code::Internal,
@@ -54,6 +56,7 @@ impl Code {
             Code::Busy => "busy",
             Code::NoCommits => "no_commits",
             Code::NoRemote => "no_remote",
+            Code::LeftOverStaged => "left_over_staged",
             Code::RemoteTimeout => "remote_timeout",
             Code::Io => "io",
             Code::Internal => "internal",
@@ -65,6 +68,7 @@ impl Code {
         match self {
             Code::Usage | Code::Git(InvalidInput | InvalidRefName) => USAGE,
             Code::Busy
+            | Code::LeftOverStaged
             | Code::Git(
                 DirtyWorktree
                 | WouldOverwrite
@@ -93,6 +97,9 @@ impl Code {
             Code::Busy => "Wait for the other operation to finish, then run the command again.",
             Code::NoCommits => "Commit something first.",
             Code::NoRemote => "Add a remote named origin to the repository.",
+            Code::LeftOverStaged => {
+                "Take each of `files` out with `barrage unstage <file>`, then commit your own work. Only a person may decide to commit them, with --with-left-over."
+            }
             Code::RemoteTimeout => "The remote did not finish in time. Try again later.",
             Code::Io => "Check that the file exists and can be read or written.",
             Code::Internal => "This is a bug in barrage. Check `barrage status` before you go on.",
@@ -122,10 +129,10 @@ impl Code {
                     "Use the exact name. `barrage branches` and `barrage branches --remote` list them. For a new branch, choose a name that differs in more than case."
                 }
                 FilesInUse => {
-                    "Do not commit these files. Ask the person to close the program that has them open. Then put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, run `git restore -- <file>`, or delete the file if `isNew` is true; leave `inUse` alone; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again."
+                    "Do not commit these files. Ask the person to close the program that has them open. Then put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, first run `barrage unstage <file>` if `staged` is true, then `git restore -- <file>`, or delete the file if `isNew` is true; leave `inUse` alone; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again."
                 }
                 PartlyUpdated => {
-                    "Do not commit these files: that would undo or repeat somebody's work. Put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, run `git restore -- <file>`, or delete the file if `isNew` is true; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again. `barrage status` lists what is left under `unfinished`."
+                    "Do not commit these files: that would undo or repeat somebody's work. Put each of `files` in order by its `state`: for `previous`, `incoming` and `missing`, first run `barrage unstage <file>` if `staged` is true, then `git restore -- <file>`, or delete the file if `isNew` is true; `unknown` may be somebody's work, so a person has to look at it first. Then run the same command again. `barrage status` lists what is left under `unfinished`."
                 }
                 DetachedHead => "No branch is checked out. Switch to one, or name a branch.",
                 UnreferencedCommits => {

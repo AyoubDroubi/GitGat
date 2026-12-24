@@ -6,10 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "barrage"
 
 [[bin]]
 name = "barrage"
 path = "src/main.rs"
+
+# Windows: watches over git, so that it never outlives `barrage`. Belongs in the
+# same folder; see `barrage_process::supervise_with_guard`.
+[[bin]]
+name = "barrage-guard"
+path = "src/guard.rs"
+test = false
 
 [lints]
 workspace = true
