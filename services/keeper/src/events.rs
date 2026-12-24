@@ -8,9 +8,9 @@
 //! lists again.
 //!
 //! A stream is fed by a task of its own, so that it ends on time whether or
-//! not the client reads. Closing the socket of a client that stops reading is
-//! left to connection and write timeouts, settled in Plan 4b before any
-//! deployment.
+//! not the client reads. The socket of a client that stops reading is closed by
+//! the write limit of [`crate::serve`]. A quiet stream only writes a keep-alive
+//! comment now and then, which that limit does not mind.
 //!
 //! Changes made at the same moment can arrive in the other order than they were
 //! committed in. The hub lives in one process, so a change made through another
@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::access::{Access, RepoAccess};
 use crate::auth::Identity;
+use crate::limits::Permit;
 use crate::store::LockRow;
 
 /// Events a slow subscriber can fall behind by before it has to list again.
@@ -197,16 +198,18 @@ impl Watch {
 /// The response of an event stream: `ready`, then the changes of the watched
 /// repository until the watch is over, the hub closes or the response is
 /// dropped. `changes` must have been subscribed before anything the caller is
-/// told is current, and `closed` comes from the same hub.
+/// told is current, and `closed` comes from the same hub. `permit` is held for as
+/// long as the response is.
 pub(crate) fn stream(
     changes: broadcast::Receiver<Arc<Announcement>>,
     closed: impl Future<Output = ()> + Send + 'static,
     watch: Watch,
+    permit: Permit,
 ) -> Response {
     // One event of room: the backlog stays in the hub, where it can be dropped.
     let (body, queued) = mpsc::channel(1);
     tokio::spawn(feed(changes, closed, watch, body));
-    let mut response = Sse::new(events(queued))
+    let mut response = Sse::new(events(queued, permit))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
         .into_response();
     // Asks proxies to pass events on as they come.
@@ -218,12 +221,19 @@ pub(crate) fn stream(
 }
 
 /// `ready`, then whatever the feeding task sends.
-fn events(queued: mpsc::Receiver<Event>) -> impl Stream<Item = Result<Event, Infallible>> {
+fn events(
+    queued: mpsc::Receiver<Event>,
+    permit: Permit,
+) -> impl Stream<Item = Result<Event, Infallible>> {
     let ready = stream::once(async { signal("ready") });
     ready
-        .chain(stream::unfold(queued, |mut queued| async move {
-            queued.recv().await.map(|event| (event, queued))
-        }))
+        .chain(stream::unfold(
+            (queued, permit),
+            |(mut queued, permit)| async move {
+                let event = queued.recv().await?;
+                Some((event, (queued, permit)))
+            },
+        ))
         .map(Ok)
 }
 
@@ -282,6 +292,7 @@ mod tests {
 
     use super::*;
     use crate::access::AccessError;
+    use crate::limits::PerCaller;
 
     struct Reads;
 
@@ -314,7 +325,8 @@ mod tests {
             access: access.clone(),
             recheck: Duration::from_secs(300),
         };
-        let response = stream(hub.subscribe(), hub.closed(), watch);
+        let permit = PerCaller::new(1).take(Uuid::nil()).unwrap();
+        let response = stream(hub.subscribe(), hub.closed(), watch, permit);
         // Kept past a close, to count the receivers.
         let sender = hub.sender().clone().expect("the hub is open");
         // More than the body has room for, so the task is left waiting to send.

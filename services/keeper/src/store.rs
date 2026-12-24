@@ -16,6 +16,9 @@ use uuid::Uuid;
 /// before it, so a stricter server default must not apply.
 const BEGIN: &str = "begin isolation level read committed";
 
+/// Most locks one person may hold in one repository.
+const MAX_HELD: i64 = 20_000;
+
 /// Pool options for the connections that serve requests. The database ends a
 /// statement of theirs after 8 seconds: a change runs on when its request is
 /// gone, and a stuck one must not keep its connection. It also ends a
@@ -95,6 +98,9 @@ pub enum StoreError {
     /// The locks now on paths where a release named another one.
     #[error("some locks are not the ones named")]
     Changed(Vec<LockRow>),
+    /// The actor would hold more than the store allows.
+    #[error("too many locks for one person")]
+    LockLimit,
     /// The cause stays out of the message: it can describe the connection.
     #[error("the lock database is unavailable")]
     Unavailable(#[from] sqlx::Error),
@@ -105,6 +111,7 @@ pub enum StoreError {
 pub struct LockStore {
     pool: PgPool,
     organization_id: String,
+    max_held: i64,
 }
 
 impl LockStore {
@@ -112,13 +119,13 @@ impl LockStore {
         Self {
             pool,
             organization_id,
+            max_held: MAX_HELD,
         }
     }
 
-    /// Succeeds if the database answers.
-    pub async fn ping(&self) -> Result<(), StoreError> {
-        sqlx::query("select 1").execute(&self.pool).await?;
-        Ok(())
+    /// Allows one person `max_held` locks in one repository.
+    pub fn with_max_held(self, max_held: i64) -> Self {
+        Self { max_held, ..self }
     }
 
     /// Fails with [`StoreError::UnknownRepository`] unless the organization
@@ -152,6 +159,9 @@ impl LockStore {
     /// their row but for a new `id` and `confirmed_at`: that they were asked for
     /// again is recorded, and a release that is still under way no longer
     /// matches. Spellings that differ only in case are one path.
+    ///
+    /// Fails with [`StoreError::LockLimit`] if new locks would take the actor
+    /// over the limit. Asking again for what they hold always works.
     pub async fn lock(
         &self,
         repo: Uuid,
@@ -169,6 +179,14 @@ impl LockStore {
         // Dropping the transaction on any early return rolls it back.
         let mut tx = self.pool.begin_with(BEGIN).await?;
         self.require_repository(&mut tx, repo).await?;
+        // One lock request at a time for each person and repository, until the
+        // commit: two could otherwise each miss the other's rows in the count
+        // below. Taken before any row, and by nothing else, so a request that
+        // waits here holds nothing another one needs.
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("{repo}/{}", actor.oid))
+            .execute(&mut *tx)
+            .await?;
 
         // A row is new if it got the id proposed for it: an update makes another.
         // The clock is read once the row is locked, so that a wait counts too.
@@ -230,6 +248,21 @@ impl LockStore {
             .filter(|written| written.is_new)
             .map(|written| written.row.clone())
             .collect();
+        if !new.is_empty() {
+            // Counts the rows just written too.
+            let held: i64 = sqlx::query_scalar(
+                "select count(*) from locks \
+                 where organization_id = $1 and repository_id = $2 and owner_oid = $3",
+            )
+            .bind(&self.organization_id)
+            .bind(repo)
+            .bind(actor.oid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if held > self.max_held {
+                return Err(StoreError::LockLimit);
+            }
+        }
         let ids: Vec<Uuid> = new.iter().map(|row| row.id).collect();
         sqlx::query(
             "insert into audit_events \

@@ -10,14 +10,17 @@ use std::time::Duration;
 
 use barrage_keeper::MIGRATOR;
 use barrage_keeper::access::DenyAll;
-use barrage_keeper::api::{AppState, router};
+use barrage_keeper::api::{AppState, Info, router};
 use barrage_keeper::auth::{AuthError, EntraVerifier, HttpKeySource};
 use barrage_keeper::config::{Config, ConfigError};
 use barrage_keeper::error::{database_cause, hide_panic_text};
 use barrage_keeper::events::EventHub;
+use barrage_keeper::health::Health;
+use barrage_keeper::limits::CallerLimits;
+use barrage_keeper::serve::{Limits, serve};
 use barrage_keeper::store::{LockStore, request_pool_options};
 use sqlx::migrate::MigrateError;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
 use tracing::Level;
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -27,6 +30,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 const MAX_CONNECTIONS: u32 = 10;
 /// How often an open event stream has its access checked again.
 const ACCESS_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// Pause between two health checks of the database.
+const HEALTH_PAUSE: Duration = Duration::from_secs(5);
 /// Short, so that a dead database is answered with 503 and not a long wait.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest a shutdown may take, from the signal to the end of the process.
@@ -79,14 +84,19 @@ fn start_logging() {
 async fn run() -> Result<(), Failure> {
     let config = Config::from_env()?;
     migrate(&config.database_url).await?;
+    let database: PgConnectOptions = config
+        .database_url
+        .parse()
+        .map_err(|error| Failure::Database(database_cause(&error)))?;
     let pool = request_pool_options()
         .max_connections(MAX_CONNECTIONS)
         .acquire_timeout(ACQUIRE_TIMEOUT)
-        .connect(&config.database_url)
+        .connect_with(database.clone())
         .await
         .map_err(|error| Failure::Database(database_cause(&error)))?;
 
     let keys = HttpKeySource::new(config.tenant_id)?;
+    let info = Info::new(config.tenant_id, config.audience.clone());
     let state = AppState {
         store: LockStore::new(pool, config.organization_id),
         verifier: Arc::new(EntraVerifier::new(
@@ -97,22 +107,24 @@ async fn run() -> Result<(), Failure> {
         access: Arc::new(DenyAll),
         events: EventHub::new(),
         access_recheck: ACCESS_RECHECK,
+        limits: CallerLimits::default(),
+        health: Health::watch(database, HEALTH_PAUSE),
+        info,
     };
 
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, config.port)).await?;
     tracing::info!(port = config.port, "listening");
     let events = state.events.clone();
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            // Armed first: nothing after this may keep the process alive, not
-            // even a log line that nobody reads.
-            exit_after(SHUTDOWN_LIMIT);
-            // Open event streams would otherwise hold up the shutdown.
-            events.close();
-            tracing::info!("shutting down");
-        })
-        .await?;
+    let shutdown = async move {
+        shutdown_signal().await;
+        // Armed first: nothing after this may keep the process alive, not even
+        // a log line that nobody reads.
+        exit_after(SHUTDOWN_LIMIT);
+        // Open event streams would otherwise hold up the shutdown.
+        events.close();
+        tracing::info!("shutting down");
+    };
+    serve(listener, router(state), Limits::default(), shutdown).await;
     Ok(())
 }
 

@@ -20,9 +20,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::access::{Access, RepoAccess};
-use crate::auth::{Identity, TokenVerifier};
+use crate::auth::{Identity, SCOPE, TokenVerifier};
 use crate::error::ApiError;
 use crate::events::{self, EventHub, LockEvent, Watch};
+use crate::health::Health;
+use crate::limits::{CallerLimits, Permit};
 use crate::store::{Actor, LockRow, LockStore};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -33,7 +35,8 @@ const MAX_PATH_BYTES: usize = 1024;
 const MAX_TEXT_CHARS: usize = 500;
 /// Longest a lock request may take, reading its body included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Changed only when an existing client could no longer use the API.
+const API_VERSION: u32 = 1;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -43,6 +46,33 @@ pub struct AppState {
     pub events: EventHub,
     /// How often an open event stream has its access checked again.
     pub access_recheck: Duration,
+    pub limits: CallerLimits,
+    pub health: Health,
+    pub info: Info,
+}
+
+/// What a client needs to know before it can sign in. Public, so nothing else
+/// belongs here.
+#[derive(Clone, Serialize)]
+pub struct Info {
+    service: &'static str,
+    api_version: u32,
+    tenant_id: Uuid,
+    audience: String,
+    /// The name of the permission alone, as a token's `scp` holds it.
+    scope: &'static str,
+}
+
+impl Info {
+    pub fn new(tenant_id: Uuid, audience: String) -> Self {
+        Self {
+            service: "barrage-keeper",
+            api_version: API_VERSION,
+            tenant_id,
+            audience,
+            scope: SCOPE,
+        }
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -59,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn(time_limit));
     Router::new()
         .route("/healthz", get(health))
+        .route("/v1/info", get(info))
         .merge(locks)
         .merge(stream)
         .fallback(async || ApiError::NotFound)
@@ -76,6 +107,9 @@ struct Caller {
     bearer: String,
     access: Access,
     repo: Uuid,
+    /// Counts the request against the caller until it is dropped. A change
+    /// takes it along.
+    permit: Permit,
 }
 
 impl Caller {
@@ -95,6 +129,12 @@ impl FromRequestParts<AppState> for Caller {
         let id = Path::<String>::from_request_parts(parts, state).await;
         let bearer = bearer(&parts.headers).ok_or(ApiError::Unauthenticated)?;
         let identity = state.verifier.verify(bearer).await?;
+        // Before anything is asked of another service or read from the body.
+        let permit = state
+            .limits
+            .requests
+            .take(identity.oid)
+            .ok_or(ApiError::TooManyRequests)?;
         let repo = id
             .ok()
             .and_then(|Path(id)| Uuid::parse_str(&id).ok())
@@ -108,6 +148,7 @@ impl FromRequestParts<AppState> for Caller {
             bearer: bearer.to_owned(),
             access,
             repo,
+            permit,
         })
     }
 }
@@ -188,7 +229,7 @@ async fn lock(
         _ => None,
     };
     let (repo, actor) = (caller.repo, caller.actor());
-    let locks = to_completion(async move {
+    let locks = to_completion(caller.permit, async move {
         let taken = state
             .store
             .lock(repo, &actor, &paths, note.as_deref())
@@ -213,7 +254,7 @@ async fn unlock(
     let Json(body) = body?;
     let locks = named_locks(&body.locks)?;
     let (repo, actor) = (caller.repo, caller.actor());
-    let released = to_completion(async move {
+    let released = to_completion(caller.permit, async move {
         let released = state.store.unlock(repo, &actor, &locks).await?;
         if !released.is_empty() {
             state.events.publish(LockEvent::Unlocked {
@@ -242,7 +283,7 @@ async fn force_unlock(
         return Err(ApiError::Invalid("a reason is required"));
     }
     let (repo, actor) = (caller.repo, caller.actor());
-    let released = to_completion(async move {
+    let released = to_completion(caller.permit, async move {
         let released = state
             .store
             .force_unlock(repo, &actor, &locks, &reason)
@@ -263,11 +304,17 @@ async fn force_unlock(
 }
 
 /// Runs a change and its announcement in a task of their own: the time limit,
-/// or a caller who leaves, then cannot commit a change and drop its event.
+/// or a caller who leaves, then cannot commit a change and drop its event. It
+/// counts as the caller's request until it is done.
 async fn to_completion<T: Send + 'static>(
+    permit: Permit,
     change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::spawn(change).await.unwrap_or_else(|_| {
+    let counted = async move {
+        let _permit = permit;
+        change.await
+    };
+    tokio::spawn(counted).await.unwrap_or_else(|_| {
         // The join error is not logged: it quotes a panic's message.
         tracing::error!("a lock change did not finish");
         Err(ApiError::Unavailable)
@@ -276,6 +323,11 @@ async fn to_completion<T: Send + 'static>(
 
 /// The event stream of a repository. Needs only read access.
 async fn watch(State(state): State<AppState>, caller: Caller) -> Result<Response, ApiError> {
+    let permit = state
+        .limits
+        .streams
+        .take(caller.identity.oid)
+        .ok_or(ApiError::TooManyStreams)?;
     // Before the client is told `ready`, so that nothing from then on is missed.
     let changes = state.events.subscribe();
     let closed = state.events.closed();
@@ -290,6 +342,7 @@ async fn watch(State(state): State<AppState>, caller: Caller) -> Result<Response
             access: state.access,
             recheck: state.access_recheck,
         },
+        permit,
     ))
 }
 
@@ -339,16 +392,15 @@ fn text(raw: &str) -> Result<&str, ApiError> {
     Ok(raw)
 }
 
+async fn info(State(state): State<AppState>) -> Json<Info> {
+    Json(state.info)
+}
+
 async fn health(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    match tokio::time::timeout(HEALTH_TIMEOUT, state.store.ping()).await {
-        Ok(pinged) => {
-            pinged?;
-            Ok(StatusCode::OK)
-        }
-        Err(_) => {
-            tracing::warn!("the health check timed out");
-            Err(ApiError::Unavailable)
-        }
+    if state.health.is_good().await {
+        Ok(StatusCode::OK)
+    } else {
+        Err(ApiError::Unavailable)
     }
 }
 

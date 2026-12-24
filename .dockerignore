@@ -1,0 +1,11 @@
+# Only what services/keeper/Dockerfile copies. Everything else stays out of the
+# build, whatever is lying around.
+*
+!Cargo.toml
+!crates/barrage-core
+!services/keeper/Dockerfile
+!services/keeper/Cargo.toml
+!services/keeper/Cargo.lock
+!services/keeper/build.rs
+!services/keeper/migrations
+!services/keeper/src

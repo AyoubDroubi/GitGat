@@ -8,8 +8,10 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use barrage_keeper::api::{AppState, router};
+use barrage_keeper::api::{AppState, Info, router};
 use barrage_keeper::events::{EventHub, LockEvent};
+use barrage_keeper::limits::CallerLimits;
+use barrage_keeper::serve::{Limits, serve};
 use barrage_keeper::store::{LockRow, LockStore};
 use common::fakes::{ADMIN, Answer, FakeVerifier, REPO, SARA, SwitchAccess, UNENROLLED};
 use serde_json::{Value, json};
@@ -51,16 +53,19 @@ async fn server_rechecking(access_recheck: Duration) -> Server {
         access: access.clone(),
         events: hub.clone(),
         access_recheck,
+        limits: CallerLimits::default(),
+        health: common::health(&pool),
+        info: Info::new(Uuid::nil(), "api://keeper".into()),
     };
     state.store.enroll(REPO, "game").await.unwrap();
     let app = router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = axum::serve(listener, app.clone()).with_graceful_shutdown(async {
+    // As the binary does, with the limits it has.
+    let served = tokio::spawn(serve(listener, app.clone(), Limits::default(), async {
         let _ = stopped.await;
-    });
-    let served = tokio::spawn(async { serving.await.unwrap() });
+    }));
     Server {
         port,
         pool,
@@ -460,16 +465,16 @@ async fn a_subscription_after_close_ends_too() {
 }
 
 #[tokio::test]
-async fn a_quiet_stream_outlives_the_request_limit_with_keep_alives() {
+async fn a_quiet_stream_outlives_every_limit_with_keep_alives() {
     let server = server_rechecking(Duration::from_secs(300)).await;
     let mut stream = server.subscribe(REPO, "sara").await;
     // From here the clock jumps to the next timer whenever all is idle.
     tokio::time::pause();
     let mut keep_alives = Vec::new();
     let mut text = String::new();
-    // In the clock's own time, far past the four that are waited for.
+    // In the clock's own time, far past the nine that are waited for.
     timeout(Duration::from_secs(3600), async {
-        while keep_alives.len() < 4 {
+        while keep_alives.len() < 9 {
             text.clear();
             assert_ne!(stream.body.read_line(&mut text).await.unwrap(), 0);
             if text.starts_with(':') {
@@ -480,8 +485,10 @@ async fn a_quiet_stream_outlives_the_request_limit_with_keep_alives() {
     .await
     .expect("the keep-alives stopped");
     // Timed from the first: its own timer began in real time.
-    let three_intervals = keep_alives[3] - keep_alives[0];
-    assert_eq!(three_intervals.as_secs_f64().round(), 45.0);
+    let quiet = keep_alives[8] - keep_alives[0];
+    assert_eq!(quiet.as_secs_f64().round(), 120.0);
+    let limits = Limits::default();
+    assert!(quiet > limits.head && quiet > limits.stalled_write);
 }
 
 /// Holds of the fake access: a stream's watch is one, beside the service's own.

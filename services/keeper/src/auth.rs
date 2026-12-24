@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The delegated permission a caller's token must carry.
-const SCOPE: &str = "locks.readwrite";
+pub(crate) const SCOPE: &str = "locks.readwrite";
 /// Allowed clock difference with Entra, in seconds.
 const LEEWAY_SECONDS: u64 = 60;
 /// How long fetched keys are trusted.

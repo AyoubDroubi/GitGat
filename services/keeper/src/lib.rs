@@ -6,6 +6,9 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod health;
+pub mod limits;
+pub mod serve;
 pub mod store;
 
 /// The database schema, applied at startup and by the tests.

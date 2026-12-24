@@ -179,6 +179,7 @@ async fn binary_starts_migrates_and_reports_health() {
     let (keeper, port, login) = healthy().await;
     let locks = format!("/v1/repos/{}/locks", Uuid::from_u128(1));
     assert_eq!(status(port, "GET", &locks, None).await, Some(401));
+    assert_eq!(status(port, "GET", "/v1/info", None).await, Some(200));
 
     let tables = timeout(PATIENCE, async {
         let pool = PgPool::connect(&login.url()).await.ok()?;

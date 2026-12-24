@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use barrage_keeper::MIGRATOR;
+use barrage_keeper::health::Health;
 use postgresql_embedded::{PostgreSQL, Settings, VersionReq};
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::OnceCell;
@@ -261,6 +262,15 @@ pub async fn pool() -> PgPool {
         fail("migrations failed", &error);
     }
     pool
+}
+
+/// A health check of the database behind `pool`, on a connection of its own.
+#[allow(dead_code)]
+pub fn health(pool: &PgPool) -> Health {
+    Health::watch(
+        (*pool.connect_options()).clone(),
+        Duration::from_millis(100),
+    )
 }
 
 #[allow(dead_code)]

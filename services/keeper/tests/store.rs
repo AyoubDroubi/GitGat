@@ -997,3 +997,89 @@ async fn locking_again_and_unlocking_in_opposite_orders_do_not_deadlock() {
 async fn locking_again_and_force_unlocking_in_opposite_orders_do_not_deadlock() {
     relock_against_release(true).await;
 }
+
+#[track_caller]
+fn assert_limited<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::LockLimit)), "{result:?}");
+}
+
+#[tokio::test]
+async fn the_lock_limit_is_per_person_and_repository() {
+    let (store, pool) = enrolled().await;
+    let store = store.with_max_held(3);
+    let other = Uuid::from_u128(2);
+    store.enroll(other, "other").await.unwrap();
+    let mine = hold(&store, &sara(), &["a", "b"]).await;
+    // All or nothing here too, with no audit of what did not happen.
+    let audited = count(&pool, "select count(*) from audit_events").await;
+    assert_limited(store.lock(REPO, &sara(), &paths(&["c", "d"]), None).await);
+    assert_eq!(rows(&store).await, mine);
+    assert_eq!(
+        count(&pool, "select count(*) from audit_events").await,
+        audited
+    );
+
+    hold(&store, &sara(), &["b", "c"]).await;
+    assert_limited(store.lock(REPO, &sara(), &paths(&["a", "d"]), None).await);
+    // At the limit, or over a lowered one, what is held can be asked for again.
+    let lowered = store.clone().with_max_held(1);
+    let mine = hold(&lowered, &sara(), &["a", "b", "c"]).await;
+    // Someone else's lock is the better answer.
+    hold(&store, &omar(), &["x", "y", "z"]).await;
+    conflicts(store.lock(REPO, &sara(), &paths(&["d", "x"]), None).await);
+    store
+        .lock(other, &sara(), &paths(&["a", "b", "c"]), None)
+        .await
+        .unwrap();
+    store
+        .unlock(REPO, &sara(), &named(&mine[..1]))
+        .await
+        .unwrap();
+    hold(&store, &sara(), &["d"]).await;
+}
+
+#[tokio::test]
+async fn the_default_lock_limit_is_twenty_thousand() {
+    let (store, pool) = enrolled().await;
+    sqlx::query(
+        "insert into locks (id, organization_id, repository_id, path, path_key, owner_oid, owner_name) \
+         select gen_random_uuid(), $1, $2, 'f' || n, 'f' || n, $3, 'Sara' \
+         from generate_series(1, 19999) n",
+    )
+    .bind(ORG)
+    .bind(REPO)
+    .bind(sara().oid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_limited(store.lock(REPO, &sara(), &paths(&["a", "b"]), None).await);
+    hold(&store, &sara(), &["a"]).await;
+    assert_limited(store.lock(REPO, &sara(), &paths(&["b"]), None).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_requests_at_once_cannot_both_pass_the_lock_limit() {
+    let (store, pool) = enrolled().await;
+    let store = store.with_max_held(3);
+    // Stops the first with its rows written and not committed.
+    let mut audit = pool.begin().await.unwrap();
+    sqlx::query("lock table audit_events in exclusive mode")
+        .execute(&mut *audit)
+        .await
+        .unwrap();
+    let calls = [["a", "b"], ["c", "d"]].map(|wanted| {
+        let store = store.clone();
+        tokio::spawn(async move { store.lock(REPO, &sara(), &paths(&wanted), None).await })
+    });
+    until_waiting(&pool, 2).await;
+    audit.rollback().await.unwrap();
+    let mut taken = 0;
+    for call in calls {
+        match finished(call).await {
+            Ok(_) => taken += 1,
+            limited => assert_limited(limited),
+        }
+    }
+    assert_eq!(taken, 1);
+    assert_eq!(rows(&store).await.len(), 2);
+}

@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
@@ -24,6 +24,10 @@ pub enum ApiError {
     Invalid(&'static str),
     MethodNotAllowed,
     TooLarge,
+    /// The caller would hold too many locks in one repository.
+    LockLimit,
+    TooManyRequests,
+    TooManyStreams,
     Unavailable,
 }
 
@@ -43,6 +47,12 @@ struct ErrorBody {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use StatusCode as S;
+        // In seconds. A request is over soon, a stream only when it is closed.
+        let retry_after: Option<u16> = match self {
+            Self::TooManyRequests => Some(1),
+            Self::TooManyStreams => Some(30),
+            _ => None,
+        };
         let (status, code, message, conflicts) = match self {
             Self::Unauthenticated => (
                 S::UNAUTHORIZED,
@@ -88,6 +98,24 @@ impl IntoResponse for ApiError {
                 "the request is too large",
                 None,
             ),
+            Self::LockLimit => (
+                S::CONFLICT,
+                "lock_limit",
+                "you would hold too many locks in this repository",
+                None,
+            ),
+            Self::TooManyRequests => (
+                S::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                "you have too many requests running",
+                None,
+            ),
+            Self::TooManyStreams => (
+                S::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                "you have too many event streams open",
+                None,
+            ),
             Self::Unavailable => (
                 S::SERVICE_UNAVAILABLE,
                 "unavailable",
@@ -102,11 +130,15 @@ impl IntoResponse for ApiError {
                 conflicts,
             },
         });
+        let mut response = (status, body).into_response();
+        let headers = response.headers_mut();
         if status == S::UNAUTHORIZED {
-            (status, [(header::WWW_AUTHENTICATE, "Bearer")], body).into_response()
-        } else {
-            (status, body).into_response()
+            headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
+        if let Some(seconds) = retry_after {
+            headers.insert(header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 
@@ -146,6 +178,7 @@ impl From<StoreError> for ApiError {
             StoreError::Conflict(rows) => Self::Locked(rows),
             StoreError::NotOwner(rows) => Self::NotOwner(rows),
             StoreError::Changed(rows) => Self::Changed(rows),
+            StoreError::LockLimit => Self::LockLimit,
             StoreError::Unavailable(ref source) => {
                 tracing::error!(cause = database_cause(source), "{error}");
                 Self::Unavailable
