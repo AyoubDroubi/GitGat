@@ -284,13 +284,21 @@ async fn left_over_files_are_committed_only_in_a_second_step() {
 #[tokio::test]
 async fn a_staged_left_over_file_is_named_under_a_later_edit() {
     let (repo, state) = with_left_over().await;
-    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
+    changes::stage(&state, state.current_generation(), vec!["f.txt".into()])
+        .await
+        .unwrap();
     repo.write("f.txt", b"my own edit\n");
-    let err = changes::commit(&state, "x").await.unwrap_err();
+    let err = changes::commit(&state, state.current_generation(), "x")
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, "left_over_staged");
     assert_eq!(err.files[0].state, FileState::Unknown);
-    changes::stage(&state, vec!["f.txt".into()]).await.unwrap();
-    changes::commit(&state, "x").await.unwrap();
+    changes::stage(&state, state.current_generation(), vec!["f.txt".into()])
+        .await
+        .unwrap();
+    changes::commit(&state, state.current_generation(), "x")
+        .await
+        .unwrap();
 }
 
 #[cfg(windows)]
