@@ -241,6 +241,21 @@ pub async fn empty_database() -> Login {
     login
 }
 
+/// Runs one statement as the server's administrator.
+#[allow(dead_code)]
+pub async fn as_administrator(sql: &str) {
+    let settings = SERVER.get_or_init(start).await.postgres.settings();
+    let done = async {
+        let admin = PgPool::connect(&settings.url("postgres")).await?;
+        sqlx::query(AssertSqlSafe(sql)).execute(&admin).await?;
+        admin.close().await;
+        Ok::<_, sqlx::Error>(())
+    };
+    if let Err(error) = done.await {
+        panic!("{sql}: {}", scrubbed(error, &settings.password));
+    }
+}
+
 /// Returns a pool on a new, migrated database.
 #[allow(dead_code)]
 pub async fn pool() -> PgPool {

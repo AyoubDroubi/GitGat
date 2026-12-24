@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use common::Login;
 use sqlx::PgPool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
@@ -23,8 +24,9 @@ const VARIABLES: [&str; 6] = [
     "PORT",
     "LOG_LEVEL",
 ];
-/// Longest the service may take to answer its first health check.
-const START_LIMIT: Duration = Duration::from_secs(10);
+/// Longest the service may take to answer its first health check. Under a second
+/// as a rule, but the migrations wait for a disk that others keep busy.
+const START_LIMIT: Duration = Duration::from_secs(30);
 /// Longest a start-up that cannot succeed may take to give up.
 const FAILURE_LIMIT: Duration = Duration::from_secs(20);
 /// Only reached when something is broken.
@@ -279,17 +281,182 @@ async fn a_wrong_password_stops_the_start() {
     );
 }
 
+/// Stands between the service and its database, and can be cut.
+struct Link {
+    port: u16,
+    accepting: Option<JoinHandle<()>>,
+}
+
+impl Link {
+    /// Nothing listens until it is mended.
+    fn cut() -> Self {
+        Self {
+            port: free_port(),
+            accepting: None,
+        }
+    }
+
+    async fn mend(&mut self, database: u16) {
+        let listener = TcpListener::bind(("127.0.0.1", self.port)).await.unwrap();
+        self.accepting = Some(tokio::spawn(async move {
+            // Dropped with this task, and every connection with it.
+            let mut links = JoinSet::new();
+            loop {
+                let (mut service, _) = listener.accept().await.unwrap();
+                links.spawn(async move {
+                    let mut database = TcpStream::connect(("127.0.0.1", database)).await.unwrap();
+                    let _ = copy_bidirectional(&mut service, &mut database).await;
+                });
+            }
+        }));
+    }
+
+    async fn break_again(&mut self) {
+        let accepting = self.accepting.take().unwrap();
+        accepting.abort();
+        let _ = accepting.await;
+    }
+}
+
+/// Returns once `path` answers `expected`.
+async fn until(port: u16, path: &str, expected: Option<u16>) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let answered = status(port, "GET", path, None).await;
+        if answered == expected {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{path} still {answered:?}");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The platform restarts what exits or fails its check, and in the end stops
+/// trying. An outage must lead to neither.
 #[tokio::test]
-async fn an_unreachable_database_stops_the_start() {
-    let password = "distinctive-never-printed";
-    let url = format!(
-        "postgres://keeper:{password}@127.0.0.1:{}/keeper",
-        free_port()
+async fn an_outage_neither_stops_the_start_nor_the_service() {
+    let login = database().await;
+    let mut link = Link::cut();
+    let through = Login {
+        port: link.port,
+        database: login.database.clone(),
+        user: login.user.clone(),
+        password: login.password.clone(),
+    };
+    let (url, port) = (through.url(), free_port());
+    let mut keeper = Keeper::start(&variables(&url, &port.to_string()));
+    // Longer than a try, and than the pause after it.
+    sleep(Duration::from_secs(8)).await;
+    let ended = keeper.child.try_wait().unwrap();
+    assert!(ended.is_none(), "{ended:?}\n{}", keeper.output());
+    // Nothing answers before the schema is there, so a new deployment does not
+    // take over.
+    assert_eq!(status(port, "GET", "/healthz", None).await, None);
+
+    link.mend(login.port).await;
+    until(port, "/healthz", Some(200)).await;
+    until(port, "/readyz", Some(200)).await;
+
+    link.break_again().await;
+    until(port, "/readyz", Some(503)).await;
+    assert_eq!(status(port, "GET", "/healthz", None).await, Some(200));
+    link.mend(login.port).await;
+    until(port, "/readyz", Some(200)).await;
+
+    let output = keeper.stop();
+    let output = common::scrubbed(output, &login.password);
+    assert!(!output.contains("[redacted]"), "the password was written");
+    assert_eq!(
+        output.matches("waiting for the database").count(),
+        1,
+        "{output}"
     );
+    assert_eq!(
+        output.matches("the database answers").count(),
+        1,
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn a_database_without_a_free_connection_is_waited_for() {
+    let login = database().await;
+    let pool = PgPool::connect(&login.url()).await.unwrap();
+    let allow = async |connections: i32| {
+        let sql = format!("alter role {} connection limit {connections}", login.user);
+        common::as_administrator(&sql).await;
+    };
+    allow(0).await;
+    let port = free_port();
+    let url = login.url();
+    let mut keeper = Keeper::start(&variables(&url, &port.to_string()));
+    sleep(Duration::from_secs(3)).await;
+    assert!(keeper.child.try_wait().unwrap().is_none());
+    pool.close().await;
+    allow(-1).await;
+    until(port, "/readyz", Some(200)).await;
+    let output = common::scrubbed(keeper.stop(), &login.password);
+    let line = "waiting for the database cause=\"database 53300\"";
+    assert!(output.contains(line), "{output}");
+}
+
+#[tokio::test]
+async fn a_failed_migration_stops_the_start() {
+    let login = database().await;
+    let pool = PgPool::connect(&login.url()).await.unwrap();
+    // In the way of the migration that makes it.
+    sqlx::query("create table locks ()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let port = free_port().to_string();
+    let output = refused(&variables(&login.url(), &port), &login.password).await;
+    assert!(
+        output.contains("could not migrate the database (database 42P07)"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn a_database_url_that_is_none_stops_the_start() {
+    let password = "distinctive-never-printed";
+    let url = format!("postgres://keeper:{password}@127.0.0.1:port/keeper");
     let port = free_port().to_string();
     let output = refused(&variables(&url, &port), password).await;
     assert!(
-        output.contains("could not connect to the database ("),
+        output.contains("could not connect to the database (configuration)"),
         "{output}"
     );
+}
+
+/// SIGTERM, as the platform sends it. Windows has none.
+#[cfg(unix)]
+async fn terminated(keeper: Keeper) -> String {
+    let id = keeper.child.id().to_string();
+    let sent = Command::new("kill").args(["-TERM", &id]).status().unwrap();
+    assert!(sent.success());
+    let started = Instant::now();
+    let (status, output) = keeper.exit().await;
+    assert!(status.success(), "{status}\n{output}");
+    assert!(started.elapsed() < Duration::from_secs(5), "{output}");
+    assert!(output.contains("shutting down"), "{output}");
+    output
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_stops_a_running_service() {
+    let (keeper, _port, _login) = healthy().await;
+    terminated(keeper).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_stops_a_start_that_waits_for_the_database() {
+    let url = format!("postgres://keeper@127.0.0.1:{}/keeper", free_port());
+    let keeper = Keeper::start(&variables(&url, &free_port().to_string()));
+    sleep(Duration::from_secs(1)).await;
+    let output = terminated(keeper).await;
+    assert!(output.contains("waiting for the database"), "{output}");
 }

@@ -24,7 +24,7 @@ use crate::auth::{Identity, SCOPE, TokenVerifier};
 use crate::error::ApiError;
 use crate::events::{self, EventHub, LockEvent, Watch};
 use crate::health::Health;
-use crate::limits::{CallerLimits, Permit};
+use crate::limits::{CallerLimits, Place, count_until_sent};
 use crate::store::{Actor, LockRow, LockStore};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -81,14 +81,17 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/repos/{id}/locks", get(list).post(lock).delete(unlock))
         .route("/v1/repos/{id}/locks/force-unlock", post(force_unlock))
         .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .route_layer(middleware::from_fn(time_limit));
+        .route_layer(middleware::from_fn(time_limit))
+        .route_layer(middleware::from_fn(count_until_sent));
     // The limit ends when the response starts: it bounds the opening of a
-    // stream, and the stream itself runs on.
+    // stream, and the stream itself runs on. It also counts as a request only
+    // until then.
     let stream = Router::new()
         .route("/v1/repos/{id}/events", get(watch))
         .route_layer(middleware::from_fn(time_limit));
     Router::new()
-        .route("/healthz", get(health))
+        .route("/healthz", get(async || StatusCode::OK))
+        .route("/readyz", get(ready))
         .route("/v1/info", get(info))
         .merge(locks)
         .merge(stream)
@@ -107,9 +110,9 @@ struct Caller {
     bearer: String,
     access: Access,
     repo: Uuid,
-    /// Counts the request against the caller until it is dropped. A change
+    /// Counts the request against the caller. Work that can outlive the request
     /// takes it along.
-    permit: Permit,
+    place: Place,
 }
 
 impl Caller {
@@ -135,6 +138,10 @@ impl FromRequestParts<AppState> for Caller {
             .requests
             .take(identity.oid)
             .ok_or(ApiError::TooManyRequests)?;
+        // Kept until the answer is sent, on the routes that have it so.
+        let place = parts.extensions.get::<Place>().cloned();
+        let place = place.unwrap_or_default();
+        place.fill(permit);
         let repo = id
             .ok()
             .and_then(|Path(id)| Uuid::parse_str(&id).ok())
@@ -148,7 +155,7 @@ impl FromRequestParts<AppState> for Caller {
             bearer: bearer.to_owned(),
             access,
             repo,
-            permit,
+            place,
         })
     }
 }
@@ -212,8 +219,12 @@ async fn list(
         None | Some("" | "/") => None,
         Some(raw) => Some(repo_path(raw)?),
     };
-    let prefix = prefix.as_ref().map(RepoPath::as_str);
-    let locks = state.store.list(caller.repo, prefix, params.owner).await?;
+    let repo = caller.repo;
+    let locks = to_completion(caller.place, async move {
+        let prefix = prefix.as_ref().map(RepoPath::as_str);
+        Ok(state.store.list(repo, prefix, params.owner).await?)
+    })
+    .await?;
     Ok(Json(Locks { locks }))
 }
 
@@ -229,7 +240,7 @@ async fn lock(
         _ => None,
     };
     let (repo, actor) = (caller.repo, caller.actor());
-    let locks = to_completion(caller.permit, async move {
+    let locks = to_completion(caller.place, async move {
         let taken = state
             .store
             .lock(repo, &actor, &paths, note.as_deref())
@@ -254,7 +265,7 @@ async fn unlock(
     let Json(body) = body?;
     let locks = named_locks(&body.locks)?;
     let (repo, actor) = (caller.repo, caller.actor());
-    let released = to_completion(caller.permit, async move {
+    let released = to_completion(caller.place, async move {
         let released = state.store.unlock(repo, &actor, &locks).await?;
         if !released.is_empty() {
             state.events.publish(LockEvent::Unlocked {
@@ -283,7 +294,7 @@ async fn force_unlock(
         return Err(ApiError::Invalid("a reason is required"));
     }
     let (repo, actor) = (caller.repo, caller.actor());
-    let released = to_completion(caller.permit, async move {
+    let released = to_completion(caller.place, async move {
         let released = state
             .store
             .force_unlock(repo, &actor, &locks, &reason)
@@ -303,20 +314,21 @@ async fn force_unlock(
     Ok(Json(Released { released }))
 }
 
-/// Runs a change and its announcement in a task of their own: the time limit,
-/// or a caller who leaves, then cannot commit a change and drop its event. It
-/// counts as the caller's request until it is done.
+/// Runs what a request asks of the database in a task of its own. The time
+/// limit, or a caller who leaves, then cannot commit a change and drop its event.
+/// Nor can it hide a statement: the database works on until that is done, so it
+/// counts as the caller's request until then.
 async fn to_completion<T: Send + 'static>(
-    permit: Permit,
-    change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+    place: Place,
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
 ) -> Result<T, ApiError> {
     let counted = async move {
-        let _permit = permit;
-        change.await
+        let _place = place;
+        work.await
     };
     tokio::spawn(counted).await.unwrap_or_else(|_| {
         // The join error is not logged: it quotes a panic's message.
-        tracing::error!("a lock change did not finish");
+        tracing::error!("the work of a request did not finish");
         Err(ApiError::Unavailable)
     })
 }
@@ -331,7 +343,11 @@ async fn watch(State(state): State<AppState>, caller: Caller) -> Result<Response
     // Before the client is told `ready`, so that nothing from then on is missed.
     let changes = state.events.subscribe();
     let closed = state.events.closed();
-    state.store.check_enrolled(caller.repo).await?;
+    let (store, repo) = (state.store, caller.repo);
+    to_completion(caller.place, async move {
+        Ok(store.check_enrolled(repo).await?)
+    })
+    .await?;
     Ok(events::stream(
         changes,
         closed,
@@ -396,7 +412,9 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     Json(state.info)
 }
 
-async fn health(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+/// Whether the database answers. Not for a platform that restarts what fails:
+/// that would not bring the database back.
+async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     if state.health.is_good().await {
         Ok(StatusCode::OK)
     } else {

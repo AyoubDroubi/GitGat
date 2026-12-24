@@ -96,3 +96,17 @@ async fn ask(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("select 1").execute(connection).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_good_result_does_not_outlive_its_task() {
+        let (task, answers) = watch::channel(Some(true));
+        let health = Health { answers };
+        assert!(health.is_good().await);
+        drop(task);
+        assert!(!health.is_good().await);
+    }
+}

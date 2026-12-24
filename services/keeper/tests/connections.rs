@@ -40,6 +40,14 @@ struct Server {
 
 /// The service with `REPO` enrolled and room for one stream of each person.
 async fn server(limits: Limits) -> Server {
+    let callers = CallerLimits {
+        streams: PerCaller::new(1),
+        ..CallerLimits::default()
+    };
+    server_with(limits, callers).await
+}
+
+async fn server_with(limits: Limits, callers: CallerLimits) -> Server {
     let pool = common::pool().await;
     let hub = EventHub::new();
     let state = AppState {
@@ -48,10 +56,7 @@ async fn server(limits: Limits) -> Server {
         access: Arc::new(FakeAccess),
         events: hub.clone(),
         access_recheck: NEVER,
-        limits: CallerLimits {
-            streams: PerCaller::new(1),
-            ..CallerLimits::default()
-        },
+        limits: callers,
         health: common::health(&pool),
         info: Info::new(Uuid::nil(), "api://keeper".into()),
     };
@@ -103,6 +108,20 @@ impl Server {
         });
     }
 
+    /// 20 MB of locks.
+    async fn fill(&self) {
+        sqlx::query(
+            "insert into locks (id, organization_id, repository_id, path, path_key, owner_oid, owner_name) \
+             select gen_random_uuid(), 'contoso', $1, n || repeat('x', 1000), \
+             n || repeat('x', 1000), $2, 'Sara' from generate_series(1, 20000) n",
+        )
+        .bind(REPO)
+        .bind(SARA)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
     /// More than the buffers between the server and a client hold: 12 MB, in
     /// fewer events than the hub keeps.
     fn flood(&self) {
@@ -118,6 +137,13 @@ fn events(token: &str) -> String {
     format!(
         "GET /v1/repos/{REPO}/events HTTP/1.1\r\nHost: keeper\r\n\
          Authorization: Bearer {token}\r\n\r\n"
+    )
+}
+
+fn list() -> String {
+    format!(
+        "GET /v1/repos/{REPO}/locks HTTP/1.1\r\nHost: keeper\r\n\
+         Authorization: Bearer sara\r\n\r\n"
     )
 }
 
@@ -173,6 +199,25 @@ async fn unfinished_headers_close_the_connection() {
     assert!(took >= Duration::from_millis(900), "{took:?}");
     assert!(took < Duration::from_secs(10), "{took:?}");
     trickle.abort();
+}
+
+#[tokio::test]
+async fn a_head_may_take_64_kib_and_no_more() {
+    let server = server(UNLIMITED).await;
+    // More than the 32 KB that Railway's proxy lets through.
+    let large = format!(
+        "GET /v1/info HTTP/1.1\r\nHost: keeper\r\nX-Large: {}\r\n\r\n",
+        "a".repeat(40 * 1024)
+    );
+    let mut large = server.send(&large).await;
+    let said = read_until(&mut large, "}").await;
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+
+    let mut endless = server.send("GET /v1/info HTTP/1.1\r\nX-Large: ").await;
+    // Fails if the connection is closed before all of it is sent.
+    let _ = endless.write_all(&[b'a'; 70 * 1024]).await;
+    let said = read_to_close(&mut endless).await;
+    assert!(!said.starts_with("HTTP/1.1 200"), "{said}");
 }
 
 #[tokio::test]
@@ -281,28 +326,43 @@ async fn an_answer_nobody_reads_is_closed() {
         ..UNLIMITED
     })
     .await;
-    // 20 MB of locks.
-    sqlx::query(
-        "insert into locks (id, organization_id, repository_id, path, path_key, owner_oid, owner_name) \
-         select gen_random_uuid(), 'contoso', $1, n || repeat('x', 1000), \
-         n || repeat('x', 1000), $2, 'Sara' from generate_series(1, 20000) n",
-    )
-    .bind(REPO)
-    .bind(SARA)
-    .execute(&server.pool)
-    .await
-    .unwrap();
-    let list = format!(
-        "GET /v1/repos/{REPO}/locks HTTP/1.1\r\nHost: keeper\r\n\
-         Authorization: Bearer sara\r\n\r\n"
-    );
+    server.fill().await;
     // Asked for three times: Windows can take one whole answer off the server's
     // hands, however large.
-    let mut stalled = server.send(&list.repeat(3)).await;
+    let mut stalled = server.send(&list().repeat(3)).await;
     read_until(&mut stalled, "\r\n").await;
     // There is room for one connection, so an answer means the other is gone.
     let mut next = server.send(INFO).await;
     read_until(&mut next, "}").await;
+}
+
+/// The answer has left its body for the connection's buffer, and nobody reads.
+#[tokio::test]
+async fn an_unsent_answer_counts_against_its_caller() {
+    let callers = CallerLimits {
+        requests: PerCaller::new(1),
+        ..CallerLimits::default()
+    };
+    let limits = Limits {
+        stalled_write: Duration::from_secs(5),
+        ..UNLIMITED
+    };
+    let server = server_with(limits, callers).await;
+    server.fill().await;
+    let mut stalled = server.send(&list().repeat(3)).await;
+    read_until(&mut stalled, "\r\n").await;
+    // Long enough for the queries, not for the connection to be given up.
+    sleep(Duration::from_secs(2)).await;
+    let status = async || {
+        let mut next = server.send(&list()).await;
+        read_until(&mut next, "\r\n").await
+    };
+    assert_eq!(status().await, "HTTP/1.1 429 Too Many Requests\r\n");
+    let deadline = Instant::now() + PATIENCE;
+    while status().await != "HTTP/1.1 200 OK\r\n" {
+        assert!(Instant::now() < deadline, "its place is not given back");
+        sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test]
@@ -366,6 +426,35 @@ async fn connections_over_the_cap_wait_for_room() {
     drop(first);
     let said = read_until(&mut third, "}").await;
     assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+}
+
+/// Client and server share this process here, so the default cap is not opened.
+#[test]
+fn the_default_cap_fits_the_file_handles_of_a_process() {
+    // 1,024 on many systems, some of them for the database, the listener and
+    // the service's own requests.
+    let connections = Limits::default().connections;
+    assert!((100..=900).contains(&connections), "{connections}");
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_half_a_request() {
+    let server = server(UNLIMITED).await;
+    let mut first = server.send("GET /v1/in").await;
+    let mut second = server.send(INFO).await;
+    read_until(&mut second, "}").await;
+    second.write_all(b"GET /v1/in").await.unwrap();
+    // Let the halves arrive.
+    sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    server.stop.send(()).unwrap();
+    timeout(PATIENCE, server.served)
+        .await
+        .expect("it waits for the rest")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(read_to_close(&mut first).await, "");
+    assert_eq!(read_to_close(&mut second).await, "");
 }
 
 #[tokio::test]

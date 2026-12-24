@@ -129,7 +129,7 @@ Required before the first deployment, from the list in `services/keeper/README.m
 
 - limits for slow, idle and stalled connections, and a cap on open connections;
 - limits per caller on requests in flight and open streams, and a cap on the locks one person holds;
-- `/healthz` on a connection of its own, so that a busy service is not restarted for being busy;
+- `/healthz` says that Keeper is serving; `/readyz` reports the database, checked on a connection of its own, so that neither a busy service nor a database outage restarts it;
 - `GET /v1/info`;
 - a container image that runs as an unprivileged user.
 

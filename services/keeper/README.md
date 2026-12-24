@@ -43,12 +43,13 @@ cargo test --lib reads_microsofts_published_keys -- --ignored
 
 ## Endpoints
 
-All but `/healthz` and `/v1/info` need `Authorization: Bearer <token>`. `{id}` is the Azure DevOps
+All but `/healthz`, `/readyz` and `/v1/info` need `Authorization: Bearer <token>`. `{id}` is the Azure DevOps
 repository GUID. Errors are `{"error":{"code","message","conflicts"?}}`.
 
 | Request | Does |
 |---|---|
-| `GET /healthz` | 200 if the database answered the last check, 503 if not. |
+| `GET /healthz` | 200 while the service runs, whatever the database does. For the platform's health check. |
+| `GET /readyz` | 200 if the database answered the last check, 503 if not. For people and monitoring. |
 | `GET /v1/info` | What a client needs to sign in: `service`, `api_version`, `tenant_id`, `audience`, `scope`. |
 | `GET /v1/repos/{id}/locks` | Lists locks, optionally filtered by `path_prefix` and `owner`. |
 | `POST /v1/repos/{id}/locks` | Locks `paths`, all or none, with an optional `note`. 409 `locked` names the conflicts. |
@@ -74,20 +75,22 @@ asks Entra for it together with the audience.
 | Locks one person holds in one repository | 20,000 | 409 `lock_limit`, and nothing is locked |
 | Requests of one person at once | 8 | 429 `too_many_requests` |
 | Open event streams of one person | 16 | 429 `too_many_requests` |
-| Request headers, or an idle connection | 75 seconds | closed |
+| Request line and headers | about 64 KiB | 431, closed |
+| Until the request headers are complete, or idle | 75 seconds | closed |
 | A write for which the peer makes no room | 30 seconds | closed |
 | Open connections | 512 | they wait to be accepted |
 
 - A person is the `oid` of a verified token. Nothing is counted by address: behind a proxy many people
   share few.
-- A 429 has a `Retry-After` header, in seconds. A change counts until it is done, also when its request
-  has already timed out or been given up.
+- A 429 has a `Retry-After` header, in seconds. A request counts until its answer has left the service,
+  so a slow reader's counts for longer. What it asked of the database counts until that is done, also
+  when the request has already timed out or been given up.
 - At the lock limit, locking again what one already holds still works.
 - Requests by one person that take locks in the same repository run one after another.
 - An event stream sends a comment every 15 seconds, so none of these limits cuts a quiet one.
 - The peer makes room only by reading a good part of what is buffered (up to 130 KB when measured on
   Windows), so one that reads more slowly than that in 30 seconds is closed too.
-- `/healthz` reads the result of a check made every 5 seconds on a database connection of its own. It
+- `/readyz` reads the result of a check made every 5 seconds on a database connection of its own. It
   can be about 7 seconds old.
 
 ### Lock ids
@@ -126,8 +129,23 @@ Keeper runs as a **single replica**: the event hub lives in one process, so a ch
 one instance is not announced by another.
 
 It uses up to 11 database connections: 10 for requests and one for the health check. On SIGTERM or
-Ctrl+C it ends the event streams, finishes running requests and stops, within 10 seconds. The platform
-must allow it that long: Railway's draining time is zero unless set.
+Ctrl+C it ends the event streams, finishes running requests and stops, within 10 seconds.
+
+At start-up it waits for a database that cannot be reached, and answers nothing until the schema is up
+to date. The log then says `waiting for the database` once, with the cause, and `the database answers`
+when it is over. It exits at once on a missing or invalid setting, a wrong password, a database that does
+not exist or a failed migration.
+
+### Railway settings
+
+| Setting | Value | Why |
+|---|---|---|
+| Healthcheck path | `/healthz` | Railway checks it before a deployment takes over, and keeps checking after. It answers only once the schema is up to date, and an outage later does not fail it. Never `/readyz`: Railway would restart the service through an outage until it gives up. |
+| Restart policy | `Always` | A restart during an outage cannot answer the check until the database is back. `On Failure` stops after 10 restarts by default; where `Always` is not offered, use the highest number allowed. |
+| `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15` | Time to shut down. It is zero unless set. |
+| `RAILWAY_DOCKERFILE_PATH` | `services/keeper/Dockerfile` | |
+| Replicas | 1 | See above. |
+| TCP proxy | none, ever | It would lead around Railway's HTTP proxy: tokens would travel unencrypted, and nothing would stand between a caller and the 512 connections. |
 
 ### Container image
 
@@ -137,15 +155,19 @@ The build context is the root of the repository, because Keeper needs `crates/ba
 docker build -f services/keeper/Dockerfile .
 ```
 
-On Railway, set `RAILWAY_DOCKERFILE_PATH=services/keeper/Dockerfile` and leave the root directory at the
-top of the repository. The image holds the binary on a distroless base without a shell, and runs as uid
-65532. A file that the build newly needs must be added to the `Dockerfile` and to `.dockerignore`, which
-lets nothing else through.
+On Railway, leave the root directory at the top of the repository. The image holds the binary on a
+distroless base without a shell, and runs as uid 65532. A file that the build newly needs must be added
+to the `Dockerfile` and to `.dockerignore`, which lets nothing else through. Both base images are pinned by digest, so they get no security fixes until the
+digests are replaced.
 
 ### Still open
 
 - Real repository permissions in place of `DenyAll`, before the first repository is enrolled.
 - SIGTERM has not been observed on Linux yet: check that a redeploy logs `shutting down`.
 - No transaction-mode pooler in front of Postgres: the timeouts are session settings.
-- Someone without a token can still take all 512 connections, for up to 75 seconds at a time. Only the
-  proxy in front can tell such callers apart.
+- Someone without a token can still take all 512 connections: for 75 seconds each by saying nothing, and
+  for as long as they like by sending a complete request, such as `/v1/info`, before every 75 seconds are
+  over. Only the proxy in front can tell such callers apart. The platform's health check then finds no room
+  either, and the service is restarted.
+- If the service is restarted while the database is down, Railway's check fails until it is back, and
+  each such restart counts towards the limit of the restart policy.

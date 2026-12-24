@@ -171,6 +171,19 @@ pub fn database_cause(error: &sqlx::Error) -> String {
     }
 }
 
+/// Whether this can pass by itself: the database cannot be reached, is starting
+/// or stopping, or has no connection left. All else needs someone to act.
+pub fn is_outage(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) => true,
+        sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+            // Connection failures, shutdowns and start-up, too many connections.
+            code.starts_with("08") || matches!(&*code, "57P01" | "57P02" | "57P03" | "53300")
+        }),
+        _ => false,
+    }
+}
+
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         match error {

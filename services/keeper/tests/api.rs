@@ -19,6 +19,7 @@ use barrage_keeper::health::Health;
 use barrage_keeper::limits::{CallerLimits, PerCaller};
 use barrage_keeper::store::{LockStore, request_pool_options};
 use common::fakes::{Answer, FakeAccess, FakeVerifier, OMAR, REPO, SARA, SwitchAccess, UNENROLLED};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -647,13 +648,19 @@ async fn every_v1_answer_is_not_to_be_stored() {
 }
 
 #[tokio::test]
-async fn healthz_needs_no_token() {
+async fn health_checks_need_no_token() {
     let (app, _pool) = app().await;
-    assert_eq!(healthz(&app).await.0, StatusCode::OK);
+    assert_eq!(readyz(&app).await.0, StatusCode::OK);
+    assert_eq!(healthz(&app).await, StatusCode::OK);
 }
 
-async fn healthz(app: &Router) -> (StatusCode, Value) {
-    let (status, _, body) = answer(app, request(Method::GET, "/healthz", None, None)).await;
+async fn healthz(app: &Router) -> StatusCode {
+    let request = request(Method::GET, "/healthz", None, None);
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+async fn readyz(app: &Router) -> (StatusCode, Value) {
+    let (status, _, body) = answer(app, request(Method::GET, "/readyz", None, None)).await;
     (status, body)
 }
 
@@ -670,7 +677,7 @@ async fn a_busy_service_is_healthy() {
     let _busy = serving.acquire().await.unwrap();
     let refused = call(&app, Method::GET, &locks_url(), "sara", None).await;
     assert_error(&refused, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
-    assert_eq!(healthz(&app).await.0, StatusCode::OK);
+    assert_eq!(readyz(&app).await.0, StatusCode::OK);
 }
 
 /// The connections of the health check, and when they last asked something.
@@ -685,16 +692,16 @@ async fn health_connections(pool: &PgPool) -> Vec<(i32, chrono::DateTime<chrono:
 }
 
 #[tokio::test]
-async fn calling_healthz_does_not_reach_the_database() {
+async fn calling_readyz_does_not_reach_the_database() {
     let pool = common::pool().await;
     let database = (*pool.connect_options()).clone();
     let health = Health::watch(database, Duration::from_secs(3600));
     let app = router(state_with(pool.clone(), health));
-    assert_eq!(healthz(&app).await.0, StatusCode::OK);
+    assert_eq!(readyz(&app).await.0, StatusCode::OK);
     let before = health_connections(&pool).await;
     assert_eq!(before.len(), 1);
     let calls: Vec<_> = (0..500)
-        .map(|_| send(&app, request(Method::GET, "/healthz", None, None)))
+        .map(|_| send(&app, request(Method::GET, "/readyz", None, None)))
         .collect();
     for (number, call) in calls.into_iter().enumerate() {
         // Some callers do not wait for the answer.
@@ -707,11 +714,11 @@ async fn calling_healthz_does_not_reach_the_database() {
     assert_eq!(health_connections(&pool).await, before);
 }
 
-/// Returns once `/healthz` answers `expected`.
-async fn until_health_is(app: &Router, expected: StatusCode) -> Value {
+/// Returns once `/readyz` answers `expected`.
+async fn until_ready_is(app: &Router, expected: StatusCode) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let (status, body) = healthz(app).await;
+        let (status, body) = readyz(app).await;
         if status == expected {
             return body;
         }
@@ -721,9 +728,9 @@ async fn until_health_is(app: &Router, expected: StatusCode) -> Value {
 }
 
 #[tokio::test]
-async fn healthz_follows_an_outage_and_recovers() {
+async fn readyz_follows_an_outage_and_recovers() {
     let (app, pool) = app().await;
-    until_health_is(&app, StatusCode::OK).await;
+    until_ready_is(&app, StatusCode::OK).await;
     let name: String = sqlx::query_scalar("select current_database()")
         .fetch_one(&pool)
         .await
@@ -744,14 +751,16 @@ async fn healthz_follows_an_outage_and_recovers() {
     let end = "select pg_terminate_backend(pid) from pg_stat_activity \
          where datname = current_database() and application_name = 'barrage-keeper-health'";
     sqlx::query(end).execute(&pool).await.unwrap();
-    let body = until_health_is(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    let body = until_ready_is(&app, StatusCode::SERVICE_UNAVAILABLE).await;
     assert_error(
         &(StatusCode::SERVICE_UNAVAILABLE, body),
         StatusCode::SERVICE_UNAVAILABLE,
         "unavailable",
     );
+    // Restarting the service would not bring the database back.
+    assert_eq!(healthz(&app).await, StatusCode::OK);
     allow_connections(true).await;
-    until_health_is(&app, StatusCode::OK).await;
+    until_ready_is(&app, StatusCode::OK).await;
 
     let log = String::from_utf8(LOG.take()).unwrap();
     assert_eq!(log.matches("the health check failed").count(), 1, "{log}");
@@ -762,6 +771,30 @@ async fn healthz_follows_an_outage_and_recovers() {
     for leak in ["postgres", "127.0.0.1", &name] {
         assert!(!log.contains(leak), "{leak}\n{log}");
     }
+}
+
+/// One check finds the connection gone and replaces it: nobody is told of an
+/// outage that is not there.
+#[tokio::test]
+async fn a_lost_health_connection_is_replaced_without_a_failure() {
+    let (app, pool) = app().await;
+    until_ready_is(&app, StatusCode::OK).await;
+    let lost = health_connections(&pool).await[0].0;
+    sqlx::query("select pg_terminate_backend($1)")
+        .bind(lost)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !matches!(health_connections(&pool).await[..], [(pid, _)] if pid != lost) {
+        assert!(Instant::now() < deadline, "it was not replaced");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Let the check that made it finish.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(readyz(&app).await.0, StatusCode::OK);
+    let log = String::from_utf8(LOG.take()).unwrap();
+    assert!(!log.contains("the health check failed"), "{log}");
 }
 
 #[tokio::test]
@@ -835,11 +868,11 @@ async fn silent_database() -> (PgPool, TcpListener) {
 
 // The clock is paused, so it jumps to the next timer once all is idle.
 #[tokio::test(start_paused = true)]
-async fn healthz_gives_up_after_2_seconds() {
+async fn readyz_gives_up_after_2_seconds() {
     let (pool, _listener) = silent_database().await;
     let app = router(state(pool));
     let started = Instant::now();
-    let health = request(Method::GET, "/healthz", None, None);
+    let health = request(Method::GET, "/readyz", None, None);
     let (status, _, body) = answer(&app, health).await;
     assert_error(
         &(status, body),
@@ -1121,10 +1154,10 @@ async fn a_panic_is_503_and_its_text_is_not_logged() {
     assert!(!log.contains("secret-panic-text"), "{log}");
 }
 
-/// The pool is first used inside a change's own task, so a panic on connecting
+/// The pool is first used inside a request's own task, so a panic on connecting
 /// happens there and nowhere else in the request.
 #[tokio::test]
-async fn a_panic_inside_a_change_is_503_and_publishes_nothing() {
+async fn a_panic_inside_the_work_is_503_and_publishes_nothing() {
     let pool = common::pool().await;
     let panicking = PgPoolOptions::new()
         .after_connect(|_, _| Box::pin(async { panic!("secret-panic-text") }))
@@ -1132,7 +1165,7 @@ async fn a_panic_inside_a_change_is_503_and_publishes_nothing() {
     let state = state(panicking);
     let mut events = state.events.subscribe();
     let app = router(state);
-    for (method, url, body) in routes(&REPO.to_string()).into_iter().skip(1) {
+    for (method, url, body) in routes(&REPO.to_string()) {
         let outcome = call(&app, method, &url, "admin", body).await;
         assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
@@ -1143,8 +1176,8 @@ async fn a_panic_inside_a_change_is_503_and_publishes_nothing() {
 
     let log = String::from_utf8(LOG.take()).unwrap();
     assert_eq!(
-        log.matches("a lock change did not finish").count(),
-        3,
+        log.matches("the work of a request did not finish").count(),
+        4,
         "{log}"
     );
     // It did not reach the request's own catch.
@@ -1276,6 +1309,107 @@ async fn a_change_that_panics_gives_its_place_back() {
         let outcome = lock(&app, "sara", json!({"paths": ["a"]})).await;
         assert_error(&outcome, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
+}
+
+/// The service's own limits and pool size: whoever leaves early still counts
+/// while the database works for them, so the pool never runs out for others.
+#[tokio::test]
+async fn abandoned_reads_leave_connections_for_others() {
+    let pool = common::pool().await;
+    let serving = request_pool_options()
+        .max_connections(10)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let state = state(serving);
+    state.store.enroll(REPO, "game").await.unwrap();
+    let app = router(state);
+    let status = |url: &str, token: &str| {
+        let sent = app
+            .clone()
+            .oneshot(request(Method::GET, url, Some(token), None));
+        tokio::spawn(async move { sent.await.unwrap().status() })
+    };
+    for (table, url) in [
+        ("locks", locks_url()),
+        ("repositories", format!("/v1/repos/{REPO}/events")),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut hold = pool.begin().await.unwrap();
+        let lock = format!("lock table {table} in access exclusive mode");
+        sqlx::query(AssertSqlSafe(lock))
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        for _ in 0..12 {
+            let before = count(&pool, LOCK_WAITERS).await;
+            let sent = status(&url, "sara");
+            while !sent.is_finished() && count(&pool, LOCK_WAITERS).await == before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            sent.abort();
+        }
+        assert_eq!(count(&pool, LOCK_WAITERS).await, 8, "{table}");
+        assert_refused(&app, &url, "sara").await;
+        let other = status(&url, "omar");
+        while count(&pool, LOCK_WAITERS).await < 9 {
+            assert!(Instant::now() < deadline, "Omar got no connection");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        hold.rollback().await.unwrap();
+        assert_eq!(other.await.unwrap(), StatusCode::OK);
+        while status(&url, "sara").await.unwrap() != StatusCode::OK {
+            assert!(Instant::now() < deadline, "the places are not given back");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// An answer takes memory until its last byte is sent.
+#[tokio::test]
+async fn an_answer_counts_until_it_is_sent() {
+    let (app, _pool, _) = limited(1, 1).await;
+    lock(&app, "sara", json!({"paths": ["a"]})).await;
+    let list = async || {
+        let list = request(Method::GET, &locks_url(), Some("omar"), None);
+        app.clone().oneshot(list).await.unwrap()
+    };
+    let unread = list().await;
+    assert_eq!(unread.status(), StatusCode::OK);
+    assert_refused(&app, &locks_url(), "omar").await;
+    // Read from the body, as the connection does before it writes.
+    let mut body = unread.into_body().into_data_stream();
+    let piece = body.next().await.unwrap().unwrap();
+    assert!(body.next().await.is_none());
+    drop(body);
+    assert_refused(&app, &locks_url(), "omar").await;
+    drop(piece);
+    assert_eq!(list().await.status(), StatusCode::OK);
+
+    // A refusal can be as large: it lists every conflict.
+    let conflict = json!({"paths": ["a"]});
+    let conflict = request(Method::POST, &locks_url(), Some("omar"), Some(&conflict));
+    let unread = app.clone().oneshot(conflict).await.unwrap();
+    assert_eq!(unread.status(), StatusCode::CONFLICT);
+    assert_refused(&app, &locks_url(), "omar").await;
+    drop(unread);
+    assert_eq!(list().await.status(), StatusCode::OK);
+}
+
+/// The service's own limit.
+#[tokio::test]
+async fn one_person_can_open_16_streams() {
+    let (app, _pool) = app().await;
+    let url = format!("/v1/repos/{REPO}/events");
+    let mut open = Vec::new();
+    for _ in 0..16 {
+        let stream = request(Method::GET, &url, Some("sara"), None);
+        let stream = app.clone().oneshot(stream).await.unwrap();
+        assert_eq!(stream.status(), StatusCode::OK);
+        open.push(stream);
+    }
+    assert_refused(&app, &url, "sara").await;
 }
 
 #[tokio::test]

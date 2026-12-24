@@ -283,7 +283,7 @@ pub fn router(state: AppState) -> axum::Router;
 | `POST /v1/repos/{id}/locks` `{paths, note?}` | 200 `{locks:[LockRow]}` | 400, 409 `conflicts`, 413 |
 | `DELETE /v1/repos/{id}/locks` `{paths}` | 200 `{released:[LockRow]}` | 403 `conflicts` |
 | `POST /v1/repos/{id}/locks/force-unlock` `{paths, reason}` | 200 `{released:[LockRow]}` | 400 blank reason, 403 not admin |
-| `GET /healthz` | 200 when `select 1` succeeds within 2 s | 503 |
+| `GET /healthz` | 200 whenever Keeper is serving. `GET /readyz`: 200 when the database answered the last check | `/readyz`: 503 |
 
 Errors are `{"error":{"code","message","conflicts"?}}`. Codes: `unauthenticated`, `not_found`, `forbidden`, `not_owner`, `locked`, `invalid_request`, `too_large`, `unavailable`.
 

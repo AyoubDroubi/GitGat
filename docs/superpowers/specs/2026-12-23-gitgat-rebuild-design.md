@@ -288,7 +288,8 @@ DELETE /v1/repos/{repoId}/locks            { locks: [{ path, id }] } → own loc
 POST   /v1/repos/{repoId}/locks/force-unlock { locks, reason }       → admin
 GET    /v1/repos/{repoId}/events            (SSE)
 POST   /v1/hooks/azure                      (service hook receiver)
-GET    /healthz
+GET    /healthz   (serving)
+GET    /readyz    (the database answers)
 ```
 
 `repoId` is the Azure DevOps repository GUID. Batch lock is atomic: either all

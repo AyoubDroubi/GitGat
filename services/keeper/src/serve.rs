@@ -7,11 +7,15 @@
 use std::io::{self, IoSlice};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::Request;
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
+use hyper::service::{Service, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -23,6 +27,10 @@ use tokio::time::{Instant, Sleep, sleep};
 const FULL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// Pause after the system refuses a connection, as when out of file handles.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+
+/// Largest request line and headers, roughly: hyper may read a little more in one
+/// go. Railway's proxy lets 32 KB through.
+const HEAD_BYTES: usize = 64 * 1024;
 
 /// What a connection may cost.
 #[derive(Clone, Copy, Debug)]
@@ -130,8 +138,15 @@ async fn connection(
     let io = TokioIo::new(StallGuard::new(stream, limits.stalled_write));
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
-        .header_read_timeout(limits.head);
-    let mut serving = pin!(http.serve_connection(io, TowerToHyperService::new(app)));
+        .header_read_timeout(limits.head)
+        .max_buf_size(HEAD_BYTES);
+    let app = TowerToHyperService::new(app);
+    let asked = AtomicBool::new(false);
+    let service = service_fn(|request: Request<Incoming>| {
+        asked.store(true, Ordering::Relaxed);
+        app.call(request)
+    });
+    let mut serving = pin!(http.serve_connection(io, service));
     let stop = async {
         let _ = stopping.wait_for(|stopping| *stopping).await;
     };
@@ -139,6 +154,11 @@ async fn connection(
     tokio::select! {
         _ = serving.as_mut() => return,
         () = stop => {}
+    }
+    // hyper would wait for the rest of a first request that has only begun. After
+    // an answer it does not.
+    if !asked.load(Ordering::Relaxed) {
+        return;
     }
     serving.as_mut().graceful_shutdown();
     let _ = serving.await;

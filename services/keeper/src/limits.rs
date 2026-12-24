@@ -2,8 +2,15 @@
 //! verified token, never an address: many people share the proxy's.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll, ready};
 
+use axum::body::{Body, Bytes, HttpBody};
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use hyper::body::{Frame, SizeHint};
 use uuid::Uuid;
 
 /// Fewer than the database connections that serve requests, so that one person
@@ -16,7 +23,8 @@ const STREAMS: usize = 16;
 /// The limits of the service, shared by its clones.
 #[derive(Clone)]
 pub struct CallerLimits {
-    /// Requests being handled, and changes still running after their request.
+    /// Requests from the check of their token until their answer is sent, and
+    /// what the database still does for them once they are gone.
     pub requests: PerCaller,
     /// Open event streams.
     pub streams: PerCaller,
@@ -81,6 +89,76 @@ impl Drop for Permit {
                 held.remove(&self.oid);
             }
         }
+    }
+}
+
+/// Where the permit of a request is kept once its caller is known. Clones are one
+/// place.
+#[derive(Clone, Default)]
+pub(crate) struct Place(Arc<OnceLock<Permit>>);
+
+impl Place {
+    /// Holds `permit` until the last clone is dropped.
+    pub(crate) fn fill(&self, permit: Permit) {
+        // Filled once: a request has one caller.
+        let _ = self.0.set(permit);
+    }
+}
+
+/// Gives a request its [`Place`], and keeps that until the answer is sent,
+/// whatever the answer is.
+pub(crate) async fn count_until_sent(mut request: Request, next: Next) -> Response {
+    let place = Place::default();
+    request.extensions_mut().insert(place.clone());
+    let response = next.run(request).await;
+    response.map(|body| Body::new(Counted { body, place }))
+}
+
+/// A body whose bytes hold a place. The connection takes them out of the body
+/// before it writes them, so the body alone would let go too early.
+struct Counted {
+    body: Body,
+    place: Place,
+}
+
+impl HttpBody for Counted {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let frame = ready!(Pin::new(&mut self.body).poll_frame(cx));
+        Poll::Ready(frame.map(|frame| {
+            frame.map(|frame| {
+                frame.map_data(|bytes| {
+                    Bytes::from_owner(CountedBytes {
+                        bytes,
+                        _place: self.place.clone(),
+                    })
+                })
+            })
+        }))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+struct CountedBytes {
+    bytes: Bytes,
+    _place: Place,
+}
+
+impl AsRef<[u8]> for CountedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
