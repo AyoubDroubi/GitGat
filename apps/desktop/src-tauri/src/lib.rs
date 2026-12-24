@@ -7,6 +7,7 @@ pub mod state;
 pub mod watch;
 
 use std::error::Error;
+use std::path::PathBuf;
 
 use barrage_store::Store;
 use tauri::Manager;
@@ -67,8 +68,30 @@ pub fn run() {
 /// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or
 /// synced) data directory, since the journal and recents are per machine.
 fn open_store(app: &tauri::App) -> Result<AppState, Box<dyn Error>> {
-    let dir = app.path().app_local_data_dir()?;
+    let dir = store_dir(app.path().app_local_data_dir()?, cfg!(debug_assertions));
     std::fs::create_dir_all(&dir)?;
     let store = Store::open(&dir.join("barrage-gate.db"))?;
     Ok(AppState::new(store))
+}
+
+/// A development build has a store of its own. It may be ahead of the installed
+/// app, which refuses to open a store that a newer version has changed.
+fn store_dir(app_data: PathBuf, development: bool) -> PathBuf {
+    if development {
+        app_data.join("dev")
+    } else {
+        app_data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_development_build_leaves_the_store_of_the_installed_app_alone() {
+        let app_data = PathBuf::from("data");
+        assert_eq!(store_dir(app_data.clone(), false), app_data);
+        assert_eq!(store_dir(app_data.clone(), true), app_data.join("dev"));
+    }
 }
