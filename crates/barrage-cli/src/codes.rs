@@ -1,0 +1,269 @@
+//! Every error the program can report, with its exit code and advice.
+
+use barrage_git::{GitError, GitErrorKind, OperationError};
+
+/// Exit codes (spec section 5).
+pub const FAILED: u8 = 1;
+pub const USAGE: u8 = 2;
+pub const REFUSED: u8 = 3;
+pub const NETWORK: u8 = 4;
+
+pub const EXIT_CODES: [(u8, &str); 5] = [
+    (0, "done"),
+    (FAILED, "failed"),
+    (USAGE, "wrong usage"),
+    (REFUSED, "refused by a safety rule"),
+    (NETWORK, "network or service unavailable"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    Git(GitErrorKind),
+    Usage,
+    Busy,
+    NoCommits,
+    NoRemote,
+    RemoteTimeout,
+    Io,
+    Internal,
+}
+
+impl Code {
+    /// Every code this program can report.
+    pub fn all() -> impl Iterator<Item = Code> {
+        GitErrorKind::ALL
+            .iter()
+            // Only `discard` fails this way, and there is no `discard` here.
+            .filter(|k| **k != GitErrorKind::UntrackedDiscard)
+            .map(|k| Code::Git(*k))
+            .chain([
+                Code::Usage,
+                Code::Busy,
+                Code::NoCommits,
+                Code::NoRemote,
+                Code::RemoteTimeout,
+                Code::Io,
+                Code::Internal,
+            ])
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Git(kind) => kind.as_str(),
+            Code::Usage => "usage",
+            Code::Busy => "busy",
+            Code::NoCommits => "no_commits",
+            Code::NoRemote => "no_remote",
+            Code::RemoteTimeout => "remote_timeout",
+            Code::Io => "io",
+            Code::Internal => "internal",
+        }
+    }
+
+    pub fn exit(self) -> u8 {
+        use GitErrorKind::*;
+        match self {
+            Code::Usage | Code::Git(InvalidInput | InvalidRefName) => USAGE,
+            Code::Busy
+            | Code::Git(
+                DirtyWorktree
+                | WouldOverwrite
+                | UntrackedDiscard
+                | Conflicts
+                | BranchInUse
+                | BranchCaseMismatch
+                | PartlyUpdated
+                | UnreferencedCommits
+                | NestedRepository
+                | NotFullyMerged
+                | Diverged
+                | RejectedNonFastForward
+                | AttributesOverridden,
+            ) => REFUSED,
+            Code::RemoteTimeout | Code::Git(RemoteUnavailable) => NETWORK,
+            _ => FAILED,
+        }
+    }
+
+    /// What to do about it.
+    pub fn hint(self) -> &'static str {
+        use GitErrorKind::*;
+        match self {
+            Code::Usage => "Run `barrage describe` for every command and argument.",
+            Code::Busy => "Wait for the other operation to finish, then run the command again.",
+            Code::NoCommits => "Commit something first.",
+            Code::NoRemote => "Add a remote named origin to the repository.",
+            Code::RemoteTimeout => "The remote did not finish in time. Try again later.",
+            Code::Io => "Check that the file exists and can be read or written.",
+            Code::Internal => "This is a bug in barrage. Check `barrage status` before you go on.",
+            Code::Git(kind) => match kind {
+                Cancelled => "The operation was stopped before it finished.",
+                Timeout => "git did not finish in time. Try again.",
+                Interrupted => {
+                    "The operation stopped half way. Run `barrage status` to see where things stand. If git reports an `index.lock` and no git program is running, a person has to remove it."
+                }
+                Process => "git refused. Its message says why.",
+                GitMissing => "Install Git 2.45 or newer and make sure `git` is on the PATH.",
+                GitTooOld => "Update Git.",
+                NotARepository => "Use --repo with a folder inside a Git working tree.",
+                UnsupportedRepository => {
+                    "Barrage cannot be used with this repository. Use Git itself."
+                }
+                NestedRepository => {
+                    "Stage the other files by name. A person decides about the folder: list it in .gitignore, add it as a submodule, or remove its own `.git`."
+                }
+                DirtyWorktree => "Commit the changes of tracked files first.",
+                WouldOverwrite => {
+                    "Files here would be lost, also ignored ones. Move them away, or commit them if they are your own work. Never commit files that a pull left behind when it stopped half way."
+                }
+                BranchCaseMismatch => {
+                    "Use the exact name. `barrage branches` and `barrage branches --remote` list them. For a new branch, choose a name that differs in more than case."
+                }
+                FilesInUse => {
+                    "Do not commit these files. Ask the person to close the program that has them open. Then restore the files that `barrage status` still lists and that the message names (`git restore -- <file>`), and delete the ones that should be gone. A pull is then run again; a switch is already done."
+                }
+                PartlyUpdated => {
+                    "Do not commit these files: the next pull brings them. A person restores the changed ones (`git restore -- <file>`), moves the new ones away, and then pulls again."
+                }
+                DetachedHead => "No branch is checked out. Switch to one, or name a branch.",
+                UnreferencedCommits => {
+                    "Keep them first: `barrage branch create <name>` makes a branch at this commit. Then switch."
+                }
+                NoUpstream => "Run `barrage push --set-upstream` first.",
+                UntrackedDiscard => "Untracked files are never deleted.",
+                Conflicts => {
+                    "Some files have conflicts. A person has to resolve them, then each file is staged by name."
+                }
+                NothingToCommit => "Stage something first with `barrage stage`.",
+                IdentityUnknown => "Set `user.name` and `user.email` in the Git configuration.",
+                IndexLocked => {
+                    "Another Git program is using this repository. Wait and try again. If none is running, a person has to remove the `index.lock` it left behind."
+                }
+                PathNotFound => {
+                    "Paths start at the root of the repository. Copy them from `barrage status`."
+                }
+                InvalidRefName => "Check the name. `barrage branches` lists the ones that exist.",
+                InvalidInput => {
+                    "Paths start at the root of the repository, use `/` and never `..`."
+                }
+                BranchNotFound => {
+                    "`barrage branches` and `barrage branches --remote` list the ones that exist."
+                }
+                BranchExists => "Choose another name, or switch to the existing branch.",
+                BranchInUse => {
+                    "The branch is checked out, here or in another worktree. Switch away from it first."
+                }
+                NotFullyMerged => "Merge the branch first. Barrage never deletes unmerged work.",
+                Diverged => "A person has to merge or rebase. Barrage only fast-forwards.",
+                RejectedNonFastForward => {
+                    "The remote has newer commits. Run `barrage pull` first. Barrage never forces a push."
+                }
+                RemoteRejected => {
+                    "The server refused, probably by a branch policy. Push another branch and open a pull request."
+                }
+                AuthenticationFailed => {
+                    "Sign in once with Git itself, outside barrage. It never asks for credentials."
+                }
+                RemoteUnavailable => "Check the network and the address of origin, then try again.",
+                BrokenHead => "The repository is damaged. A person has to look at it.",
+                NoDefaultBranch => {
+                    "Run `git remote set-head origin --auto` once, so that the protection rules can be read."
+                }
+                AttributesOverridden => {
+                    "A local `info/attributes` file could hide protection. A person has to remove its rules."
+                }
+                AttributesUnreadable => {
+                    "The local `info/attributes` file cannot be read, so protection is unknown."
+                }
+                Parse => "git answered in a way barrage does not understand. Nothing was assumed.",
+                Gix => "The repository data could not be read.",
+            },
+        }
+    }
+}
+
+/// A failed command.
+#[derive(Debug)]
+pub struct Failure {
+    pub code: Code,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// For commands that talk to the remote: running out of time there is a
+    /// network problem, also when it stopped a pull half way.
+    pub fn from_network(e: GitError) -> Self {
+        use barrage_process::ProcessError::Timeout;
+        match &e {
+            GitError::Process(Timeout { .. })
+            | GitError::Interrupted {
+                source: Timeout { .. },
+                ..
+            } => Self::new(Code::RemoteTimeout, e.user_message()),
+            _ => e.into(),
+        }
+    }
+}
+
+impl From<GitError> for Failure {
+    fn from(e: GitError) -> Self {
+        Self::new(Code::Git(e.kind()), e.user_message())
+    }
+}
+
+impl From<OperationError> for Failure {
+    fn from(e: OperationError) -> Self {
+        let code = match e {
+            OperationError::Busy(_) => Code::Busy,
+            OperationError::Io { .. } => Code::Io,
+        };
+        Self::new(code, e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use barrage_process::ProcessError;
+
+    use super::*;
+
+    #[test]
+    fn running_out_of_time_with_the_remote_is_a_network_problem() {
+        let timeout = || ProcessError::Timeout {
+            after: Duration::from_secs(1),
+        };
+        let half_way = GitError::Interrupted {
+            operation: "pull",
+            index_lock_left: false,
+            source: timeout(),
+        };
+        for e in [GitError::Process(timeout()), half_way] {
+            let code = Failure::from_network(e).code;
+            assert_eq!((code.as_str(), code.exit()), ("remote_timeout", NETWORK));
+        }
+        let cancelled = GitError::Process(ProcessError::Cancelled);
+        assert_eq!(Failure::from_network(cancelled).code.as_str(), "cancelled");
+        // The same timeout in a local command says nothing about the remote.
+        let local = Failure::from(GitError::Process(timeout()));
+        assert_eq!(local.code.as_str(), "timeout");
+    }
+
+    #[test]
+    fn codes_are_unique_and_exit_as_described() {
+        let mut names = std::collections::HashSet::new();
+        for code in Code::all() {
+            assert!(names.insert(code.as_str()), "{code:?}");
+            assert!(!code.hint().is_empty());
+            assert!(EXIT_CODES[1..].iter().any(|(n, _)| *n == code.exit()));
+        }
+    }
+}

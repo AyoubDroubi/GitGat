@@ -20,11 +20,12 @@ all = "warn"
 [workspace.dependencies]
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }
 tokio-util = "0.7.20"
-process-wrap = { version = "11.1", features = ["tokio1"] }
+process-wrap = { version = "11.1", features = ["tokio1", "propagate-thread-death"] }
 gix = { version = "0.91", default-features = false, features = ["revision", "sha1"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 thiserror = "2"
 tempfile = "3"
 percent-encoding = "2.3"
+clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

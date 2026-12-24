@@ -3,17 +3,17 @@
 
 use std::path::PathBuf;
 
-use barrage_process::run;
+use barrage_process::{Output, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError};
+use crate::{GitCli, GitError, cli::LONG_OPERATION_TIMEOUT};
 
 /// `true` for a 40- (sha1) or 64-digit (sha256) hex object id.
 fn is_oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn require_oid(s: &str) -> Result<(), GitError> {
+pub(crate) fn require_oid(s: &str) -> Result<(), GitError> {
     if is_oid(s) {
         Ok(())
     } else {
@@ -151,6 +151,21 @@ fn redefines_allowlisted_name(bytes: &[u8]) -> bool {
     })
 }
 
+/// The directories `git ls-tree -z` listed.
+fn parse_dirs(out: &Output) -> Result<Vec<String>, GitError> {
+    // A directory missing here could hide a `.gitattributes`, so a capture
+    // that merely might be short is refused even if it ends on a record.
+    if out.truncated || (!out.stdout.is_empty() && !out.stdout.ends_with(&[0])) {
+        return Err(GitError::Parse("truncated ls-tree output".to_owned()));
+    }
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect())
+}
+
 impl GitCli {
     /// Absolute path of a file inside the git dir (`rev-parse --git-path`),
     /// e.g. `info/attributes`. The file need not exist.
@@ -253,20 +268,13 @@ impl GitCli {
         let out = self
             .run_ok(
                 self.command()
-                    .args(["ls-tree", "-r", "-d", "--name-only", "-z", tree_oid]),
+                    .args(["ls-tree", "-r", "-d", "--name-only", "-z", tree_oid])
+                    .timeout(LONG_OPERATION_TIMEOUT),
                 "git ls-tree",
                 cancel,
             )
             .await?;
-        if !out.stdout.is_empty() && !out.stdout.ends_with(&[0]) {
-            return Err(GitError::Parse("truncated ls-tree output".to_owned()));
-        }
-        Ok(out
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|s| !s.is_empty())
-            .map(|s| String::from_utf8_lossy(s).into_owned())
-            .collect())
+        parse_dirs(&out)
     }
 
     /// Value of attribute `attr` for each of `paths` in `tree_oid`'s
@@ -332,7 +340,9 @@ impl GitCli {
             .arg(tree_oid)
             .args(["-z", "--stdin"])
             .arg(attr)
-            .stdin(stdin);
+            .stdin(stdin)
+            // Hundreds of thousands of paths on a slow disk.
+            .timeout(LONG_OPERATION_TIMEOUT);
         let out = self.run_ok(spec, "git check-attr", cancel).await?;
 
         // `truncated` may accompany complete data; the record count decides.
@@ -356,5 +366,26 @@ impl GitCli {
             values.push(String::from_utf8_lossy(triple[2]).into_owned());
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_list_that_may_be_short_is_refused() {
+        let out = |stdout: &[u8], truncated| Output {
+            code: 0,
+            stdout: stdout.to_vec(),
+            stderr: String::new(),
+            truncated,
+            read_failed: false,
+        };
+        assert_eq!(parse_dirs(&out(b"a\0b/c\0", false)).unwrap(), ["a", "b/c"]);
+        assert!(parse_dirs(&out(b"", false)).unwrap().is_empty());
+        for bad in [out(b"a\0", true), out(b"", true), out(b"a\0b", false)] {
+            assert!(matches!(parse_dirs(&bad), Err(GitError::Parse(_))));
+        }
     }
 }

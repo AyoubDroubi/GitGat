@@ -318,3 +318,176 @@ async fn unstage_with_broken_branch_ref_errors_and_keeps_index() {
     assert!(matches!(result, Err(GitError::BrokenHead(_))), "{result:?}");
     assert_eq!(repo.git(&["status", "--porcelain"]), before);
 }
+
+fn code<T: std::fmt::Debug>(result: Result<T, GitError>) -> &'static str {
+    result.unwrap_err().kind().as_str()
+}
+
+/// A repository in the middle of a merge, with `d/both.txt` in conflict.
+fn with_conflict() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("d/both.txt", b"base\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write("d/both.txt", b"side\n");
+    repo.git(&["commit", "-am", "side"]);
+    repo.git(&["switch", "main"]);
+    repo.write("d/both.txt", b"main\n");
+    repo.git(&["commit", "-am", "main"]);
+    let merge = std::process::Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(repo.work.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home().join("gitconfig"))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    repo
+}
+
+#[tokio::test]
+async fn staging_a_folder_does_not_resolve_a_conflict_in_it() {
+    let repo = with_conflict();
+    repo.write("d/other.txt", b"new\n");
+    let (cli, cancel) = open(&repo).await;
+    for folder in ["d", "D"] {
+        let err = cli.stage(&[rp(folder)], &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "conflicts");
+        assert!(err.to_string().contains("d/both.txt"), "{err}");
+    }
+    assert!(
+        repo.git(&["status", "--porcelain"])
+            .contains("AA d/both.txt")
+            || repo
+                .git(&["status", "--porcelain"])
+                .contains("UU d/both.txt")
+    );
+    // Naming the file is the way to say that it is resolved.
+    cli.stage(&[rp("d"), rp("d/both.txt")], &cancel)
+        .await
+        .unwrap();
+    assert!(
+        !cli.status(&cancel)
+            .await
+            .unwrap()
+            .iter()
+            .any(|c| c.conflicted)
+    );
+}
+
+#[tokio::test]
+async fn unstaging_a_folder_takes_back_both_sides_of_a_rename() {
+    // `new/` is one side of the renames, `old/` the other; either will do.
+    for folder in ["new", "old"] {
+        let repo = TestRepo::new();
+        for n in 0..3 {
+            repo.write(&format!("old/{n}.txt"), format!("file {n}\n").as_bytes());
+        }
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-m", "files"]);
+        repo.git(&["mv", "old", "new"]);
+        repo.write("staged.txt", b"stays staged\n");
+        repo.git(&["add", "staged.txt"]);
+        let (cli, cancel) = open(&repo).await;
+        cli.unstage(&[rp(folder)], &cancel).await.unwrap();
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "staged.txt\n",
+            "{folder}"
+        );
+    }
+}
+
+/// A new repository without a commit, and its git home.
+fn unborn(extra: &[&str]) -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    init(dir.path(), home.path(), extra);
+    (dir, home)
+}
+
+fn init(dir: &std::path::Path, home: &std::path::Path, extra: &[&str]) {
+    std::fs::create_dir_all(dir).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-b", "main"])
+        .args(extra)
+        .arg(".")
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+}
+
+#[tokio::test]
+async fn unstage_before_the_first_commit_takes_folders_and_edited_files() {
+    let (dir, home) = unborn(&[]);
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    std::fs::write(dir.path().join("d/a.txt"), b"1").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"1").unwrap();
+    let cancel = CancellationToken::new();
+    let cli = support::open_hermetic(dir.path(), home.path()).await;
+    cli.stage(&[rp("d"), rp("b.txt")], &cancel).await.unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"edited").unwrap();
+    cli.unstage(&[rp("d")], &cancel).await.unwrap();
+    cli.unstage(&[rp("b.txt")], &cancel).await.unwrap();
+    let changes = cli.status(&cancel).await.unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|c| c.staged.is_none()));
+    assert_eq!(std::fs::read(dir.path().join("b.txt")).unwrap(), b"edited");
+}
+
+#[tokio::test]
+async fn a_repository_with_sha256_ids_is_refused_on_open() {
+    let (dir, _home) = unborn(&["--object-format=sha256"]);
+    let result = GitCli::open(dir.path(), &CancellationToken::new()).await;
+    assert_eq!(code(result), "unsupported_repository");
+}
+
+#[tokio::test]
+async fn gits_own_folder_is_not_staged_as_if_it_were() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = open(&repo).await;
+    for path in [".git/config", ".git", "sub/.GIT/x"] {
+        assert_eq!(
+            code(cli.stage(&[rp(path)], &cancel).await),
+            "invalid_input",
+            "{path}"
+        );
+    }
+    // An unchanged file is no error, but the answer does not claim it either.
+    let staged = cli.stage(&[rp("README.md")], &cancel).await.unwrap();
+    assert!(staged.is_empty());
+}
+
+#[tokio::test]
+async fn a_nested_repository_is_not_staged_as_a_bare_link() {
+    let repo = TestRepo::new();
+    let nested = repo.work.path().join("tools/nested");
+    init(&nested, repo.home(), &[]);
+    std::fs::write(nested.join("x"), b"x").unwrap();
+    let nested = nested.to_str().unwrap();
+    repo.git(&["-C", nested, "add", "x"]);
+    repo.git(&[
+        "-C",
+        nested,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.invalid",
+        "commit",
+        "-m",
+        "x",
+    ]);
+    repo.write("tools/own.txt", b"own\n");
+    let (cli, cancel) = open(&repo).await;
+    for path in ["tools", "tools/nested"] {
+        let err = cli.stage(&[rp(path)], &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "nested_repository", "{path}");
+        assert!(err.to_string().contains("tools/nested"), "{err}");
+    }
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    cli.stage(&[rp("tools/own.txt")], &cancel).await.unwrap();
+}

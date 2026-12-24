@@ -1,0 +1,917 @@
+//! The commands. Each returns its whole answer; nothing here prints one.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
+
+use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
+use barrage_git::{
+    Branch, CommitFile, DiffKind, FileDiff, GitCli, GitError, GitErrorKind, LineKind,
+    OperationGuard, OperationSlot, RefEntry,
+};
+use barrage_lfs::{Asset, LockRules, UnlistedFile};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    args::{BranchCommand, Cli, Command, Message, Paths},
+    codes::{Code, Failure},
+    describe::describe,
+    doctor::doctor,
+    output::{Reply, clean, note, reply},
+};
+
+type Answer = Result<Box<dyn Reply>, Failure>;
+
+/// Characters of the abbreviated commit id in text output.
+const SHORT_ID: usize = 7;
+
+pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
+    use OperationSlot::{Network, Worktree};
+    let dir = cli.repo.unwrap_or_else(|| PathBuf::from("."));
+    let open = async |slots: &'static [OperationSlot]| Repo::open(&dir, slots, cancel).await;
+    match cli.command {
+        Command::Status { list } => status(&open(&[]).await?, list.count()).await,
+        Command::Assets { kind, search, list } => {
+            assets(&open(&[]).await?, kind, search, list.count()).await
+        }
+        Command::Diff { path, staged, list } => {
+            diff(&open(&[]).await?, &path, staged, list.limit).await
+        }
+        Command::Log { skip, list } => log(&open(&[]).await?, skip, list.count()).await,
+        Command::Branches { remote, list } => {
+            branches(&open(&[]).await?, remote, list.count()).await
+        }
+        Command::Rules => rules(&open(&[]).await?).await,
+        Command::Stage(paths) => stage(&open(&[Worktree]).await?, paths).await,
+        Command::Unstage(paths) => unstage(&open(&[Worktree]).await?, paths).await,
+        Command::Commit(message) => commit(&open(&[Worktree]).await?, message).await,
+        Command::Switch { branch } => switch(&open(&[Worktree]).await?, &branch).await,
+        Command::Branch(BranchCommand::Create { name, from }) => {
+            create_branch(&open(&[Worktree]).await?, name, &from).await
+        }
+        Command::Branch(BranchCommand::Delete { name }) => {
+            delete_branch(&open(&[Worktree]).await?, name).await
+        }
+        Command::Fetch => fetch(&open(&[Network]).await?).await,
+        Command::Pull => pull(&open(&[Network, Worktree]).await?).await,
+        Command::Push {
+            branch,
+            set_upstream,
+        } => push(&open(&[Network]).await?, branch, set_upstream).await,
+        Command::Doctor => Ok(doctor(&dir, cancel).await),
+        Command::Describe => Ok(describe()),
+    }
+}
+
+/// An open repository with the slots the command needs.
+struct Repo<'a> {
+    git: GitCli,
+    cancel: &'a CancellationToken,
+    _slots: Vec<OperationGuard>,
+}
+
+/// `GitCli::open`, with the app's check that the folder exists (git would
+/// only fail to start in it).
+pub async fn open_folder(dir: &Path, cancel: &CancellationToken) -> Result<GitCli, Failure> {
+    if !dir.is_dir() {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::NotARepository),
+            format!("`{}` is not an existing folder", dir.display()),
+        ));
+    }
+    Ok(GitCli::open(dir, cancel).await?)
+}
+
+impl<'a> Repo<'a> {
+    /// A command without slots only reads and leaves no trace.
+    async fn open(
+        dir: &Path,
+        slots: &[OperationSlot],
+        cancel: &'a CancellationToken,
+    ) -> Result<Repo<'a>, Failure> {
+        let mut git = open_folder(dir, cancel).await?;
+        let mut held = Vec::with_capacity(slots.len());
+        for slot in slots {
+            held.push(git.begin_operation(*slot)?);
+        }
+        if slots.contains(&OperationSlot::Worktree) {
+            // As the app does when it opens a repository, and like there not a
+            // reason to stop: git-lfs must not set read-only flags itself.
+            if let Err(e) = barrage_lfs::ensure_configured(&git, cancel).await {
+                note(&format!(
+                    "warning: could not set lfs.setlockablereadonly=false: {e}\n"
+                ));
+            }
+        }
+        if slots.contains(&OperationSlot::Network) {
+            git = git.without_ssh_prompts(cancel).await?;
+            if git.origin_url(cancel).await?.is_none() {
+                return Err(Failure::new(
+                    Code::NoRemote,
+                    "this repository has no remote named origin",
+                ));
+            }
+        }
+        Ok(Repo {
+            git,
+            cancel,
+            _slots: held,
+        })
+    }
+
+    /// The checked-out branch; `None` when HEAD is detached or unborn.
+    async fn current_branch(&self) -> Result<Option<Branch>, GitError> {
+        let branches = self.git.branches(self.cancel).await?;
+        Ok(branches.into_iter().find(|b| b.is_head))
+    }
+
+    async fn head(&self) -> Result<Option<String>, Failure> {
+        let root = self.git.root().to_path_buf();
+        Ok(blocking(move || barrage_git::head_oid(&root)).await??)
+    }
+
+    /// The checked-out branch, or why there is none to work with.
+    async fn require_branch(&self) -> Result<Branch, Failure> {
+        if let Some(branch) = self.current_branch().await? {
+            return Ok(branch);
+        }
+        Err(match self.head().await? {
+            Some(_) => Failure::new(
+                Code::Git(GitErrorKind::DetachedHead),
+                "HEAD is detached: no branch is checked out",
+            ),
+            None => Failure::new(Code::NoCommits, "the current branch has no commits yet"),
+        })
+    }
+}
+
+/// Runs `f` where it may block. A panic in it stays a panic.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(e) => Failure::new(
+                Code::Internal,
+                format!("a background task ended early: {e}"),
+            ),
+        })
+}
+
+/// `", 5 of 9 shown"` when a list was cut.
+fn cut_note(shown: usize, total: usize) -> String {
+    if shown < total {
+        format!("\n{shown} of {total} shown; use --limit 0 for all")
+    } else {
+        String::new()
+    }
+}
+
+fn parse_path(raw: &str) -> Result<RepoPath, Failure> {
+    RepoPath::parse(raw).map_err(|e| {
+        Failure::new(
+            Code::Git(GitErrorKind::InvalidInput),
+            format!("invalid path `{raw}`: {e}"),
+        )
+    })
+}
+
+// ---- status -------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum Lockability {
+    Ok,
+    /// `lockable` is `null` everywhere: unknown is not the same as free.
+    Unavailable {
+        code: &'static str,
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangedFile {
+    path: String,
+    /// `A M D R C T`, or `null` for nothing staged.
+    staged: Option<&'static str>,
+    /// `A M D R C T ?` (`?` is untracked), or `null`.
+    unstaged: Option<&'static str>,
+    conflicted: bool,
+    renamed_from: Option<String>,
+    lockable: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    root: String,
+    /// `null` when HEAD is detached or the branch has no commits yet.
+    branch: Option<String>,
+    head: Option<String>,
+    detached: bool,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    /// No tracked file has changes, so switching is allowed.
+    clean: bool,
+    lockability: Lockability,
+    files: Vec<ChangedFile>,
+    total: usize,
+    truncated: bool,
+}
+
+fn letter(kind: &ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "A",
+        ChangeKind::Modified => "M",
+        ChangeKind::Deleted => "D",
+        ChangeKind::Renamed { .. } => "R",
+        ChangeKind::Copied { .. } => "C",
+        ChangeKind::TypeChanged => "T",
+        ChangeKind::Untracked => "?",
+    }
+}
+
+fn origin_of(change: &FileChange) -> Option<&RepoPath> {
+    [&change.staged, &change.unstaged]
+        .into_iter()
+        .find_map(|side| match side {
+            Some(ChangeKind::Renamed { from } | ChangeKind::Copied { from }) => Some(from),
+            _ => None,
+        })
+}
+
+fn is_untracked(change: &FileChange) -> bool {
+    change.unstaged == Some(ChangeKind::Untracked)
+}
+
+async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
+    let branch = repo.current_branch().await?;
+    let head = repo.head().await?;
+    let mut changes = repo.git.status(repo.cancel).await?;
+    let total = changes.len();
+    let is_clean = changes.iter().all(is_untracked);
+    changes.truncate(limit);
+
+    let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
+    let lockable = async {
+        let tree = repo.git.default_branch_tree(repo.cancel).await?;
+        barrage_lfs::lockable_paths(&repo.git, &tree, &paths, repo.cancel).await
+    };
+    let (lockable, lockability) = match lockable.await {
+        Ok(found) => (
+            Some(found.into_iter().collect::<HashSet<_>>()),
+            Lockability::Ok,
+        ),
+        Err(e) if e.kind() == GitErrorKind::Cancelled => return Err(e.into()),
+        Err(e) => (
+            None,
+            Lockability::Unavailable {
+                code: e.kind().as_str(),
+                message: barrage_process::redact(&e.user_message()),
+            },
+        ),
+    };
+    let files = changes
+        .iter()
+        .map(|c| ChangedFile {
+            path: c.path.as_str().to_owned(),
+            staged: c.staged.as_ref().map(letter),
+            unstaged: c.unstaged.as_ref().map(letter),
+            conflicted: c.conflicted,
+            renamed_from: origin_of(c).map(|p| p.as_str().to_owned()),
+            lockable: lockable.as_ref().map(|l| l.contains(&c.path)),
+        })
+        .collect();
+    let detached = branch.is_none() && head.is_some();
+    let (upstream, ahead, behind, name) = match branch {
+        Some(b) => (b.upstream, b.ahead, b.behind, Some(b.name)),
+        None => (None, 0, 0, None),
+    };
+    Ok(reply(
+        Status {
+            root: repo.git.root().to_string_lossy().into_owned(),
+            branch: name,
+            head,
+            detached,
+            upstream,
+            ahead,
+            behind,
+            clean: is_clean,
+            lockability,
+            files,
+            total,
+            truncated: total > limit,
+        },
+        |s| {
+            let mut out = match (&s.branch, s.detached) {
+                (Some(b), _) => format!("On {}", clean(b)),
+                (None, true) => "HEAD is detached".to_owned(),
+                (None, false) => "No commits yet".to_owned(),
+            };
+            if let Some(u) = &s.upstream {
+                let _ = write!(out, " ({}, +{} -{})", clean(u), s.ahead, s.behind);
+            }
+            if let Lockability::Unavailable { message, .. } = &s.lockability {
+                let _ = write!(out, "\nProtection is unknown: {}", clean(message));
+            }
+            if s.files.is_empty() {
+                out.push_str("\nNothing changed");
+            }
+            for f in &s.files {
+                let (x, y) = if f.conflicted {
+                    ("U", "U")
+                } else {
+                    (f.staged.unwrap_or(" "), f.unstaged.unwrap_or(" "))
+                };
+                let _ = write!(out, "\n{x}{y} {}", clean(&f.path));
+                if let Some(from) = &f.renamed_from {
+                    let _ = write!(out, " (from {})", clean(from));
+                }
+                if f.lockable == Some(true) {
+                    out.push_str(" [protected]");
+                }
+            }
+            out + &cut_note(s.files.len(), s.total)
+        },
+    ))
+}
+
+// ---- assets and rules ---------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Assets {
+    source: String,
+    /// How many of the matching assets there are of each kind.
+    counts: BTreeMap<&'static str, usize>,
+    assets: Vec<Asset>,
+    total: usize,
+    truncated: bool,
+    /// Files whose names cannot be used: whether they are protected is not
+    /// known. Never filtered, cut at the same limit.
+    unlisted: Vec<UnlistedFile>,
+    unlisted_total: usize,
+}
+
+async fn assets(
+    repo: &Repo<'_>,
+    kind: Option<AssetKind>,
+    search: Option<String>,
+    limit: usize,
+) -> Answer {
+    let list = barrage_lfs::list_assets(&repo.git, repo.cancel).await?;
+    let search = search.map(|s| s.to_lowercase());
+    let mut assets = list.assets;
+    assets.retain(|a| {
+        kind.is_none_or(|k| a.kind == k) && search.as_ref().is_none_or(|s| a.path.key().contains(s))
+    });
+    let total = assets.len();
+    let mut counts = BTreeMap::new();
+    for a in &assets {
+        *counts.entry(a.kind.as_str()).or_insert(0) += 1;
+    }
+    assets.truncate(limit);
+    let unlisted_total = list.unlisted.len();
+    let mut unlisted = list.unlisted;
+    unlisted.truncate(limit);
+    Ok(reply(
+        Assets {
+            source: list.source,
+            counts,
+            assets,
+            total,
+            truncated: total > limit,
+            unlisted,
+            unlisted_total,
+        },
+        |l| {
+            let mut out = format!("{} protected files ({})", l.total, clean(&l.source));
+            for a in &l.assets {
+                let size = a
+                    .size
+                    .map_or_else(|| "?".to_owned(), |bytes| bytes.to_string());
+                let _ = write!(
+                    out,
+                    "\n{:<10} {size:>12} {}{}",
+                    a.kind.as_str(),
+                    clean(a.path.as_str()),
+                    if a.is_new { " [new]" } else { "" }
+                );
+            }
+            out.push_str(&cut_note(l.assets.len(), l.total));
+            if l.unlisted_total > 0 {
+                let _ = write!(
+                    out,
+                    "\nwarning: {} file name(s) cannot be used, so it is not known whether these files are protected:",
+                    l.unlisted_total
+                );
+                for f in &l.unlisted {
+                    let _ = write!(out, "\n  {}", clean(&f.name));
+                }
+                out.push_str(&cut_note(l.unlisted.len(), l.unlisted_total));
+            }
+            out
+        },
+    ))
+}
+
+async fn rules(repo: &Repo<'_>) -> Answer {
+    let rules: LockRules = barrage_lfs::lock_rules(&repo.git, repo.cancel).await?;
+    Ok(reply(rules, |r| {
+        let mut out = format!("Protected by {}:", clean(&r.source));
+        if r.patterns.is_empty() {
+            out.push_str("\n(no patterns)");
+        }
+        for p in &r.patterns {
+            let _ = write!(out, "\n{}", clean(p));
+        }
+        for n in &r.nested {
+            let _ = write!(out, "\nMore rules may be in {}", clean(n));
+        }
+        out
+    }))
+}
+
+// ---- diff and log -------------------------------------------------------
+
+/// `path` as the change list spells it: on Windows a person may type another
+/// case, which git would take for a file it does not know.
+fn spelled_like<'a>(changes: &'a [FileChange], path: &RepoPath) -> Option<&'a FileChange> {
+    changes
+        .iter()
+        .find(|c| c.path.as_str() == path.as_str())
+        .or_else(|| changes.iter().find(|c| c.path == *path))
+}
+
+async fn diff(repo: &Repo<'_>, path: &str, staged: bool, limit: usize) -> Answer {
+    let path = parse_path(path)?;
+    if repo.git.root().join(path.as_str()).is_dir() {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::InvalidInput),
+            format!("`{path}` is a folder; `diff` takes one file"),
+        ));
+    }
+    let changes = repo.git.status(repo.cancel).await?;
+    let diff = match spelled_like(&changes, &path) {
+        Some(change) => {
+            let limit = (limit != 0).then_some(limit);
+            repo.git
+                .diff_file_with_limit(&change.path, staged, limit, repo.cancel)
+                .await?
+        }
+        None if repo.git.is_tracked(&path, repo.cancel).await? => FileDiff {
+            path,
+            kind: DiffKind::Text {
+                hunks: Vec::new(),
+                truncated: false,
+            },
+        },
+        None => {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::PathNotFound),
+                format!("`{path}` is neither tracked nor changed"),
+            ));
+        }
+    };
+    Ok(reply(diff, |d| match &d.kind {
+        DiffKind::Binary {
+            old_size,
+            new_size,
+            is_lfs,
+        } => {
+            let size = |s: &Option<u64>| s.map_or_else(|| "none".to_owned(), |b| b.to_string());
+            format!(
+                "Binary file{}: {} -> {} bytes",
+                if *is_lfs { " (LFS)" } else { "" },
+                size(old_size),
+                size(new_size)
+            )
+        }
+        DiffKind::Text { hunks, truncated } => {
+            if hunks.is_empty() {
+                return "No changes".to_owned();
+            }
+            let mut out = Vec::new();
+            for h in hunks {
+                out.push(clean(&h.header));
+                for l in &h.lines {
+                    let mark = match l.kind {
+                        LineKind::Context => " ",
+                        LineKind::Added => "+",
+                        LineKind::Deleted => "-",
+                        LineKind::NoNewline => "",
+                    };
+                    out.push(format!("{mark}{}", clean(l.text.trim_end_matches('\r'))));
+                }
+            }
+            if *truncated {
+                out.push("Cut; use --limit 0 for all".to_owned());
+            }
+            out.join("\n")
+        }
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    id: String,
+    parents: Vec<String>,
+    author: String,
+    /// Committer time, unix seconds.
+    time: i64,
+    summary: String,
+}
+
+#[derive(Serialize)]
+struct Log {
+    commits: Vec<Commit>,
+    /// Older commits exist.
+    truncated: bool,
+}
+
+async fn log(repo: &Repo<'_>, skip: usize, limit: usize) -> Answer {
+    let root = repo.git.root().to_path_buf();
+    // One more than asked for tells whether there are more.
+    let mut commits =
+        blocking(move || barrage_git::history(&root, "HEAD", skip, limit.saturating_add(1)))
+            .await??;
+    let truncated = commits.len() > limit;
+    commits.truncate(limit);
+    Ok(reply(
+        Log {
+            commits: commits
+                .into_iter()
+                .map(|c| Commit {
+                    id: c.id,
+                    parents: c.parents,
+                    author: c.author_name,
+                    time: c.time,
+                    summary: c.summary,
+                })
+                .collect(),
+            truncated,
+        },
+        |l| {
+            let mut out: Vec<String> = l
+                .commits
+                .iter()
+                .map(|c| {
+                    let id = c.id.get(..SHORT_ID).unwrap_or(&c.id);
+                    format!("{id} {} ({})", clean(&c.summary), clean(&c.author))
+                })
+                .collect();
+            if out.is_empty() {
+                out.push("No commits".to_owned());
+            }
+            if l.truncated {
+                out.push("More commits follow; use --limit or --skip".to_owned());
+            }
+            out.join("\n")
+        },
+    ))
+}
+
+// ---- branches -----------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchInfo {
+    name: String,
+    /// Commit id of the tip.
+    target: Option<String>,
+    is_head: bool,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    /// The upstream no longer exists on the remote.
+    gone: bool,
+}
+
+#[derive(Serialize)]
+struct Branches {
+    branches: Vec<BranchInfo>,
+    total: usize,
+    truncated: bool,
+}
+
+async fn branches(repo: &Repo<'_>, remote: bool, limit: usize) -> Answer {
+    let refs: Vec<RefEntry> = repo.git.refs(repo.cancel).await?;
+    let under = |prefix: &'static str| {
+        refs.iter().filter_map(move |r| {
+            r.name
+                .strip_prefix(prefix)
+                .map(|n| (n.to_owned(), r.target.clone()))
+        })
+    };
+    let mut branches: Vec<BranchInfo> = if remote {
+        under("refs/remotes/")
+            .map(|(name, target)| BranchInfo {
+                name,
+                target: Some(target),
+                is_head: false,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                gone: false,
+            })
+            .collect()
+    } else {
+        let mut tips: HashMap<String, String> = under("refs/heads/").collect();
+        repo.git
+            .branches(repo.cancel)
+            .await?
+            .into_iter()
+            .map(|b| BranchInfo {
+                target: tips.remove(&b.name),
+                name: b.name,
+                is_head: b.is_head,
+                upstream: b.upstream,
+                ahead: b.ahead,
+                behind: b.behind,
+                gone: b.gone,
+            })
+            .collect()
+    };
+    branches.sort_by(|a, b| a.name.cmp(&b.name));
+    let total = branches.len();
+    branches.truncate(limit);
+    Ok(reply(
+        Branches {
+            branches,
+            total,
+            truncated: total > limit,
+        },
+        |l| {
+            let mut out: Vec<String> = l
+                .branches
+                .iter()
+                .map(|b| {
+                    let mut line =
+                        format!("{} {}", if b.is_head { "*" } else { " " }, clean(&b.name));
+                    if let Some(u) = &b.upstream {
+                        let state = if b.gone {
+                            "gone".to_owned()
+                        } else {
+                            format!("+{} -{}", b.ahead, b.behind)
+                        };
+                        let _ = write!(line, " ({}, {state})", clean(u));
+                    }
+                    line
+                })
+                .collect();
+            if out.is_empty() {
+                out.push("No branches".to_owned());
+            }
+            out.join("\n") + &cut_note(l.branches.len(), l.total)
+        },
+    ))
+}
+
+#[derive(Serialize)]
+struct OneBranch {
+    branch: String,
+}
+
+async fn switch(repo: &Repo<'_>, branch: &str) -> Answer {
+    repo.git.switch(branch, repo.cancel).await?;
+    Ok(reply(
+        OneBranch {
+            branch: branch.to_owned(),
+        },
+        |b| format!("Switched to {}", clean(&b.branch)),
+    ))
+}
+
+async fn create_branch(repo: &Repo<'_>, name: String, from: &str) -> Answer {
+    repo.git.create_branch(&name, from, repo.cancel).await?;
+    Ok(reply(OneBranch { branch: name }, |b| {
+        format!("Created {}", clean(&b.branch))
+    }))
+}
+
+async fn delete_branch(repo: &Repo<'_>, name: String) -> Answer {
+    repo.git.delete_branch(&name, repo.cancel).await?;
+    Ok(reply(OneBranch { branch: name }, |b| {
+        format!("Deleted {}", clean(&b.branch))
+    }))
+}
+
+// ---- stage, unstage, commit ---------------------------------------------
+
+#[derive(Serialize)]
+struct Touched {
+    /// The paths handed to git, as git spells them.
+    paths: Vec<String>,
+}
+
+fn touched(paths: &[RepoPath], text: fn(&Touched) -> String) -> Box<dyn Reply> {
+    let paths = paths.iter().map(|p| p.as_str().to_owned()).collect();
+    reply(Touched { paths }, text)
+}
+
+async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
+    let paths: Vec<RepoPath> = if args.all {
+        let changes = repo.git.status(repo.cancel).await?;
+        // Staging a conflicted file declares it resolved. That takes naming it.
+        if let Some(c) = changes.iter().find(|c| c.conflicted) {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::Conflicts),
+                format!("`{}` has conflicts, so --all is refused", c.path),
+            ));
+        }
+        changes
+            .into_iter()
+            .filter(|c| c.unstaged.is_some())
+            .map(|c| c.path)
+            .collect()
+    } else {
+        parse_paths(&args.paths)?
+    };
+    let staged = repo.git.stage(&paths, repo.cancel).await?;
+    Ok(touched(&staged, |t| format!("Staged {}", t.paths.len())))
+}
+
+async fn unstage(repo: &Repo<'_>, args: Paths) -> Answer {
+    let paths: Vec<RepoPath> = if args.all {
+        let changes = repo.git.status(repo.cancel).await?;
+        changes
+            .into_iter()
+            .filter(|c| c.staged.is_some())
+            .map(|c| c.path)
+            .collect()
+    } else {
+        parse_paths(&args.paths)?
+    };
+    let unstaged = repo.git.unstage(&paths, repo.cancel).await?;
+    Ok(touched(&unstaged, |t| {
+        format!("Unstaged {}", t.paths.len())
+    }))
+}
+
+fn parse_paths(raw: &[String]) -> Result<Vec<RepoPath>, Failure> {
+    raw.iter().map(|raw| parse_path(raw)).collect()
+}
+
+#[derive(Serialize)]
+struct Committed {
+    id: String,
+    /// No branch is checked out, so none holds this commit. `null` if unknown.
+    detached: Option<bool>,
+    /// What the commit holds: everything that was staged, also by others
+    /// working in this folder. `null` if it could not be read afterwards.
+    files: Option<Vec<CommitFile>>,
+    truncated: bool,
+}
+
+async fn commit(repo: &Repo<'_>, message: Message) -> Answer {
+    let message = match (message.message, message.message_file) {
+        (Some(text), _) => text,
+        (None, Some(file)) => {
+            blocking(move || {
+                std::fs::read_to_string(&file).map_err(|e| {
+                    Failure::new(Code::Io, format!("cannot read `{}`: {e}", file.display()))
+                })
+            })
+            .await??
+        }
+        (None, None) => String::new(), // refused below, like any empty message
+    };
+    // PowerShell 5.1 starts UTF-8 files with a byte order mark.
+    let message = message.strip_prefix('\u{feff}').unwrap_or(&message);
+    if message.trim().is_empty() {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::InvalidInput),
+            "the commit message is empty",
+        ));
+    }
+    // git says these two only among other text, which a warning can displace.
+    let changes = repo.git.status(repo.cancel).await?;
+    if let Some(c) = changes.iter().find(|c| c.conflicted) {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::Conflicts),
+            format!("`{}` has conflicts", c.path),
+        ));
+    }
+    // A merge may be concluded without changing a file.
+    let merging = repo.git.git_dir().join("MERGE_HEAD").exists();
+    if !merging && changes.iter().all(|c| c.staged.is_none()) {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::NothingToCommit),
+            "nothing is staged",
+        ));
+    }
+    let id = repo.git.commit(message, repo.cancel).await?;
+    // The commit exists: nothing after this may report a failure.
+    let files = repo.git.commit_files(&id, repo.cancel).await.ok();
+    let detached = repo.git.is_detached(repo.cancel).await.ok();
+    Ok(reply(
+        Committed {
+            id,
+            detached,
+            truncated: files.as_ref().is_some_and(|f| f.truncated),
+            files: files.map(|f| f.files),
+        },
+        |c| {
+            let mut out = format!("Committed {}", c.id);
+            if c.detached == Some(true) {
+                out.push_str(
+                    "\nNo branch holds this commit. Keep it with `barrage branch create <name>`.",
+                );
+            }
+            for f in c.files.iter().flatten() {
+                let _ = write!(out, "\n{} {}", f.status, clean(&f.path));
+            }
+            out
+        },
+    ))
+}
+
+// ---- network ------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Fetched {
+    remote: &'static str,
+}
+
+async fn fetch(repo: &Repo<'_>) -> Answer {
+    repo.git
+        .fetch(repo.cancel)
+        .await
+        .map_err(Failure::from_network)?;
+    Ok(reply(Fetched { remote: "origin" }, |f| {
+        format!("Fetched {}", f.remote)
+    }))
+}
+
+#[derive(Serialize)]
+struct Pulled {
+    branch: String,
+    before: Option<String>,
+    after: Option<String>,
+    updated: bool,
+}
+
+async fn pull(repo: &Repo<'_>) -> Answer {
+    let branch = repo.require_branch().await?;
+    if branch.upstream.is_none() {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::NoUpstream),
+            format!("`{}` has no upstream to pull from", branch.name),
+        ));
+    }
+    let before = repo.head().await?;
+    repo.git
+        .pull(repo.cancel)
+        .await
+        .map_err(Failure::from_network)?;
+    // The pull is done: failing to read the new tip must not hide that.
+    let after = repo.head().await.unwrap_or(None);
+    Ok(reply(
+        Pulled {
+            branch: branch.name,
+            updated: before != after,
+            before,
+            after,
+        },
+        |p| {
+            if p.updated {
+                format!("Updated {}", clean(&p.branch))
+            } else {
+                format!("{} is up to date", clean(&p.branch))
+            }
+        },
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Pushed {
+    branch: String,
+    remote: &'static str,
+    upstream_set: bool,
+}
+
+async fn push(repo: &Repo<'_>, branch: Option<String>, set_upstream: bool) -> Answer {
+    let branch = match branch {
+        Some(name) => name,
+        None => repo.require_branch().await?.name,
+    };
+    repo.git
+        .push(&branch, set_upstream, repo.cancel)
+        .await
+        .map_err(Failure::from_network)?;
+    Ok(reply(
+        Pushed {
+            branch,
+            remote: "origin",
+            upstream_set: set_upstream,
+        },
+        |p| format!("Pushed {} to {}", clean(&p.branch), p.remote),
+    ))
+}

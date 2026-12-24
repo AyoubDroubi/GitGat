@@ -374,3 +374,445 @@ async fn refs_lists_branches_remotes_and_peeled_tags() {
         "the origin/HEAD symref is not a label: {refs:?}"
     );
 }
+
+// ---- names that differ only in case ---------------------------------------
+
+/// The stable name of the failure; panics if the call worked.
+fn code<T: std::fmt::Debug>(result: Result<T, GitError>) -> &'static str {
+    result.unwrap_err().kind().as_str()
+}
+
+fn local_branches(repo: &TestRepo) -> Vec<String> {
+    repo.git(&["for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn delete_never_takes_a_branch_for_another_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let other = tempfile::tempdir().unwrap();
+    let other_path = other.path().join("w").to_str().unwrap().to_owned();
+    repo.git(&["worktree", "add", "-b", "side", &other_path]);
+
+    for name in ["MAIN", "Side"] {
+        assert_eq!(
+            code(cli.delete_branch(name, &cancel).await),
+            "branch_case_mismatch",
+            "{name}"
+        );
+    }
+    assert_eq!(local_branches(&repo), ["main", "side"]);
+    cli.delete_branch("nope", &cancel).await.unwrap_err();
+}
+
+/// Another tool may have put HEAD on another spelling; git then no longer
+/// sees that the branch is checked out.
+#[cfg(windows)]
+#[tokio::test]
+async fn delete_protects_a_checkout_under_another_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let other = tempfile::tempdir().unwrap();
+    let other_path = other.path().join("w").to_str().unwrap().to_owned();
+    repo.git(&["worktree", "add", "-b", "side", &other_path]);
+    repo.git(&["-C", &other_path, "symbolic-ref", "HEAD", "refs/heads/SIDE"]);
+    assert_eq!(
+        code(cli.delete_branch("side", &cancel).await),
+        "branch_in_use"
+    );
+    assert_eq!(local_branches(&repo), ["main", "side"]);
+}
+
+/// A packed `feature` and a loose `FEATURE` share one file name: deleting one
+/// deletes both.
+#[cfg(windows)]
+#[tokio::test]
+async fn two_branches_that_share_a_file_name_are_left_alone() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["branch", "feature"]);
+    repo.git(&["pack-refs", "--all"]);
+    repo.git(&["branch", "FEATURE"]);
+    for name in ["feature", "FEATURE"] {
+        assert_eq!(
+            code(cli.delete_branch(name, &cancel).await),
+            "branch_case_mismatch"
+        );
+        assert_eq!(
+            code(cli.switch(name, &cancel).await),
+            "branch_case_mismatch"
+        );
+    }
+    assert_eq!(local_branches(&repo), ["FEATURE", "feature", "main"]);
+}
+
+#[tokio::test]
+async fn switch_refuses_another_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "main:refs/heads/topic"]);
+    repo.git(&["fetch"]);
+    repo.git(&["switch", "-c", "work"]);
+    // `topic` exists only on origin; git would create a local `TOPIC` for it.
+    for name in ["MAIN", "TOPIC"] {
+        let err = cli.switch(name, &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "branch_case_mismatch", "{name}");
+        assert!(err.to_string().contains(&name.to_lowercase()), "{err}");
+    }
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/work\n");
+    assert_eq!(local_branches(&repo), ["main", "work"]);
+    cli.switch("topic", &cancel).await.unwrap();
+    assert_eq!(
+        code(cli.switch("absent", &cancel).await),
+        "branch_not_found"
+    );
+}
+
+#[tokio::test]
+async fn push_refuses_another_spelling() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "main:refs/heads/topic"]);
+    repo.git(&["fetch"]);
+    repo.git(&["branch", "--no-track", "Topic"]);
+    // `MAIN` is only here as `main`; `Topic` is on origin as `topic`.
+    for name in ["MAIN", "Topic"] {
+        assert_eq!(
+            code(cli.push(name, false, &cancel).await),
+            "branch_case_mismatch",
+            "{name}"
+        );
+    }
+    let heads = repo.git(&["ls-remote", "--heads", "origin"]);
+    assert!(
+        !heads.contains("MAIN") && !heads.contains("Topic"),
+        "{heads}"
+    );
+    assert_eq!(
+        code(cli.push("absent", false, &cancel).await),
+        "branch_not_found"
+    );
+}
+
+#[tokio::test]
+async fn create_refuses_a_name_or_start_that_differs_only_in_case() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    for name in ["feature", "folder/a"] {
+        repo.git(&["branch", name]);
+    }
+    repo.git(&["push", "origin", "main:refs/heads/topic"]);
+    repo.git(&["fetch"]);
+    repo.git(&["pack-refs", "--all"]);
+    for name in ["FEATURE", "Folder/b", "Topic"] {
+        assert_eq!(
+            code(cli.create_branch(name, "HEAD", &cancel).await),
+            "branch_case_mismatch",
+            "{name}"
+        );
+    }
+    repo.git(&["pack-refs", "--all"]);
+    for start in ["MAIN", "MAIN~0", "Origin/main", "refs/heads/MAIN"] {
+        assert_eq!(
+            code(cli.create_branch("new", start, &cancel).await),
+            "branch_case_mismatch",
+            "{start}"
+        );
+    }
+    assert_eq!(local_branches(&repo), ["feature", "folder/a", "main"]);
+    // The same folder in its own spelling, and names git gives a meaning.
+    for (name, start) in [
+        ("folder/b", "HEAD"),
+        ("one", "main~0"),
+        ("two", "origin/main~0"),
+        ("three", "refs/heads/main"),
+        ("four", "@"),
+    ] {
+        cli.create_branch(name, start, &cancel).await.unwrap();
+    }
+}
+
+// ---- files another program holds open -------------------------------------
+
+/// `side` changes `f.txt`, deletes `d/gone.txt` and adds `new.txt`.
+fn with_side_branch() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"main\n");
+    repo.write("d/gone.txt", b"main\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["push"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write("f.txt", b"side\n");
+    repo.write("new.txt", b"side\n");
+    repo.git(&["rm", "-q", "d/gone.txt"]);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "side"]);
+    repo.git(&["switch", "main"]);
+    repo
+}
+
+/// Opens a file the way editors do that block replacing it.
+#[cfg(windows)]
+fn hold(repo: &TestRepo, path: &str) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(repo.work.path().join(path))
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn switch_reports_files_it_could_not_replace() {
+    let cancel = CancellationToken::new();
+    for (path, names) in [("f.txt", "`f.txt`"), ("d/gone.txt", "`d/gone.txt`")] {
+        let repo = with_side_branch();
+        let cli = repo.cli().await;
+        let held = hold(&repo, path);
+        let err = cli.switch("side", &cancel).await.unwrap_err();
+        drop(held);
+        assert_eq!(err.kind().as_str(), "files_in_use", "{err}");
+        let text = err.to_string();
+        assert!(text.contains(names) && text.contains("`side`"), "{text}");
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/side\n");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn pull_reports_files_it_could_not_replace_and_what_it_left() {
+    let cancel = CancellationToken::new();
+    // git stops at a file it cannot replace: the branch stays, some files moved.
+    let repo = with_side_branch();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "side:main"]);
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    let held = hold(&repo, "f.txt");
+    let err = cli.pull(&cancel).await.unwrap_err();
+    drop(held);
+    assert_eq!(err.kind().as_str(), "files_in_use", "{err}");
+    let text = err.to_string();
+    for name in ["`f.txt`", "`d/gone.txt`", "`new.txt`"] {
+        assert!(text.contains(name), "{text}");
+    }
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+
+    // Again, now free: git refuses because of its own leftovers. They must
+    // not be presented as the person's work.
+    let err = cli.pull(&cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+    assert!(err.to_string().contains("`new.txt`"), "{err}");
+
+    // git finishes although a deleted file stayed: the branch did move.
+    let repo = with_side_branch();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "side:main"]);
+    let held = hold(&repo, "d/gone.txt");
+    let err = cli.pull(&cancel).await.unwrap_err();
+    drop(held);
+    assert_eq!(err.kind().as_str(), "files_in_use", "{err}");
+    assert!(err.to_string().contains("`d/gone.txt`"), "{err}");
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "side"])
+    );
+}
+
+/// Files of the person's own that are in the way are not leftovers.
+#[tokio::test]
+async fn pull_keeps_calling_own_files_would_overwrite() {
+    let repo = with_side_branch();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "side:main"]);
+    repo.write("new.txt", b"mine\n");
+    assert_eq!(code(cli.pull(&cancel).await), "would_overwrite");
+    assert_eq!(
+        std::fs::read(repo.work.path().join("new.txt")).unwrap(),
+        b"mine\n"
+    );
+}
+
+// ---- files git would lose silently ----------------------------------------
+
+/// `side` tracks `local.ini`, which is ignored on `main`.
+fn with_ignored_file_in_the_way() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b"*.ini\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "ignore"]);
+    repo.git(&["push"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write("local.ini", b"theirs\n");
+    repo.git(&["add", "-f", "local.ini"]);
+    repo.git(&["commit", "-m", "side"]);
+    repo.git(&["push", "origin", "side:main"]);
+    repo.git(&["switch", "main"]);
+    repo.write("local.ini", b"mine\n");
+    repo
+}
+
+#[tokio::test]
+async fn an_ignored_file_is_never_overwritten() {
+    let repo = with_ignored_file_in_the_way();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let mine = || std::fs::read(repo.work.path().join("local.ini")).unwrap();
+    assert_eq!(code(cli.switch("side", &cancel).await), "would_overwrite");
+    assert_eq!(mine(), b"mine\n");
+    assert_eq!(code(cli.pull(&cancel).await), "would_overwrite");
+    assert_eq!(mine(), b"mine\n");
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+}
+
+#[tokio::test]
+async fn pull_never_stashes_by_itself() {
+    let repo = with_side_branch();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["push", "origin", "side:main"]);
+    for key in ["merge.autostash", "rebase.autostash", "pull.rebase"] {
+        repo.git(&["config", key, "true"]);
+    }
+    repo.write("f.txt", b"mine\n");
+    assert_eq!(code(cli.pull(&cancel).await), "would_overwrite");
+    assert_eq!(
+        std::fs::read(repo.work.path().join("f.txt")).unwrap(),
+        b"mine\n"
+    );
+    // A change elsewhere is kept, as with `git pull`.
+    repo.git(&["checkout", "f.txt"]);
+    repo.write("README.md", b"mine\n");
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M README.md\n");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[tokio::test]
+async fn pull_keeps_its_other_behaviour() {
+    let repo = with_side_branch();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    let hook = repo.work.path().join(".git/hooks/post-merge");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho ran > .git/hook-ran\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // An upstream that is a local branch.
+    repo.git(&["switch", "-c", "follower", "--track", "main"]);
+    repo.git(&["branch", "-f", "main", "side"]);
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(
+        repo.git(&["rev-parse", "follower"]),
+        repo.git(&["rev-parse", "side"])
+    );
+    assert!(repo.work.path().join(".git/hook-ran").exists());
+    assert!(repo.git(&["reflog", "-1"]).contains("pull --ff-only"));
+    cli.pull(&cancel).await.unwrap(); // up to date
+
+    // Diverged, gone, none, detached.
+    repo.git(&["reset", "--hard", "HEAD~1"]);
+    repo.commit_at("own", 1_700_000_000);
+    assert_eq!(code(cli.pull(&cancel).await), "diverged");
+    repo.git(&["config", "branch.follower.merge", "refs/heads/gone"]);
+    repo.git(&["config", "branch.follower.remote", "origin"]);
+    assert_eq!(code(cli.pull(&cancel).await), "no_upstream");
+    repo.git(&["branch", "--unset-upstream"]);
+    assert_eq!(code(cli.pull(&cancel).await), "no_upstream");
+    repo.git(&["switch", "--detach"]);
+    assert_eq!(code(cli.pull(&cancel).await), "detached_head");
+}
+
+#[tokio::test]
+async fn switch_refuses_to_abandon_commits_no_ref_holds() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let cli = repo.cli().await;
+    repo.git(&["switch", "--detach"]);
+    // Nothing is lost here: `main` holds the commit.
+    cli.switch("main", &cancel).await.unwrap();
+
+    repo.git(&["switch", "--detach"]);
+    let id = repo.commit_at("lost", 1_700_000_000);
+    // A stash does not keep a commit for long.
+    repo.write("README.md", b"stashed\n");
+    repo.git(&["stash"]);
+    let err = cli.switch("main", &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "unreferenced_commits");
+    assert!(err.to_string().contains(&id), "{err}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), id);
+
+    cli.create_branch("kept", "HEAD", &cancel).await.unwrap();
+    cli.switch("main", &cancel).await.unwrap();
+}
+
+/// A server that accepts a connection and never answers. The real limit takes
+/// a minute, so this only looks at what git was told; the ignored test below
+/// waits for it.
+async fn fetch_from_silence(repo: &TestRepo, wait: Option<Duration>) -> (GitError, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _open: Vec<_> = listener.incoming().collect();
+    });
+    let url = format!("http://127.0.0.1:{port}/r.git");
+    repo.git(&["remote", "set-url", "origin", &url]);
+    let trace = repo.home().join("trace.txt");
+    let cli = repo.cli().await.with_env("GIT_TRACE2_EVENT", &trace);
+    let cancel = CancellationToken::new();
+    if let Some(wait) = wait {
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            stop.cancel();
+        });
+    }
+    let err = cli.fetch(&cancel).await.unwrap_err();
+    (err, std::fs::read_to_string(trace).unwrap())
+}
+
+#[tokio::test]
+async fn a_transfer_has_a_no_progress_limit_unless_the_person_set_one() {
+    let wait = Some(Duration::from_secs(2));
+    let repo = TestRepo::new();
+    let (_, trace) = fetch_from_silence(&repo, wait).await;
+    assert!(trace.contains("http.lowSpeedTime=60"), "{trace}");
+    assert!(trace.contains("http.lowSpeedLimit=1"), "{trace}");
+
+    let repo = TestRepo::new();
+    repo.git(&["config", "http.lowSpeedLimit", "1000"]);
+    repo.git(&["config", "http.lowSpeedTime", "1"]);
+    let start = Instant::now();
+    let (err, trace) = fetch_from_silence(&repo, None).await;
+    assert!(!trace.contains("http.lowSpeedTime=60"), "{trace}");
+    assert_eq!(err.kind().as_str(), "remote_unavailable", "{err}");
+    assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+#[tokio::test]
+#[ignore = "takes a minute; run by hand"]
+async fn a_silent_server_is_given_up_after_a_minute() {
+    let repo = TestRepo::new();
+    let start = Instant::now();
+    let (err, _) = fetch_from_silence(&repo, None).await;
+    assert_eq!(err.kind().as_str(), "remote_unavailable", "{err}");
+    let took = start.elapsed();
+    println!("{took:?}: {err}");
+    assert!(took > Duration::from_secs(55) && took < Duration::from_secs(90));
+}

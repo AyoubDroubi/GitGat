@@ -5,6 +5,10 @@
 //! Barrage Gate applies read-only flags itself (`lfs.setlockablereadonly=false`
 //! stops git-lfs from doing it based on the working tree).
 
+mod assets;
+mod pointer;
+mod rules;
+
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -14,6 +18,10 @@ use std::{
 use barrage_core::RepoPath;
 use barrage_git::{GitCli, GitError, LocalSetting};
 use tokio_util::sync::CancellationToken;
+
+pub use assets::{Asset, AssetList, UnlistedFile, list_assets, new_asset};
+pub use pointer::{MAX_POINTER_BYTES, pointer_size};
+pub use rules::{LockRules, lock_rules};
 
 /// Which of `paths` are lockable in the tree `tree_oid` (see
 /// `GitCli::default_branch_tree`). Only the attribute value `set` counts
@@ -91,6 +99,18 @@ pub async fn configure_repository(
 ) -> Result<(), GitError> {
     git.set_local_config(LocalSetting::LfsLockableReadOnly(false), cancel)
         .await
+}
+
+/// [`configure_repository`], unless it is already set: safe to call before
+/// every operation without rewriting the config file each time.
+pub async fn ensure_configured(git: &GitCli, cancel: &CancellationToken) -> Result<(), GitError> {
+    if git
+        .has_local_config(LocalSetting::LfsLockableReadOnly(false), cancel)
+        .await?
+    {
+        return Ok(());
+    }
+    configure_repository(git, cancel).await
 }
 
 /// Sets or clears the read-only flag on `paths` under `root`. Missing files

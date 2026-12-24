@@ -46,7 +46,12 @@ async fn sets_prompt_free_environment() {
 
 /// Repository-redirecting variables a parent may have exported (e.g. when
 /// Barrage Gate is launched from a git hook or an IDE terminal).
-const POISON_ENV: [(&str, &str); 8] = [
+const POISON_ENV: [(&str, &str); 13] = [
+    ("GIT_COMMON_DIR", "/elsewhere/.git"),
+    ("GIT_LITERAL_PATHSPECS", "1"),
+    ("GIT_GLOB_PATHSPECS", "1"),
+    ("GIT_NOGLOB_PATHSPECS", "1"),
+    ("GIT_ICASE_PATHSPECS", "1"),
     ("GIT_DIR", "/elsewhere/.git"),
     ("GIT_WORK_TREE", "/elsewhere"),
     ("GIT_INDEX_FILE", "/elsewhere/index"),

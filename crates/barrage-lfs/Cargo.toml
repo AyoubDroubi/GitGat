@@ -13,8 +13,9 @@ workspace = true
 barrage-core = { path = "../barrage-core" }
 barrage-git = { path = "../barrage-git" }
 barrage-process = { path = "../barrage-process" }
+tokio = { workspace = true }
 tokio-util = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 tempfile = { workspace = true }

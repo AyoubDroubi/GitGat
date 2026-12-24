@@ -50,6 +50,32 @@ fn utf8(raw: &[u8]) -> Result<&str, GitError> {
     std::str::from_utf8(raw).map_err(|_| parse_err("path is not valid UTF-8"))
 }
 
+/// A complete status answer.
+#[derive(Debug)]
+pub(crate) struct Status {
+    pub(crate) changes: Vec<FileChange>,
+    /// Untracked folders that are repositories of their own (`? folder/`).
+    pub(crate) nested: Vec<RepoPath>,
+}
+
+/// Parses the stdout of `git status --porcelain=v2 --branch -z`. git prints
+/// the branch header even when nothing changed, so an answer without it was
+/// lost, and is not a clean tree.
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<Status, GitError> {
+    if !bytes.starts_with(b"# branch.oid ") {
+        return Err(parse_err("status without its header (incomplete output)"));
+    }
+    let nested = bytes
+        .split(|b| *b == 0)
+        .filter_map(|r| r.strip_prefix(b"? ")?.strip_suffix(b"/"))
+        .map(|p| repo_path(utf8(p)?))
+        .collect::<Result<_, _>>()?;
+    Ok(Status {
+        changes: parse_porcelain_v2_z(bytes)?,
+        nested,
+    })
+}
+
 /// Parses the complete stdout of `git status --porcelain=v2 -z`.
 ///
 /// Every record must be NUL-terminated and carry all required fields;
@@ -248,6 +274,27 @@ mod tests {
     #[test]
     fn empty_output_is_empty_status() {
         assert!(parse_porcelain_v2_z(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_status_without_its_header_is_not_a_clean_tree() {
+        for bytes in [
+            &b""[..],
+            b"? a.txt\0",
+            b"# branch.oi",
+            b"# branch.head main\0",
+        ] {
+            assert!(
+                matches!(parse_status(bytes), Err(GitError::Parse(_))),
+                "{bytes:?}"
+            );
+        }
+        let clean = parse_status(b"# branch.oid (initial)\0# branch.head main\0").unwrap();
+        assert!(clean.changes.is_empty() && clean.nested.is_empty());
+        let found = parse_status(b"# branch.oid (initial)\0# branch.head main\0? a\0? n/\0");
+        let found = found.unwrap();
+        assert_eq!(found.changes.len(), 2);
+        assert_eq!(found.nested[0].as_str(), "n");
     }
 
     #[test]

@@ -7,6 +7,36 @@ Barrage is a family of tools for teams that work with unmergeable binary files (
 
 This repository currently holds the Barrage Gate headless engine (`crates/barrage-*`). Design: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`.
 
+## Command line
+
+`barrage` is the same engine without a window, for people, scripts and AI agents. Build it with `cargo build --release -p barrage-cli`; the program is `target/release/barrage`.
+
+```
+barrage status | assets | diff | log | branches | rules      read only
+barrage stage | unstage | commit | switch | branch           local changes
+barrage fetch | pull | push                                  network
+barrage doctor                                               checks git, git-lfs, the remote and the rules
+barrage describe                                             every command, argument and error code, as JSON
+```
+
+- `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`.
+- Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused by a safety rule, 4 network or service unavailable. `doctor` exits 0 whenever it could look; read `healthy`.
+- It never prompts. Pull is fast-forward only, nothing is ever forced, and there is no `discard`.
+- Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; the next one then says `index_locked`.
+- `commit` answers `"detached": true` when no branch holds the new commit. `switch` refuses to leave such a commit behind.
+- Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
+- Lists stop at `--limit` (0 means all) and then say `"truncated": true`.
+
+An AI agent needs one instruction, "run `barrage describe` first", and then works like this:
+
+```
+barrage status --json
+barrage assets --kind blueprint --search hero --json
+barrage stage Content/BP_Hero.uasset --json
+barrage commit -m "Raise the hero's jump height" --json
+barrage push --json        # exit 3, "rejected_non_fast_forward": pull first
+```
+
 ## Develop
 
 ```

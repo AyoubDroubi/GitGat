@@ -8,11 +8,13 @@ const MASK: &str = "***";
 const TOKEN_PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
 
 /// Masks credentials that git, git-lfs or credential helpers may echo:
-/// GitHub tokens, URL userinfo, `Authorization:` header values, `Bearer`
+/// GitHub tokens, userinfo, query strings and fragments of addresses, `Authorization:` header values, `Bearer`
 /// tokens and bare JWTs.
 pub fn redact(text: &str) -> String {
     let out = redact_prefixed_tokens(text);
     let out = redact_url_userinfo(&out);
+    let out = redact_scp_userinfo(&out);
+    let out = redact_url_query(&out);
     let out = redact_authorization_headers(&out);
     let out = redact_bearer_tokens(&out);
     redact_jwts(&out)
@@ -42,32 +44,121 @@ fn redact_prefixed_tokens(text: &str) -> String {
     out
 }
 
-/// Masks everything between `http(s)://` (any case) and `@`; for `ssh://` only `user:secret@` (a bare `git@` is not secret) when it contains no `/` or
-/// whitespace. A bare token (no colon) is common for PATs, so the colon is optional.
+/// Masks the part before `@` in every `scheme://` address. For `http(s)` a
+/// bare token (no colon) is common for PATs, so the colon is optional there;
+/// elsewhere only `user:secret@` is one (a bare `git@` is not secret).
+///
+/// A password may hold a raw `/`, although it should not. Then the address
+/// has a colon but no `@` before the first `/`, and what follows the colon is
+/// not a port. Not recognised: such a password that starts like a port
+/// (`user:80/x@host`) and a bare token with a `/`; both look like a path.
 fn redact_url_userinfo(text: &str) -> String {
-    let mut out = text.to_owned();
-    for (scheme, colon_required) in [("https://", false), ("http://", false), ("ssh://", true)] {
-        let lower = out.to_ascii_lowercase();
-        let mut next = String::with_capacity(out.len());
-        let mut pos = 0;
-        while let Some(relative) = lower[pos..].find(scheme) {
-            let start = pos + relative + scheme.len();
-            let rest = &out[start..];
-            let userinfo_end = rest.find(|c: char| c == '@' || c == '/' || c.is_whitespace());
-            next.push_str(&out[pos..start]);
-            pos = start;
-            if let Some(end) = userinfo_end
-                && end > 0
-                && rest[end..].starts_with('@')
-                && (!colon_required || rest[..end].contains(':'))
-            {
-                next.push_str(MASK);
-                pos = start + end;
+    const MARKER: &str = "://";
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(relative) = text[pos..].find(MARKER) {
+        let marker = pos + relative;
+        let start = marker + MARKER.len();
+        let is_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+        let scheme = text[pos..marker].rsplit(|c| !is_scheme(c)).next();
+        let is_http = scheme.is_some_and(|s| {
+            // Text may stick to it: `=https://`, but also `xhttps://`.
+            let s = s.to_ascii_lowercase();
+            s.ends_with("http") || s.ends_with("https")
+        });
+        let rest = &text[start..];
+        let word = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+        let authority = word.split('/').next().unwrap_or(word);
+        // The last `@`: a password may contain a raw one.
+        let userinfo = match authority.rfind('@') {
+            Some(end) => (is_http || authority[..end].contains(':')).then_some(end),
+            None => match authority.split_once(':') {
+                Some((user, port))
+                    if !user.starts_with('[')
+                        && !port.is_empty()
+                        && !port.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    word.rfind('@')
+                }
+                _ => None,
+            },
+        };
+        out.push_str(&text[pos..start]);
+        pos = start;
+        if let Some(end) = userinfo.filter(|end| *end > 0) {
+            out.push_str(MASK);
+            pos = start + end;
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Masks `user:secret` in the short form `user:secret@host:path`.
+fn redact_scp_userinfo(text: &str) -> String {
+    let is_end =
+        |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | '=');
+    let is_name = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(is_end) {
+        let secret_end = word.rfind('@').filter(|at| {
+            let (user, secret) = word[..*at].split_once(':').unwrap_or_default();
+            let (host, path) = word[at + 1..].split_once(':').unwrap_or_default();
+            is_name(user)
+                && !secret.is_empty()
+                // `C:/folder/a@b` is a path, `ssh://` has been looked at.
+                && !secret.starts_with(['/', '\\'])
+                && is_name(host)
+                && path.starts_with(|c| !is_end(c))
+        });
+        match secret_end {
+            Some(at) => {
+                out.push_str(MASK);
+                out.push_str(&word[at..]);
+            }
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+/// Masks the query of an `http(s)://` URL (any case), and a fragment that holds
+/// a `name=value`: signed addresses and sign-in answers carry secrets there.
+fn redact_url_query(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(relative) = lower[pos..].find("http") {
+        let start = pos + relative;
+        let is_url = ["http://", "https://"]
+            .iter()
+            .any(|scheme| lower[start..].starts_with(scheme));
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .map_or(text.len(), |offset| start + offset);
+        let url = &text[start..end];
+        let secret = url.find('?').or_else(|| {
+            let hash = url.find('#')?;
+            url[hash..].contains('=').then_some(hash)
+        });
+        match secret {
+            Some(query) if is_url && start + query + 1 < end => {
+                out.push_str(&text[pos..=start + query]);
+                out.push_str(MASK);
+                pos = end;
+            }
+            _ => {
+                let next = start + "http".len();
+                out.push_str(&text[pos..next]);
+                pos = next;
             }
         }
-        next.push_str(&out[pos..]);
-        out = next;
     }
+    out.push_str(&text[pos..]);
     out
 }
 
@@ -200,10 +291,78 @@ mod tests {
     }
 
     #[test]
+    fn a_password_with_a_raw_at_sign_is_masked_whole() {
+        assert_eq!(
+            redact("https://user:p@ss@host/x and https://host/a@b"),
+            "https://***@host/x and https://host/a@b"
+        );
+    }
+
+    #[test]
+    fn url_queries_are_masked() {
+        assert_eq!(
+            redact("fatal: 'HTTPS://host/r.git?sig=abc&x=1/': no; is http up? yes, at http://h/?"),
+            "fatal: 'HTTPS://host/r.git?***': no; is http up? yes, at http://h/?"
+        );
+        assert_eq!(redact("خطأ https://h/a?ش=1 تم"), "خطأ https://h/a?*** تم");
+    }
+
+    #[test]
     fn url_scheme_is_case_insensitive_and_ssh_password_is_masked() {
         assert_eq!(redact("HTTPS://user:pw@Host/x"), "HTTPS://***@Host/x");
         assert_eq!(redact("ssh://user:pw@host/x"), "ssh://***@host/x");
         assert_eq!(redact("SSH://git@host/x"), "SSH://git@host/x");
+    }
+
+    #[test]
+    fn a_password_with_a_raw_slash_is_masked_whole() {
+        for (text, expected) in [
+            ("https://user:pa/ss123@host/r", "https://***@host/r"),
+            (
+                "'http://u:a/b@c/d@host:80/r': no",
+                "'http://***@host:80/r': no",
+            ),
+            ("ssh://git:a/b@host/r", "ssh://***@host/r"),
+        ] {
+            assert_eq!(redact(text), expected);
+        }
+    }
+
+    #[test]
+    fn other_forms_of_an_address_with_a_password_are_masked() {
+        for (text, expected) in [
+            ("ftp://u:pw@host/x", "ftp://***@host/x"),
+            ("socks5h://u:pw@proxy:1080", "socks5h://***@proxy:1080"),
+            (
+                "to 'user:pw@host:path/r.git' failed",
+                "to '***@host:path/r.git' failed",
+            ),
+            (
+                "https://host/cb#access_token=abc&x=1 next",
+                "https://host/cb#*** next",
+            ),
+        ] {
+            assert_eq!(redact(text), expected);
+        }
+    }
+
+    #[test]
+    fn ordinary_text_and_paths_are_kept() {
+        for text in [
+            "git@github.com:org/repo.git",
+            "ftp://user@host/x",
+            "https://host:8080/a@b/c",
+            "https://[::1]:80/a@b",
+            "https://host/page#section-2",
+            "https://host/a:b@c",
+            "C:/games/x@2x:y.png and C:\\a@b:c",
+            "error:Content/a@b.uasset: bad",
+            "contact:me@example.com: hello",
+            "10:20:30 me@example.com wrote",
+            "Content/مستوى:1@2/ملف",
+        ] {
+            assert_eq!(redact(text), text);
+        }
     }
 
     #[test]

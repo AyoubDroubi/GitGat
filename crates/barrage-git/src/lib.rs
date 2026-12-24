@@ -4,14 +4,22 @@
 //! git can never block on a credential prompt.
 
 mod attrs;
+mod blobs;
 mod cli;
 mod commit;
 mod config;
 mod diff;
 mod error;
 mod history;
+mod kind;
+mod names;
+mod operation;
 mod porcelain;
+mod selection;
+mod tree;
+mod update;
 
+pub use blobs::{BlobRead, read_blobs};
 pub use cli::{Branch, GitCli, RefEntry};
 pub use commit::{CommitFile, CommitFiles, MAX_COMMIT_FILES};
 pub use config::LocalSetting;
@@ -20,4 +28,7 @@ pub use error::GitError;
 pub use history::{
     CommitSummary, commit_summaries, commit_summary, head_oid, history, history_from,
 };
+pub use kind::GitErrorKind;
+pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use porcelain::parse_porcelain_v2_z;
+pub use tree::{Listing, TreeFile};

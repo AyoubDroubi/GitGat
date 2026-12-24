@@ -53,6 +53,12 @@ pub enum GitError {
         #[source]
         source: ProcessError,
     },
+    /// A failure this crate found itself and explains in full.
+    #[error("{message}")]
+    Specific {
+        kind: crate::GitErrorKind,
+        message: String,
+    },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error("gix error: {0}")]

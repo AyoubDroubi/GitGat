@@ -1,11 +1,11 @@
 //! Repository defaults: default-branch lookup and large-repo settings.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError};
+use crate::{GitCli, GitError, cli::QUIET_FETCH};
 
 const NO_DEFAULT_HINT: &str = "git remote set-head origin --auto";
 
@@ -48,6 +48,25 @@ const LARGE_REPO_SETTINGS: [LocalSetting; 4] = [
     LocalSetting::UntrackedCache,
     LocalSetting::IndexVersion4,
 ];
+
+const CHECK_REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `command` with `BatchMode` as ssh's first option (the first one wins);
+/// `None` if its program is not `ssh`.
+fn batch_mode(command: &str) -> Option<String> {
+    let command = command.trim();
+    let end = match command.chars().next()? {
+        quote @ ('"' | '\'') => command[1..].find(quote)? + 2,
+        _ => command.find(char::is_whitespace).unwrap_or(command.len()),
+    };
+    let (program, rest) = command.split_at(end);
+    let name = program
+        .trim_matches(['"', '\''])
+        .rsplit(['/', '\\'])
+        .next()?
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "ssh" | "ssh.exe").then(|| format!("{program} -oBatchMode=yes{rest}"))
+}
 
 impl GitCli {
     /// The remote default branch as a remote-tracking name, e.g. `origin/main`.
@@ -195,7 +214,8 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         self.run_ok(
-            self.command()
+            self.network_command(QUIET_FETCH, cancel)
+                .await?
                 .args(["remote", "set-head", "origin", "--auto"])
                 .timeout(crate::cli::LONG_OPERATION_TIMEOUT),
             "git remote set-head",
@@ -222,6 +242,65 @@ impl GitCli {
         Ok(())
     }
 
+    /// `true` if this repository's local config already holds `setting`.
+    pub async fn has_local_config(
+        &self,
+        setting: LocalSetting,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let (key, value) = setting.key_value();
+        let out = run(
+            self.command().args(["config", "--local", "--get", key]),
+            cancel,
+        )
+        .await?;
+        Ok(out.code == 0 && String::from_utf8_lossy(&out.stdout).trim() == value)
+    }
+
+    /// Asks `origin` for its `HEAD` (`git ls-remote`): proves that the remote
+    /// answers and accepts the configured credentials. Changes nothing.
+    pub async fn check_remote(&self, cancel: &CancellationToken) -> Result<(), GitError> {
+        self.run_ok(
+            self.network_command(QUIET_FETCH, cancel)
+                .await?
+                .args(["ls-remote", "origin", "HEAD"])
+                .timeout(CHECK_REMOTE_TIMEOUT),
+            "git ls-remote",
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Makes `ssh` fail instead of asking for a password, a passphrase or a
+    /// host key. git's own prompts are off already, but ssh asks the console
+    /// directly and would wait there unseen. Only a plain `ssh` command is
+    /// changed; another program (plink, a script) is the person's own setup
+    /// and keeps its options.
+    pub async fn without_ssh_prompts(self, cancel: &CancellationToken) -> Result<Self, GitError> {
+        let configured = match std::env::var("GIT_SSH_COMMAND") {
+            Ok(command) => Some(command),
+            Err(_) => {
+                let out = run(
+                    self.command().args(["config", "--get", "core.sshCommand"]),
+                    cancel,
+                )
+                .await?;
+                let command = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                (out.code == 0 && !command.is_empty()).then_some(command)
+            }
+        };
+        let command = match configured {
+            Some(command) => command,
+            None if std::env::var_os("GIT_SSH").is_some() => return Ok(self),
+            None => "ssh".to_owned(),
+        };
+        Ok(match batch_mode(&command) {
+            Some(command) => self.with_env("GIT_SSH_COMMAND", command),
+            None => self,
+        })
+    }
+
     /// Enables the settings that keep status/checkout fast in very large
     /// repositories, in this repository's local config only. Note
     /// `core.fsmonitor=true` starts a daemon on the next status.
@@ -239,6 +318,19 @@ impl GitCli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ssh_itself_gets_batch_mode() {
+        assert_eq!(batch_mode("ssh").as_deref(), Some("ssh -oBatchMode=yes"));
+        assert_eq!(
+            batch_mode("\"C:/Program Files/OpenSSH/ssh.exe\" -i 'my key'").as_deref(),
+            Some("\"C:/Program Files/OpenSSH/ssh.exe\" -oBatchMode=yes -i 'my key'")
+        );
+        assert_eq!(batch_mode("plink -batch"), None);
+        assert_eq!(batch_mode("/opt/my-ssh"), None);
+        assert_eq!(batch_mode(""), None);
+        assert_eq!(batch_mode("\"unterminated"), None);
+    }
 
     #[test]
     fn settings_map_to_fixed_keys() {

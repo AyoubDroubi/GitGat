@@ -23,7 +23,7 @@ fn gix_err(e: impl std::fmt::Display) -> GitError {
     GitError::Gix(e.to_string())
 }
 
-fn open(root: &Path) -> Result<gix::Repository, GitError> {
+pub(crate) fn open(root: &Path) -> Result<gix::Repository, GitError> {
     // Refuse repositories owned by someone else, like the git CLI does.
     gix::open_opts(root, gix::open::Options::default().bail_if_untrusted(true)).map_err(gix_err)
 }

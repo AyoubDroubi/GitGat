@@ -33,11 +33,16 @@ const FORCED_ENV: [(&str, &str); 6] = [
 ];
 
 /// Inherited variables that redirect git to another repository, index or
-/// object store, or inject config (`git -c` / `GIT_CONFIG_COUNT` pairs).
+/// object store, change what a path means, or inject config (`git -c` / `GIT_CONFIG_COUNT` pairs).
 /// They are removed from every child unless the caller sets them explicitly
 /// on the [`CommandSpec`].
-const SCRUBBED_ENV: [&str; 6] = [
+const SCRUBBED_ENV: [&str; 11] = [
     "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
@@ -78,6 +83,8 @@ pub struct CommandSpec {
     /// Bytes written to the child's stdin. `None` means stdin is null.
     pub stdin: Option<Vec<u8>>,
     pub timeout: Duration,
+    /// See [`CommandSpec::stop_with_parent`].
+    pub stop_with_parent: bool,
 }
 
 impl CommandSpec {
@@ -89,6 +96,7 @@ impl CommandSpec {
             env: Vec::new(),
             stdin: None,
             timeout: DEFAULT_TIMEOUT,
+            stop_with_parent: false,
         }
     }
 
@@ -122,6 +130,20 @@ impl CommandSpec {
         self
     }
 
+    /// Ends the command when this process ends, however it ends. For commands
+    /// that change something: whoever kills this process also frees its locks,
+    /// and must not leave a command behind that goes on without them.
+    ///
+    /// Windows: the whole process tree is killed, and so is anything the
+    /// command leaves running when it completes. Never use it for a command
+    /// that starts a daemon. Linux: the command itself gets `SIGTERM`; its
+    /// helpers end with their pipes. Elsewhere this has no effect.
+    #[must_use]
+    pub fn stop_with_parent(mut self) -> Self {
+        self.stop_with_parent = true;
+        self
+    }
+
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -136,10 +158,14 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: String,
     /// `true` if stdout or stderr was cut off because a surviving descendant held
-    /// the pipe open after the child exited and the pipe then went idle. The data
+    /// the pipe open after the child exited and the pipe then went idle, or
+    /// because reading the pipe failed. The data
     /// may be incomplete: callers parsing stdout must validate record completeness;
     /// treat as an error only if the parsed data is incomplete.
     pub truncated: bool,
+    /// `true` if `truncated` is because reading a pipe failed. Then the end is
+    /// missing for certain, even where the data happens to end on a record.
+    pub read_failed: bool,
 }
 
 impl Output {
@@ -184,7 +210,7 @@ pub enum ProcessError {
 }
 
 enum Outcome {
-    Finished(io::Result<std::process::ExitStatus>, bool),
+    Finished(io::Result<std::process::ExitStatus>, Cut),
     TimedOut,
     Cancelled,
 }
@@ -214,20 +240,29 @@ fn build_command(spec: &CommandSpec) -> CommandWrap {
             command.env(key, value);
         }
     });
-    // Deliberately NOT using process-wrap's `KillOnDrop` wrapper (and no
+    // By default NOT using process-wrap's `KillOnDrop` wrapper (and no
     // kill-on-job-close): on normal completion we must leave background
     // daemons alone. `git status` with `core.fsmonitor=true` starts
     // `git fsmonitor--daemon`, which has to outlive the command. The job /
     // group is used only to kill the tree on timeout, cancellation or when
     // the `run` future is dropped (see `TreeGuard`).
+    // `stop_with_parent` asks for the opposite: with `KillOnDrop` the system
+    // kills the job when its last handle closes, which includes our own end.
     #[cfg(windows)]
     {
         wrap.wrap(process_wrap::tokio::CreationFlags(CREATE_NO_WINDOW));
+        if spec.stop_with_parent {
+            wrap.wrap(process_wrap::tokio::KillOnDrop);
+        }
         wrap.wrap(process_wrap::tokio::JobObject);
     }
     #[cfg(unix)]
     {
         wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
+        #[cfg(target_os = "linux")]
+        if spec.stop_with_parent {
+            wrap.wrap(process_wrap::tokio::PropagateThreadDeath::default());
+        }
     }
     wrap
 }
@@ -260,8 +295,18 @@ impl Drop for TreeGuard {
 /// inherit our pipe handles even with null stdio).
 const POST_EXIT_IDLE: Duration = Duration::from_millis(500);
 
-/// Reads `pipe` to EOF into `buf`. Returns `true` if it stopped at the
-/// post-exit idle deadline instead of EOF (the capture may be incomplete).
+/// Why reading a pipe stopped before its end; the later ones are worse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cut {
+    No,
+    /// The pipe stayed open and quiet after the child had exited. What the
+    /// child itself wrote is complete.
+    Idle,
+    ReadFailed,
+}
+
+/// Reads `pipe` to EOF into `buf`, or up to the post-exit idle deadline or a
+/// read error.
 ///
 /// Note: on Windows tokio reads child pipes with a blocking read on a worker
 /// thread. When we stop at the idle deadline the in-flight read is abandoned
@@ -271,9 +316,9 @@ async fn drain<R: AsyncRead + Unpin>(
     pipe: &mut Option<R>,
     buf: &mut Vec<u8>,
     exited: &CancellationToken,
-) -> bool {
+) -> Cut {
     let Some(pipe) = pipe.as_mut() else {
-        return false;
+        return Cut::No;
     };
     let idle = tokio::time::sleep(POST_EXIT_IDLE);
     tokio::pin!(idle);
@@ -282,8 +327,8 @@ async fn drain<R: AsyncRead + Unpin>(
         tokio::select! {
             biased;
             read = pipe.read_buf(buf) => match read {
-                // EOF or a read error just ends the capture; the exit status carries the result.
-                Ok(0) | Err(_) => return false,
+                Ok(0) => return Cut::No,
+                Err(_) => return Cut::ReadFailed,
                 Ok(_) => {
                     if armed {
                         idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
@@ -294,7 +339,7 @@ async fn drain<R: AsyncRead + Unpin>(
                 armed = true;
                 idle.as_mut().reset(tokio::time::Instant::now() + POST_EXIT_IDLE);
             }
-            () = &mut idle, if armed => return true,
+            () = &mut idle, if armed => return Cut::Idle,
         }
     }
 }
@@ -307,14 +352,10 @@ async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<Vec
     }
 }
 
-fn finish(
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stderr: &[u8],
-    truncated: bool,
-) -> Output {
+fn finish(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: &[u8], cut: Cut) -> Output {
     Output {
-        truncated,
+        truncated: cut != Cut::No,
+        read_failed: cut == Cut::ReadFailed,
         code: status.code().unwrap_or(-1),
         stdout,
         stderr: redact(&String::from_utf8_lossy(stderr)),
@@ -365,7 +406,7 @@ pub async fn run(
                 drain(&mut stdout_pipe, &mut stdout, &exited),
                 drain(&mut stderr_pipe, &mut stderr, &exited),
             );
-            (status, cut_out || cut_err)
+            (status, cut_out.max(cut_err))
         };
         tokio::select! {
             biased;
@@ -395,7 +436,7 @@ pub async fn run(
                     drain(&mut stdout_pipe, &mut stdout, &exited),
                     drain(&mut stderr_pipe, &mut stderr, &exited),
                 );
-                return Ok(finish(status, stdout, &stderr, cut_out || cut_err));
+                return Ok(finish(status, stdout, &stderr, cut_out.max(cut_err)));
             }
             kill_tree(&mut guard).await;
             Err(if was_cancelled {
@@ -414,4 +455,53 @@ async fn kill_tree(guard: &mut TreeGuard) {
     let _ = guard.child.start_kill();
     let _ = guard.child.inner_mut().wait().await;
     guard.disarm();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    use tokio::io::ReadBuf;
+
+    use super::*;
+
+    /// Gives some output, then fails.
+    struct Broken(bool);
+
+    impl AsyncRead for Broken {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.0 {
+                return Poll::Ready(Err(io::Error::other("broken")));
+            }
+            self.0 = true;
+            buf.put_slice(b"some");
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pipe_that_cannot_be_read_is_not_the_whole_output() {
+        let mut out = Vec::new();
+        let cut = drain(
+            &mut Some(Broken(false)),
+            &mut out,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(out, b"some");
+        assert_eq!(cut, Cut::ReadFailed);
+        let status = std::process::ExitStatus::default();
+        let out = finish(status, out, b"", cut);
+        assert!(out.truncated && out.read_failed);
+        let out = finish(status, Vec::new(), b"", Cut::Idle);
+        assert!(out.truncated && !out.read_failed);
+        assert!(!finish(status, Vec::new(), b"", Cut::No).truncated);
+    }
 }
