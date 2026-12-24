@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use barrage_core::{ChangeKind, RepoPath};
-use barrage_git::{DEFAULT_MAX_LINES, FileDiff, GitError};
+use barrage_git::{DEFAULT_MAX_LINES, FileDiff, GitError, OperationSlot::Worktree};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
 use crate::{
-    api::repo::join_error,
-    error::{ApiError, git_error_kind},
+    api::{assets::LocalChanges, repo::join_error},
+    error::ApiError,
     state::{AppState, AttributesStamp, Join, LeaderGuard, LockKey, OpenRepo},
 };
 
@@ -73,7 +73,7 @@ pub struct StatusView {
     pub lockability: LockabilityState,
 }
 
-fn letter(kind: &ChangeKind) -> &'static str {
+pub(crate) fn letter(kind: &ChangeKind) -> &'static str {
     match kind {
         ChangeKind::Added => "A",
         ChangeKind::Modified => "M",
@@ -94,7 +94,7 @@ fn origin(kind: &Option<ChangeKind>) -> Option<&RepoPath> {
 
 fn unavailable(e: &GitError) -> LockabilityState {
     LockabilityState::Unavailable {
-        kind: git_error_kind(e).to_owned(),
+        kind: e.kind().as_str().to_owned(),
         message: e.to_string(),
     }
 }
@@ -194,6 +194,8 @@ async fn run_status(state: &AppState) -> Result<StatusView, ApiError> {
     let changes = repo.git.status(&repo.cancel).await;
     state.record_status_duration(started.elapsed());
     let changes = changes?;
+    let local = std::sync::Arc::new(LocalChanges::of(&changes));
+    state.with_assets(repo.generation, |cache| cache.local = local);
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, &repo, &paths).await;
     let root = repo.root.clone();
@@ -232,16 +234,68 @@ fn parse_paths(paths: &[String]) -> Result<Vec<RepoPath>, ApiError> {
         .collect()
 }
 
+/// git names every untracked file, so an untracked folder in the status is a
+/// repository of its own.
+fn is_folder(root: &std::path::Path, path: &RepoPath) -> bool {
+    std::fs::symlink_metadata(root.join(path.as_str())).is_ok_and(|m| m.is_dir())
+}
+
+/// Stages the named files. Naming a conflicted file marks it as resolved.
 pub async fn stage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
     let repo = state.current().await?;
     let paths = parse_paths(&paths)?;
+    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     repo.git.stage(&paths, &repo.cancel).await?;
     Ok(())
+}
+
+/// What [`stage_all`] did not stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOut {
+    /// Files with conflicts: staging them would mark them as resolved.
+    pub conflicts: Vec<String>,
+    /// Folders that are repositories of their own: one of them would make
+    /// git refuse all the others.
+    pub nested: Vec<String>,
+}
+
+/// Stages `paths` ("Stage all") except files with conflicts and nested
+/// repositories, and returns those. The status is read again here: a merge
+/// started in a terminal can have made a conflict that the caller's list does
+/// not know of.
+pub async fn stage_all(state: &AppState, paths: Vec<String>) -> Result<LeftOut, ApiError> {
+    let repo = state.current().await?;
+    let mut paths = parse_paths(&paths)?;
+    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
+    let (mut conflicts, mut untracked) = (HashSet::new(), HashSet::new());
+    for change in repo.git.status(&repo.cancel).await? {
+        if change.conflicted {
+            conflicts.insert(change.path);
+        } else if change.unstaged == Some(ChangeKind::Untracked) {
+            untracked.insert(change.path);
+        }
+    }
+    let mut left_out = LeftOut::default();
+    paths.retain(|path| {
+        let list = if conflicts.contains(path) {
+            &mut left_out.conflicts
+        } else if untracked.contains(path) && is_folder(&repo.root, path) {
+            &mut left_out.nested
+        } else {
+            return true;
+        };
+        list.push(path.as_str().to_owned());
+        false
+    });
+    repo.git.stage(&paths, &repo.cancel).await?;
+    Ok(left_out)
 }
 
 pub async fn unstage(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
     let repo = state.current().await?;
     let paths = parse_paths(&paths)?;
+    let _busy = state.begin_as(Worktree, "index", &repo.git)?;
     repo.git.unstage(&paths, &repo.cancel).await?;
     Ok(())
 }
@@ -251,12 +305,13 @@ pub async fn unstage(state: &AppState, paths: Vec<String>) -> Result<(), ApiErro
 pub async fn discard(state: &AppState, paths: Vec<String>) -> Result<(), ApiError> {
     let repo = state.current().await?;
     let parsed = parse_paths(&paths)?;
+    let _busy = state.begin_as(Worktree, "discard", &repo.git)?;
     let result = repo.git.discard(&parsed, &repo.cancel).await;
     let (detail, outcome) = match &result {
         Ok(()) => (format!("{} file(s)", parsed.len()), "ok".to_owned()),
         Err(e) => (
             format!("{} file(s)", parsed.len()),
-            git_error_kind(e).to_owned(),
+            e.kind().as_str().to_owned(),
         ),
     };
     journal(state, &repo, "discard", detail, outcome).await;
@@ -268,11 +323,11 @@ pub async fn discard(state: &AppState, paths: Vec<String>) -> Result<(), ApiErro
 /// git and is never written to the journal.
 pub async fn commit(state: &AppState, message: &str) -> Result<String, ApiError> {
     let repo = state.current().await?;
-    let _busy = state.begin("commit")?;
+    let _busy = state.begin_as(Worktree, "commit", &repo.git)?;
     let result = repo.git.commit(message, &repo.cancel).await;
     let (detail, outcome) = match &result {
         Ok(sha) => (sha.clone(), "ok".to_owned()),
-        Err(e) => (String::new(), git_error_kind(e).to_owned()),
+        Err(e) => (String::new(), e.kind().as_str().to_owned()),
     };
     journal(state, &repo, "commit", detail, outcome).await;
     Ok(result?)

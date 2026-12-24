@@ -1,4 +1,6 @@
 import * as api from "../api";
+import { shortId } from "../format";
+import { friendly } from "../messages";
 import type { ChangeEntry, FileDiff, Side, StatusView } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -47,6 +49,8 @@ class ChangesStore {
   /** Total staged entries, ignoring the filter (what a commit takes). */
   stagedTotal = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null).length);
   total = $derived(this.view?.entries.length ?? 0);
+  /** Files with conflicts among `unstaged`. */
+  conflicts = $derived(this.unstaged.filter((e) => e.conflicted).length);
 
   /** Highest generation accepted for the current root. */
   private generation = 0;
@@ -299,6 +303,31 @@ class ChangesStore {
     return this.mutate(() => api.stagePaths(paths));
   }
 
+  /**
+   * "Stage all": staging a file with conflicts would mark it as resolved, so
+   * those stay out, also one the backend finds only now, and that is said. So
+   * do repositories inside this one, which git refuses together with the rest.
+   */
+  stageAll(entries: ChangeEntry[]): Promise<void> {
+    return this.mutate(async () => {
+      const paths = entries.filter((e) => !e.conflicted).map((e) => e.path);
+      const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [] };
+      const left = entries.length - paths.length + found.conflicts.length;
+      if (left > 0) {
+        toasts.info(
+          left === 1
+            ? "Left out 1 file with conflicts. Resolve it, then stage it on its own."
+            : `Left out ${left} files with conflicts. Resolve them, then stage each on its own.`,
+        );
+      }
+      if (found.nested.length === 1) {
+        toasts.info(`Left out ${found.nested[0]}: that folder is a Git repository of its own.`);
+      } else if (found.nested.length > 1) {
+        toasts.info(`Left out ${found.nested.length} folders that are Git repositories of their own.`);
+      }
+    });
+  }
+
   unstage(paths: string[]): Promise<void> {
     return this.mutate(() => api.unstagePaths(paths));
   }
@@ -318,10 +347,11 @@ class ChangesStore {
     this.committing = true;
     try {
       const id = await api.commit(message);
-      toasts.success(`Committed ${id.slice(0, 7)} to ${repo.summary?.branch ?? "detached HEAD"}`);
+      const branch = repo.summary?.branch;
+      toasts.success(branch ? `Committed ${shortId(id)} to ${branch}` : `Committed ${shortId(id)}. It belongs to no branch yet.`);
       return true;
     } catch (e) {
-      toasts.error(e);
+      toasts.error(friendly(api.toApiError(e)));
       return false;
     } finally {
       this.committing = false;
@@ -345,7 +375,7 @@ class ChangesStore {
       await previous;
       await action();
     } catch (e) {
-      toasts.error(e);
+      toasts.error(friendly(api.toApiError(e)));
     } finally {
       done();
       if (--this.pendingMutations === 0) this.busy = false;

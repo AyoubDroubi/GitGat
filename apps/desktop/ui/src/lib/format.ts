@@ -18,7 +18,7 @@ export function splitPath(path: string): { folder: string; name: string } {
   return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) };
 }
 
-/** Banner shown on Changes and Locks while lockability can't be resolved. */
+/** Banner shown on Changes and Assets while lockability can't be resolved. */
 export function lockabilityWarning(message: string): string {
   return `Protected-file rules unavailable: ${message}. Lockable files can't be detected; commits of binary assets are not protected.`;
 }
@@ -26,8 +26,11 @@ export function lockabilityWarning(message: string): string {
 /** "Commit 1 file to main", "Commit 2 files to feature/x". */
 export function commitLabel(count: number, branch: string | null): string {
   const files = count === 1 ? "file" : "files";
-  return `Commit ${count} ${files} to ${branch ?? "detached HEAD"}`;
+  return `Commit ${count} ${files} to ${branch ?? "no branch"}`;
 }
+
+/** A commit id as people quote it. */
+export const shortId = (id: string): string => id.slice(0, 7);
 
 /** Short relative time for unix seconds. */
 export function relativeTime(unixSeconds: number, nowSeconds = Date.now() / 1000): string {

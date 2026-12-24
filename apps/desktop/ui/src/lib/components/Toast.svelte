@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { messageParts } from "../messages";
   import { toasts } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
 </script>
@@ -8,7 +9,19 @@
   {#each toasts.items as t (t.id)}
     <div class={["toast", t.tone]}>
       {#if t.tone === "error"}<span class="icon"><Icon name="alert" size={14} /></span>{/if}
-      <span class="msg">{#if t.tone === "error"}<span class="sr-only">Error: </span>{/if}{t.message}</span>
+      <div class="msg">
+        {#if t.tone === "error"}
+          <span class="sr-only">Error: </span>
+          {#each messageParts(t.message) as part, i (i)}
+            {#if part.t === "text"}{part.text}{:else if part.t === "name"}<bdi class="mono">{part.name}</bdi>{:else}
+              <ul>
+                {#each part.names as name (name)}<li><bdi class="mono" dir="ltr">{name}</bdi></li>{/each}
+                {#if part.more > 0}<li class="more">and {part.more} more</li>{/if}
+              </ul>
+            {/if}
+          {/each}
+        {:else}{t.message}{/if}
+      </div>
       <button type="button" class="close" aria-label="Dismiss" onclick={() => toasts.dismiss(t.id)}>
         <Icon name="close" size={12} />
       </button>
@@ -53,7 +66,29 @@
   }
   .msg {
     flex: 1;
+    min-width: 0;
     overflow-wrap: anywhere;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+  .msg .mono {
+    font-size: var(--fs-sm);
+  }
+  ul {
+    list-style: none;
+    margin: 6px 0;
+    padding: 6px 8px;
+    /* Only the list scrolls: what to do next, below it, stays in view. */
+    max-height: 132px;
+    overflow-y: auto;
+    background: var(--bg-0);
+    border-radius: var(--r-xs);
+  }
+  li + li {
+    margin-top: 4px;
+  }
+  .more {
+    color: var(--fg-2);
   }
   .close {
     flex: none;

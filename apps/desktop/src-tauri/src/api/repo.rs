@@ -33,7 +33,10 @@ const RECENTS_SCANNED: usize = 500;
 pub struct RepoSummary {
     pub root: String,
     pub name: String,
+    /// The checked-out branch, also one without a commit yet.
     pub branch: Option<String>,
+    /// Commit id when HEAD is detached: `branch` is `None` then.
+    pub detached_at: Option<String>,
     pub remote: Option<String>,
     pub default_branch: Option<String>,
     /// `true` once a file watcher is running for this repository.
@@ -41,6 +44,16 @@ pub struct RepoSummary {
     /// Problems that did not stop the repository from opening (kinds such as
     /// `lfs_config`, `recents`, `watch`, `ignore_scan`).
     pub warnings: Vec<ApiError>,
+}
+
+/// What is checked out: a branch, or a commit without one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadView {
+    /// The checked-out branch, also one without a commit yet.
+    pub branch: Option<String>,
+    /// Commit id when HEAD is detached.
+    pub detached_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +100,44 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What HEAD names. Only `detached_at` says that no branch is checked out: a
+/// new repository has a branch, too, that git does not list yet.
+async fn read_head(git: &GitCli, cancel: &CancellationToken) -> Result<HeadView, ApiError> {
+    if git.is_detached(cancel).await? {
+        let root = git.root().to_path_buf();
+        let detached_at = tokio::task::spawn_blocking(move || barrage_git::head_oid(&root))
+            .await
+            .map_err(join_error)??;
+        return Ok(HeadView {
+            branch: None,
+            detached_at,
+        });
+    }
+    let text = tokio::fs::read_to_string(git.git_dir().join("HEAD")).await;
+    let named = text.ok().and_then(|text| {
+        let name = text.trim().strip_prefix("ref: refs/heads/")?;
+        // What a repository with the newer ref storage has there.
+        (name != ".invalid").then(|| name.to_owned())
+    });
+    let branch = match named {
+        Some(name) => Some(name),
+        None => {
+            let listed = git.branches(cancel).await?;
+            listed.into_iter().find(|b| b.is_head).map(|b| b.name)
+        }
+    };
+    Ok(HeadView {
+        branch,
+        detached_at: None,
+    })
+}
+
+/// What the open repository has checked out.
+pub async fn head(state: &AppState) -> Result<HeadView, ApiError> {
+    let repo = state.current().await?;
+    read_head(&repo.git, &repo.cancel).await
+}
+
 /// Opens the repository containing `path` and makes it the current one.
 pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError> {
     let dir = PathBuf::from(path);
@@ -129,11 +180,7 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
         .await
         .unwrap_or_else(|_| root.join(".git").join("info").join("attributes"));
 
-    let branch = git
-        .branches(&cancel)
-        .await
-        .ok()
-        .and_then(|b| b.into_iter().find(|b| b.is_head).map(|b| b.name));
+    let head = read_head(&git, &cancel).await.unwrap_or_default();
     let remote = git
         .origin_url(&cancel)
         .await
@@ -174,7 +221,8 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
     Ok(RepoSummary {
         root: display(&root),
         name: folder_name(&root),
-        branch,
+        branch: head.branch,
+        detached_at: head.detached_at,
         remote,
         default_branch,
         watching: false,

@@ -6,10 +6,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   ApiErrorData,
+  AssetQuery,
+  AssetsPage,
+  AssetsSummary,
   BranchView,
   CommitFiles,
   FileDiff,
+  HeadView,
   HistoryPage,
+  LeftOut,
   LockRules,
   RecentEntry,
   RemoteBranchView,
@@ -86,6 +91,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 // ---- repositories ----------------------------------------------------------
 
 export const openRepo = (path: string) => call<RepoSummary>("open_repo", { path });
+export const head = () => call<HeadView>("head");
 export const recentRepos = () => call<RecentEntry[]>("recent_repos");
 /** Forgets a recent entry (never touches the folder). */
 export const removeRecent = (path: string) => call<null>("remove_recent", { path });
@@ -94,6 +100,8 @@ export const removeRecent = (path: string) => call<null>("remove_recent", { path
 
 export const getStatus = () => call<StatusView>("get_status");
 export const stagePaths = (paths: string[]) => call<null>("stage_paths", { paths });
+/** Stages `paths` except files with conflicts and nested repositories; resolves with those. */
+export const stageAll = (paths: string[]) => call<LeftOut>("stage_all", { paths });
 export const unstagePaths = (paths: string[]) => call<null>("unstage_paths", { paths });
 export const discardPaths = (paths: string[]) => call<null>("discard_paths", { paths });
 /** Resolves with the new 40-char commit id. */
@@ -127,7 +135,15 @@ export const commitFiles = (id: string) => call<CommitFiles>("commit_files", { i
 export const commitFileDiff = (id: string, path: string, full = false) =>
   call<FileDiff>("commit_file_diff", { id, path, full });
 
-// ---- locks and settings ----------------------------------------------------
+// ---- assets ----------------------------------------------------------------
+
+/** Brings the list of protected files up to date: slow the first time (a large repository), then quick. */
+export const loadAssets = () => call<AssetsSummary>("load_assets");
+/** Rows `offset..offset + limit` (at most 500) of the filtered list; `facets` adds the filter counts. */
+export const assetsPage = (query: AssetQuery, offset: number, limit: number, facets: boolean) =>
+  call<AssetsPage>("assets_page", { query, offset, limit, facets });
+
+// ---- lock rules and settings -----------------------------------------------
 
 /** Lockable patterns of the default branch's root `.gitattributes`. */
 export const lockRules = () => call<LockRules>("lock_rules");

@@ -8,10 +8,11 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     api::{
+        assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{self, BranchView, RemoteBranchView},
-        changes::{self, StatusView},
+        changes::{self, LeftOut, StatusView},
         history::{self, HistoryPage},
-        repo::{self, RecentEntry, RepoSummary},
+        repo::{self, HeadView, RecentEntry, RepoSummary},
         settings::{self, LockRules, ToolVersions},
     },
     error::ApiError,
@@ -36,6 +37,11 @@ pub async fn open_repo(
 }
 
 #[tauri::command]
+pub async fn head(state: State<'_, AppState>) -> Result<HeadView, ApiError> {
+    repo::head(&state).await
+}
+
+#[tauri::command]
 pub async fn recent_repos(state: State<'_, AppState>) -> Result<Vec<RecentEntry>, ApiError> {
     repo::recents(&state).await
 }
@@ -53,6 +59,14 @@ pub async fn get_status(state: State<'_, AppState>) -> Result<StatusView, ApiErr
 #[tauri::command]
 pub async fn stage_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), ApiError> {
     changes::stage(&state, paths).await
+}
+
+#[tauri::command]
+pub async fn stage_all(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<LeftOut, ApiError> {
+    changes::stage_all(&state, paths).await
 }
 
 #[tauri::command]
@@ -162,6 +176,22 @@ pub async fn commit_file_diff(
     full: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
     history::file_diff(&state, &id, &path, full.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn load_assets(state: State<'_, AppState>) -> Result<AssetsSummary, ApiError> {
+    assets::load(&state).await
+}
+
+#[tauri::command]
+pub async fn assets_page(
+    state: State<'_, AppState>,
+    query: AssetQuery,
+    offset: usize,
+    limit: usize,
+    facets: bool,
+) -> Result<AssetsPage, ApiError> {
+    assets::page(&state, query, offset, limit, facets).await
 }
 
 #[tauri::command]

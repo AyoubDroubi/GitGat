@@ -1,3 +1,11 @@
+<script module lang="ts">
+  /** What the list needs of its items: an array, or a window over rows that live elsewhere. */
+  export interface Rows<T> {
+    readonly length: number;
+    slice(start: number, end: number): readonly T[];
+  }
+</script>
+
 <script lang="ts" generics="T">
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
@@ -12,11 +20,12 @@
     initialScrollTop = 0,
     onscrolled,
     label,
+    role = "region",
     horizontal = false,
     tabindex,
     class: className = "",
   }: {
-    items: readonly T[];
+    items: Rows<T>;
     /** Fixed height of every row in px. */
     rowHeight: number;
     /** Extra rows rendered above and below the viewport. */
@@ -32,6 +41,8 @@
     onscrolled?: (top: number) => void;
     /** Accessible name of the scroll region. */
     label?: string;
+    /** `treegrid` when the rows are `role="row"`; it then tells its full row count. */
+    role?: "region" | "treegrid";
     /** Rows keep their natural width and the list scrolls sideways. */
     horizontal?: boolean;
     /** Makes the scroll region itself focusable (keyboard scrolling). */
@@ -103,7 +114,8 @@
     scrollTop = viewport.scrollTop;
     onscrolled?.(scrollTop);
   }}
-  role="region"
+  {role}
+  aria-rowcount={role === "treegrid" ? items.length : undefined}
   aria-label={label}
   {tabindex}
 >

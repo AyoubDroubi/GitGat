@@ -1,24 +1,22 @@
 //! The Branches view: list, create, switch, delete, and network sync.
 //!
-//! `fetch`, `pull` and `push` share one busy slot (`"network"`): a second one
+//! `fetch`, `pull` and `push` share the network slot: a second one
 //! while one runs fails with kind `busy`. `cancel_network` stops the running
 //! one and leaves every other operation alone.
 
 use std::collections::HashMap;
 
-use barrage_git::GitError;
+use barrage_git::{
+    GitError,
+    OperationSlot::{Network, Worktree},
+};
 use serde::Serialize;
 
 use crate::{
     api::{changes::journal, repo::join_error},
-    error::{ApiError, git_error_kind},
+    error::ApiError,
     state::{AppState, BusyGuard, OpenRepo},
 };
-
-/// Busy slot shared by fetch, pull and push.
-const NETWORK: &str = "network";
-/// Busy slot for operations that rewrite the working tree (switch, pull).
-const WORKTREE: &str = "worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +147,7 @@ async fn record<T>(
 ) {
     let outcome = match result {
         Ok(_) => "ok".to_owned(),
-        Err(e) => git_error_kind(e).to_owned(),
+        Err(e) => e.kind().as_str().to_owned(),
     };
     journal(state, repo, operation, detail.to_owned(), outcome).await;
 }
@@ -158,6 +156,7 @@ async fn record<T>(
 /// without switching to it.
 pub async fn create(state: &AppState, name: &str, start: &str) -> Result<(), ApiError> {
     let repo = state.current().await?;
+    let _busy = state.begin_as(Worktree, "branch", &repo.git)?;
     let result = repo.git.create_branch(name, start, &repo.cancel).await;
     record(state, &repo, "create_branch", name, &result).await;
     Ok(result?)
@@ -167,7 +166,7 @@ pub async fn create(state: &AppState, name: &str, start: &str) -> Result<(), Api
 /// (`dirty_worktree`).
 pub async fn switch(state: &AppState, name: &str) -> Result<(), ApiError> {
     let repo = state.current().await?;
-    let _busy = state.begin_as(WORKTREE, "switch")?;
+    let _busy = state.begin_as(Worktree, "switch", &repo.git)?;
     let result = repo.git.switch(name, &repo.cancel).await;
     record(state, &repo, "switch", name, &result).await;
     Ok(result?)
@@ -176,6 +175,7 @@ pub async fn switch(state: &AppState, name: &str) -> Result<(), ApiError> {
 /// Deletes a fully merged branch (`git branch -d`; never forced).
 pub async fn delete(state: &AppState, name: &str) -> Result<(), ApiError> {
     let repo = state.current().await?;
+    let _busy = state.begin_as(Worktree, "branch", &repo.git)?;
     let result = repo.git.delete_branch(name, &repo.cancel).await;
     record(state, &repo, "delete_branch", name, &result).await;
     Ok(result?)
@@ -186,8 +186,9 @@ pub async fn delete(state: &AppState, name: &str) -> Result<(), ApiError> {
 async fn begin_network(state: &AppState) -> Result<(OpenRepo, BusyGuard<'_>), ApiError> {
     // The slot comes first: nothing else about this operation (repository,
     // token) is read until it is ours.
-    let busy = state.begin(NETWORK)?;
+    let busy = state.begin(Network, "network")?;
     let repo = state.current().await?;
+    let busy = busy.across_processes(&repo.git)?;
     Ok((repo, busy))
 }
 
@@ -203,7 +204,7 @@ pub async fn fetch(state: &AppState) -> Result<(), ApiError> {
 /// cancel is reported as `interrupted` (it may leave `index.lock` behind).
 pub async fn pull(state: &AppState) -> Result<(), ApiError> {
     let (repo, _busy) = begin_network(state).await?;
-    let _worktree = state.begin_as(WORKTREE, "pull")?;
+    let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
     let result = repo.git.pull(&repo.network_cancel).await;
     record(state, &repo, "pull", "", &result).await;
     Ok(result?)

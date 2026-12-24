@@ -1,6 +1,7 @@
 import * as api from "../api";
 import { route } from "../route.svelte";
 import type { BranchView, RecentEntry, RepoSummary } from "../types";
+import { friendly } from "../messages";
 import { toasts } from "./toast.svelte";
 
 type OpenListener = (summary: RepoSummary | null) => void;
@@ -47,7 +48,7 @@ class RepoStore {
       void this.refreshHead();
       return true;
     } catch (e) {
-      if (seq === this.openSeq && !silent) toasts.error(e);
+      if (seq === this.openSeq && !silent) toasts.error(friendly(api.toApiError(e)));
       return false;
     } finally {
       if (seq === this.openSeq) this.opening = false;
@@ -111,12 +112,14 @@ class RepoStore {
     if (!this.summary) return;
     const root = this.summary.root;
     try {
-      const branches = await api.listBranches();
+      const [branches, at] = await Promise.all([api.listBranches(), api.head()]);
       if (this.summary?.root !== root) return;
       this.head = branches.find((b) => b.isHead) ?? null;
       // A switch (here or outside the app) moves the branch shown everywhere.
-      const branch = this.head?.name ?? null;
-      if (this.summary.branch !== branch) this.summary = { ...this.summary, branch };
+      const { branch, detachedAt } = at;
+      if (this.summary.branch !== branch || this.summary.detachedAt !== detachedAt) {
+        this.summary = { ...this.summary, branch, detachedAt };
+      }
     } catch {
       // Ahead/behind is decoration; the status call reports real problems.
       this.head = null;

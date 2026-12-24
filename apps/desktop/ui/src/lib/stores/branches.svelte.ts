@@ -1,14 +1,19 @@
 import * as api from "../api";
 import { toApiError } from "../api";
-import { friendly } from "../messages";
+import { friendly, friendlyMessage } from "../messages";
 import type { BranchView, RemoteBranchView } from "../types";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
-/** A switch refused because tracked files have changes (`dirty_worktree`). */
+/** A switch refused to keep something from being lost. */
 export interface SwitchBlock {
+  /**
+   * `changes`: tracked files have changes (`dirty_worktree`). `commits`: the
+   * commits made without a branch belong to nothing else (`unreferenced_commits`).
+   */
+  reason: "changes" | "commits";
   target: string;
   /** Branch the user is on. */
   from: string | null;
@@ -90,15 +95,19 @@ class BranchesStore {
       if (err.kind === "dirty_worktree") {
         const entries = changes.view?.entries;
         this.blocked = {
+          reason: "changes",
           target: name,
           from: repo.head?.name ?? repo.summary?.branch ?? null,
-          count: entries ? entries.filter((x) => x.staged !== null || (x.unstaged !== null && x.unstaged !== "?")).length : null,
+          count: entries ? entries.filter((x) => x.conflicted || x.staged !== null || (x.unstaged !== null && x.unstaged !== "?")).length : null,
         };
+      } else if (err.kind === "unreferenced_commits") {
+        this.blocked = { reason: "commits", target: name, from: null, count: null };
       } else toasts.error(friendly(err));
       return false;
     } finally {
       this.busy = false;
       this.switching = null;
+      // Also after an error: with files in use the branch did change.
       await this.afterChange();
     }
   }
@@ -113,9 +122,10 @@ class BranchesStore {
     try {
       await api.createBranch(name, start);
       toasts.success(`Created ${name}`);
+      if (this.blocked?.reason === "commits") this.blocked = null;
       return null;
     } catch (e) {
-      return toApiError(e).message;
+      return friendlyMessage(toApiError(e));
     } finally {
       this.busy = false;
       await this.refresh();

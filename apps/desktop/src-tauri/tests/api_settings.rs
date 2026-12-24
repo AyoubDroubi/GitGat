@@ -67,7 +67,7 @@ async fn lock_rules_reads_lockable_patterns_from_the_default_branch() {
     assert_eq!(rules.source, "origin/main");
     assert_eq!(
         serde_json::to_value(&rules).unwrap(),
-        json!({"patterns": ["*.uasset", "*.umap"], "source": "origin/main"})
+        json!({"patterns": ["*.uasset", "*.umap"], "source": "origin/main", "nested": []})
     );
 }
 

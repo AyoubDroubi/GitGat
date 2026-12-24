@@ -12,13 +12,26 @@ export interface ApiErrorData {
 export interface RepoSummary {
   root: string;
   name: string;
+  /** The checked-out branch, also one without a commit yet. */
   branch: string | null;
+  /** Commit id when HEAD is detached (`branch` is null then). */
+  detachedAt: string | null;
   remote: string | null;
   defaultBranch: string | null;
   watching: boolean;
   /** Non-fatal problems: kinds lfs_config, ignore_scan, recents, watch. */
   warnings: ApiErrorData[];
 }
+
+/** What `stage_all` did not stage. */
+export interface LeftOut {
+  conflicts: string[];
+  /** Folders that are repositories of their own. */
+  nested: string[];
+}
+
+/** What is checked out (`head`): a branch, or a commit without one. */
+export type HeadView = Pick<RepoSummary, "branch" | "detachedAt">;
 
 export interface RecentEntry {
   path: string;
@@ -180,6 +193,119 @@ export interface HistoryPage {
   tipsSignature: string;
 }
 
+// ---- assets.rs -----------------------------------------------------------
+
+/** What a file is, by its name only; it never decides whether it is protected. */
+export type AssetKind =
+  | "level"
+  | "levelActor"
+  | "blueprint"
+  | "widget"
+  | "material"
+  | "texture"
+  | "mesh"
+  | "animation"
+  | "effect"
+  | "sound"
+  | "data"
+  | "asset"
+  | "file";
+
+export interface AssetsSummary {
+  generation: number;
+  /** Changes whenever a page could look different. */
+  revision: number;
+  /** Branch the rules and files come from, e.g. `origin/main`. */
+  source: string;
+  /** Tree id of that branch. */
+  tree: string;
+  /** Protected files, without any filter. */
+  total: number;
+  /** Names Barrage can't use, so nobody knows whether they are protected (at most 100). */
+  unlisted: string[];
+  unlistedTotal: number;
+}
+
+export interface AssetQuery {
+  search: string;
+  /** All kinds when null. */
+  kind: AssetKind | null;
+  /** Only files below this folder; everything when empty. */
+  folder: string;
+  /** Only files with a local change. */
+  changed: boolean;
+  /** Levels whose actors are listed one by one ("" = level not known). */
+  expanded: string[];
+  /** Mock-only, see `MockLock`. */
+  lock?: LockFilter;
+}
+
+/** Mock-only until Barrage Keeper is linked. */
+export type LockFilter = "all" | "mine" | "theirs" | "free";
+
+export interface LocalChange {
+  /** `U` = conflicted. */
+  status: UnstagedLetter | "U";
+  staged: boolean;
+  unstaged: boolean;
+}
+
+/** Actors of one level that match the filter. */
+export interface LevelActors {
+  count: number;
+  changed: number;
+  expanded: boolean;
+}
+
+export interface AssetFileRow {
+  type: "asset";
+  path: string;
+  kind: AssetKind;
+  /** Real size (behind the LFS pointer); null when it can't be known without a download. */
+  size: number | null;
+  /** Not on the default branch yet. */
+  isNew: boolean;
+  change: LocalChange | null;
+  /** Shown below the level it belongs to. */
+  nested: boolean;
+  /** For a level: its actors, when any match. */
+  actors: LevelActors | null;
+  /** Mock-only; absent = nobody holds it. */
+  lock?: MockLock;
+}
+
+/** Actors of a level that is itself not in the filtered list. */
+export interface AssetGroupRow {
+  type: "group";
+  /** Null when the level is not known. */
+  level: string | null;
+  actors: LevelActors;
+}
+
+export type AssetRow = AssetFileRow | AssetGroupRow;
+
+/** What each filter would give, counted with the others applied. */
+export interface AssetFacets {
+  kinds: Partial<Record<AssetKind, number>>;
+  changed: number;
+  /** Folders directly below the chosen one (at most 200). */
+  folders: { name: string; count: number }[];
+  folderTotal: number;
+  /** Mock-only. */
+  locks?: Record<Exclude<LockFilter, "all">, number>;
+}
+
+export interface AssetsPage {
+  revision: number;
+  offset: number;
+  /** Rows of the filtered list with groups folded as asked. */
+  totalRows: number;
+  /** Files that match, folded or not. */
+  matches: number;
+  rows: AssetRow[];
+  facets: AssetFacets | null;
+}
+
 /** Which side of a change a selection refers to. */
 export type Side = "staged" | "unstaged";
 
@@ -187,7 +313,7 @@ export type Side = "staged" | "unstaged";
 
 /**
  * A lock as Barrage Keeper will report it. MOCK-ONLY in Plan 3a: Rust never
- * sends it; the fixture backend sets it so the full Locks design (mine,
+ * sends it; the fixture backend sets it so the lock design of Assets (mine,
  * theirs, stale) can be reviewed before the lock service exists.
  */
 export interface MockLock {
@@ -206,6 +332,8 @@ export interface LockRules {
   patterns: string[];
   /** Branch the rules were read from, e.g. `origin/main`. */
   source: string;
+  /** Further `.gitattributes` files of that branch, whose rules are not in `patterns`. */
+  nested: string[];
   /** Mock-only, see `MockLock`. */
   mockLocks?: MockLock[];
 }

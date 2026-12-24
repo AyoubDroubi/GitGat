@@ -74,7 +74,7 @@ class SyncStore {
     } finally {
       this.running = null;
       this.cancelling = false;
-      // A failed or cancelled fetch changed nothing locally.
+      // A failed pull can have changed files; a failed or cancelled fetch changed nothing locally.
       if (ok || op !== "fetch") await refreshAfterGitChange();
     }
     return ok;

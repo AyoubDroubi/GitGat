@@ -13,7 +13,7 @@
     { id: "changes", label: "Changes", icon: "changes", count: repo.summary ? changes.total : undefined, strong: true },
     { id: "history", label: "History", icon: "history" },
     { id: "branches", label: "Branches", icon: "branches" },
-    { id: "locks", label: "Locks", icon: "locks" },
+    { id: "assets", label: "Assets", icon: "assets" },
     { id: "repositories", label: "Repositories", icon: "pulls" },
     { id: "settings", label: "Settings", icon: "settings" },
   ]);

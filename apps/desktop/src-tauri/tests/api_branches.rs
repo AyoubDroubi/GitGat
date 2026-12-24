@@ -18,10 +18,11 @@ use barrage_gate_lib::{
     api::{
         branches, changes, history,
         history::{HistoryPage, RefKind},
-        repo,
+        repo, settings,
     },
     error::ApiError,
 };
+use barrage_git::OperationSlot;
 use barrage_store::Store;
 use serde_json::json;
 use support::TestRepo;
@@ -942,7 +943,66 @@ async fn detect_default_branch_without_origin_is_no_remote() {
 #[tokio::test]
 async fn detect_default_branch_uses_the_network_slot() {
     let (_repo, state) = opened().await;
-    let _held = state.begin("network").unwrap();
+    let _held = state.begin(OperationSlot::Network, "network").unwrap();
     let err = branches::detect_default_branch(&state).await.unwrap_err();
     assert_eq!(err.kind, "busy");
+}
+
+/// `repo.cli()` stands for another process: a second handle on the lock file
+/// is excluded in the same way.
+#[tokio::test]
+async fn operations_of_the_command_line_and_the_app_exclude_each_other() {
+    let (repo, state) = opened().await;
+    let cli = repo.cli().await;
+    let file = || vec!["README.md".to_owned()];
+    repo.write("README.md", b"changed\n");
+
+    let held = cli.begin_operation(OperationSlot::Worktree).unwrap();
+    let refused = [
+        changes::stage(&state, file()).await.unwrap_err(),
+        changes::unstage(&state, file()).await.unwrap_err(),
+        changes::discard(&state, file()).await.unwrap_err(),
+        changes::commit(&state, "x").await.unwrap_err(),
+        branches::switch(&state, "x").await.unwrap_err(),
+        branches::create(&state, "x", "HEAD").await.unwrap_err(),
+        branches::delete(&state, "x").await.unwrap_err(),
+        branches::pull(&state).await.unwrap_err(),
+        settings::apply_large_repo_settings(&state)
+            .await
+            .unwrap_err(),
+    ];
+    for e in refused {
+        assert_eq!(e.kind, "busy_elsewhere");
+        assert!(e.message.contains("barrage command line"), "{}", e.message);
+    }
+    // Reading and fetching do not touch the working tree.
+    assert_eq!(changes::status(&state).await.unwrap().entries.len(), 1);
+    branches::fetch(&state).await.unwrap();
+    drop(held);
+    changes::stage(&state, file()).await.unwrap();
+
+    let held = cli.begin_operation(OperationSlot::Network).unwrap();
+    for e in [
+        branches::fetch(&state).await.unwrap_err(),
+        branches::pull(&state).await.unwrap_err(),
+        branches::push(&state, "main", false).await.unwrap_err(),
+        branches::detect_default_branch(&state).await.unwrap_err(),
+    ] {
+        assert_eq!(e.kind, "busy_elsewhere");
+        assert!(e.message.contains("syncing"), "{}", e.message);
+    }
+    drop(held);
+
+    // The other way round, and the slot is free again afterwards.
+    let git = state.current().await.unwrap().git;
+    let busy = state
+        .begin_as(OperationSlot::Worktree, "switch", &git)
+        .unwrap();
+    assert!(cli.begin_operation(OperationSlot::Worktree).is_err());
+    assert_eq!(
+        changes::stage(&state, file()).await.unwrap_err().kind,
+        "busy"
+    );
+    drop(busy);
+    assert!(cli.begin_operation(OperationSlot::Worktree).is_ok());
 }

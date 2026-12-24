@@ -187,11 +187,11 @@ const pairs: string[][] = [
   ["--err", "--bg-0"],
   ["--fg-0", "--bg-1", "--err-soft"],
   ["--fg-0", "--bg-2"],
-  // Banners: Changes and Locks lockability (warn / info), Repositories missing badge.
+  // Banners: Changes and Assets lockability (warn / info), Repositories missing badge.
   ["--fg-0", "--bg-0", "--warn-soft"],
   ["--fg-0", "--bg-0", "--info-soft"],
   ["--fg-0", "--bg-2", "--info-soft"],
-  // Locks: badges, cards, owner column, stale rows.
+  // Lock badges (Changes, Assets).
   ["--lock-mine-text", "--bg-0"],
   ["--lock-mine-text", "--bg-1"],
   ["--lock-theirs-text", "--bg-0"],
@@ -205,7 +205,7 @@ const pairs: string[][] = [
   ["--lock-stale-text", "--bg-0", "--volt-soft", "--lock-stale-soft"],
   ["--lock-lockable-text", "--bg-0"],
   ["--lock-lockable-text", "--bg-0", "--volt-soft"],
-  // Status letters: Changes rows and Locks (bg-0); commit files in History details (bg-1,
+  // Status letters: Changes and Assets rows (bg-0); commit files in History details (bg-1,
   // committed files are never untracked).
   ...["--status-added", "--status-modified", "--status-deleted", "--status-renamed", "--status-untracked"].flatMap(
     (t) => [

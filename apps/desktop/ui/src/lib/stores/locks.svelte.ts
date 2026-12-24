@@ -3,13 +3,11 @@ import { toApiError } from "../api";
 import type { LockRules } from "../types";
 import { repo } from "./repo.svelte";
 
-/** Lockable rules of the open repository's default branch (Locks screen). */
+/** Lockable rules of the open repository's default branch (Assets screen). */
 class LocksStore {
   rules = $state.raw<LockRules | null>(null);
   error = $state<string | null>(null);
   loading = $state(false);
-  /** Unix ms of the last successful read. */
-  updatedAt = $state<number | null>(null);
 
   private seq = 0;
   private loadedFor: string | null = null;
@@ -23,16 +21,13 @@ class LocksStore {
     this.rules = null;
     this.error = null;
     this.loading = false;
-    this.updatedAt = null;
     this.loadedFor = null;
   }
 
-  /** Reads the rules once per open repository (`force` re-reads them). */
-  async load(force = false): Promise<void> {
-    const root = repo.summary?.root ?? null;
-    if (!root) return;
-    if (!force && this.loadedFor === root) return;
-    this.loadedFor = root;
+  /** Reads the rules once per default-branch tree of the open repository. */
+  async load(tree: string): Promise<void> {
+    if (!repo.summary || this.loadedFor === tree) return;
+    this.loadedFor = tree;
     const seq = ++this.seq;
     this.loading = true;
     try {
@@ -40,10 +35,10 @@ class LocksStore {
       if (seq !== this.seq) return;
       this.rules = rules;
       this.error = null;
-      this.updatedAt = Date.now();
     } catch (e) {
       if (seq !== this.seq) return;
       this.rules = null;
+      this.loadedFor = null;
       this.error = toApiError(e).message;
     } finally {
       if (seq === this.seq) this.loading = false;

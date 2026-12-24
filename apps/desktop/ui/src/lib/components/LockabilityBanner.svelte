@@ -10,7 +10,7 @@
     page = false,
   }: {
     lockability: LockabilityState | undefined;
-    /** Page margins (Locks) instead of list-pane margins (Changes). */
+    /** Page margins (Assets) instead of list-pane margins (Changes). */
     page?: boolean;
   } = $props();
 

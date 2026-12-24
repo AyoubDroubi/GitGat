@@ -17,6 +17,9 @@ export interface ErrorOptions {
   background?: boolean;
 }
 
+/** An error longer than this can't be read in passing: it stays until dismissed. */
+export const LONG_MESSAGE = 160;
+
 const LIFETIME_MS = { error: 8000, info: 4000, success: 4000 } as const;
 /** An identical background error (same kind and message) within this window shows once. */
 export const ERROR_DEDUP_MS = 10_000;
@@ -86,10 +89,12 @@ class ToastStore {
     // Keep the newest few; an error storm must not fill the screen.
     for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
     this.items = [...this.items, { id, tone, message }];
-    this.timers.set(
-      id,
-      setTimeout(() => this.dismiss(id), LIFETIME_MS[tone]),
-    );
+    if (tone !== "error" || message.length <= LONG_MESSAGE) {
+      this.timers.set(
+        id,
+        setTimeout(() => this.dismiss(id), LIFETIME_MS[tone]),
+      );
+    }
     return id;
   }
 }

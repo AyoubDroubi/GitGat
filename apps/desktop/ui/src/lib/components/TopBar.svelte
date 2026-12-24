@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { shortId } from "../format";
   import { route } from "../route.svelte";
   import { branches } from "../stores/branches.svelte";
   import { repo } from "../stores/repo.svelte";
@@ -16,14 +17,24 @@
     children?: Snippet;
   } = $props();
 
+  const detachedAt = $derived(repo.summary?.detachedAt ?? null);
   const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
 </script>
 
 <header class="topbar">
   {#if title}<h1>{title}</h1>{/if}
-  <button type="button" class="branch" title="Branches" onclick={() => route.go("branches")}>
+  <button
+    type="button"
+    class="branch"
+    title={detachedAt ? `Detached HEAD at ${detachedAt}` : "Branches"}
+    onclick={() => route.go("branches")}
+  >
     <span class="branch-icon"><Icon name="branches" size={14} /></span>
-    <bdi class="mono">{repo.summary?.branch ?? "detached HEAD"}</bdi>
+    {#if detachedAt}
+      <span class="none">No branch · <bdi class="mono">{shortId(detachedAt)}</bdi></span>
+    {:else}
+      <bdi class="mono">{repo.summary?.branch ?? "Unknown branch"}</bdi>
+    {/if}
     <Icon name="caret-down" size={12} />
   </button>
   {#if branches.switching}
@@ -81,6 +92,9 @@
     font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .none {
     white-space: nowrap;
   }
   .branch-icon {

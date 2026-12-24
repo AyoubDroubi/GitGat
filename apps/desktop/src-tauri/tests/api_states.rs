@@ -1,0 +1,318 @@
+//! States in which an operation fails but changed something, or in which no
+//! branch is checked out: what the app is told, and what it reads afterwards.
+
+#[path = "../../../../crates/barrage-git/tests/support/mod.rs"]
+mod support;
+
+use std::{ffi::OsString, path::Path, process::Command};
+
+use barrage_gate_lib::{
+    AppState,
+    api::{branches, changes, history, repo},
+    error::ApiError,
+};
+use barrage_store::Store;
+use serde_json::json;
+use support::TestRepo;
+
+fn hermetic_env(home: &Path) -> Vec<(OsString, OsString)> {
+    vec![
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), home.join("gitconfig").into()),
+        ("HOME".into(), home.into()),
+        ("USERPROFILE".into(), home.into()),
+        ("XDG_CONFIG_HOME".into(), home.into()),
+    ]
+}
+
+fn path_str(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+async fn open(repo: &TestRepo) -> (AppState, repo::RepoSummary) {
+    let state =
+        AppState::new(Store::open_in_memory().unwrap()).with_git_env(hermetic_env(repo.home()));
+    let summary = repo::open(&state, &path_str(repo.work.path()))
+        .await
+        .unwrap();
+    (state, summary)
+}
+
+async fn letters(state: &AppState) -> Vec<(String, String)> {
+    let view = changes::status(state).await.unwrap();
+    let mut out: Vec<_> = view
+        .entries
+        .into_iter()
+        .map(|e| (e.path, e.unstaged.or(e.staged).unwrap_or_default()))
+        .collect();
+    out.sort();
+    out
+}
+
+fn owned(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+/// `main` and `side` differ: a changed, a removed and a new file.
+fn with_side_branch() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"main\n");
+    repo.write("d/gone.txt", b"main\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["push"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write("f.txt", b"side\n");
+    repo.write("new.txt", b"side\n");
+    repo.git(&["rm", "-q", "d/gone.txt"]);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "side"]);
+    repo.git(&["switch", "main"]);
+    repo
+}
+
+/// `c.txt` is in conflict and `ok.txt` is changed.
+fn with_conflict() -> TestRepo {
+    let repo = TestRepo::new();
+    for name in ["c.txt", "ok.txt"] {
+        repo.write(name, b"base\n");
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["switch", "-c", "side"]);
+    repo.write("c.txt", b"side\n");
+    repo.git(&["commit", "-am", "side"]);
+    repo.git(&["switch", "main"]);
+    repo.write("c.txt", b"main\n");
+    repo.git(&["commit", "-am", "main"]);
+    let merge = Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(repo.work.path())
+        .envs(hermetic_env(repo.home()))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    repo.write("ok.txt", b"edited\n");
+    repo
+}
+
+/// Opens a file the way editors do that block replacing it.
+#[cfg(windows)]
+fn hold(repo: &TestRepo, path: &str) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(repo.work.path().join(path))
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
+    let repo = with_side_branch();
+    let (state, _) = open(&repo).await;
+    let before = history::page(&state, 0, 10).await.unwrap().tips_signature;
+    let held = hold(&repo, "f.txt");
+    let err = branches::switch(&state, "side").await.unwrap_err();
+    drop(held);
+    assert_eq!(err.kind, "files_in_use");
+    assert!(err.message.contains("`f.txt`"), "{}", err.message);
+
+    let head = repo::head(&state).await.unwrap();
+    assert_eq!(head.branch.as_deref(), Some("side"));
+    let listed = branches::list(&state).await.unwrap();
+    assert!(listed.iter().any(|b| b.name == "side" && b.is_head));
+    assert_ne!(
+        history::page(&state, 0, 10).await.unwrap().tips_signature,
+        before
+    );
+    assert_eq!(letters(&state).await, owned(&[("f.txt", "M")]));
+
+    // What the app advises: discard the file, and the switch is complete.
+    changes::discard(&state, vec!["f.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(letters(&state).await, []);
+    assert_eq!(
+        std::fs::read(repo.work.path().join("f.txt")).unwrap(),
+        b"side\n"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_pull_that_stopped_half_way_can_be_finished_as_advised() {
+    let repo = with_side_branch();
+    repo.git(&["push", "origin", "side:main"]);
+    let (state, _) = open(&repo).await;
+    let held = hold(&repo, "f.txt");
+    let err = branches::pull(&state).await.unwrap_err();
+    drop(held);
+    assert_eq!(err.kind, "files_in_use");
+    // The branch stayed, the files did not: the app must read them again.
+    let left = owned(&[("d/gone.txt", "D"), ("new.txt", "?")]);
+    assert_eq!(letters(&state).await, left);
+    let listed = branches::list(&state).await.unwrap();
+    assert_eq!(listed.iter().find(|b| b.is_head).unwrap().behind, 1);
+
+    let err = branches::pull(&state).await.unwrap_err();
+    assert_eq!(err.kind, "partly_updated");
+    assert!(err.message.contains("`new.txt`"), "{}", err.message);
+    assert_eq!(letters(&state).await, left);
+
+    changes::discard(&state, vec!["d/gone.txt".into()])
+        .await
+        .unwrap();
+    std::fs::remove_file(repo.work.path().join("new.txt")).unwrap();
+    branches::pull(&state).await.unwrap();
+    assert_eq!(letters(&state).await, []);
+}
+
+#[tokio::test]
+async fn stage_all_leaves_conflicts_out_and_names_them() {
+    let repo = with_conflict();
+    let (state, _) = open(&repo).await;
+    let left = changes::stage_all(&state, vec!["C.txt".into(), "ok.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        left.conflicts,
+        ["C.txt"],
+        "compared without case, like every path"
+    );
+    let view = changes::status(&state).await.unwrap();
+    let of = |p: &str| view.entries.iter().find(|e| e.path == p).unwrap().clone();
+    assert!(of("c.txt").conflicted);
+    assert_eq!(of("ok.txt").staged.as_deref(), Some("M"));
+
+    // Only conflicts: nothing to stage is not an error.
+    let left = changes::stage_all(&state, vec!["c.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(left.conflicts, ["c.txt"]);
+
+    // Naming one on purpose still marks it as resolved.
+    changes::stage(&state, vec!["c.txt".into()]).await.unwrap();
+    let view = changes::status(&state).await.unwrap();
+    assert!(view.entries.iter().all(|e| !e.conflicted));
+}
+
+#[tokio::test]
+async fn a_detached_head_is_reported_and_its_commits_are_kept() {
+    let repo = TestRepo::new();
+    repo.git(&["branch", "other"]);
+    repo.git(&["checkout", "--detach"]);
+    let at = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let (state, summary) = open(&repo).await;
+    assert_eq!(summary.branch, None);
+    assert_eq!(summary.detached_at.as_deref(), Some(at.as_str()));
+    assert_eq!(
+        serde_json::to_value(repo::head(&state).await.unwrap()).unwrap(),
+        json!({"branch": null, "detachedAt": at})
+    );
+    assert_eq!(
+        branches::pull(&state).await.unwrap_err().kind,
+        "detached_head"
+    );
+
+    repo.write("lone.txt", b"x\n");
+    changes::stage(&state, vec!["lone.txt".into()])
+        .await
+        .unwrap();
+    let sha = changes::commit(&state, "lone").await.unwrap();
+    let head = repo::head(&state).await.unwrap();
+    assert_eq!(head.detached_at.as_deref(), Some(sha.as_str()));
+
+    let err = branches::switch(&state, "other").await.unwrap_err();
+    assert_eq!(err.kind, "unreferenced_commits");
+    assert!(err.message.contains(&sha), "{}", err.message);
+    assert_eq!(repo::head(&state).await.unwrap(), head);
+
+    // What the app offers: a branch here, then the switch goes through.
+    branches::create(&state, "keep", "HEAD").await.unwrap();
+    branches::switch(&state, "other").await.unwrap();
+    let head = repo::head(&state).await.unwrap();
+    assert_eq!(head.branch.as_deref(), Some("other"));
+    assert_eq!(head.detached_at, None);
+    assert_eq!(repo.git(&["rev-parse", "keep"]).trim(), sha);
+}
+
+#[tokio::test]
+async fn a_new_repository_has_a_branch_and_is_not_detached() {
+    let repo = TestRepo::new();
+    repo.git(&["switch", "--orphan", "fresh"]);
+    let (_state, summary) = open(&repo).await;
+    assert_eq!(summary.branch.as_deref(), Some("fresh"));
+    assert_eq!(summary.detached_at, None);
+}
+
+#[tokio::test]
+async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
+    let repo = TestRepo::new();
+    let (state, _) = open(&repo).await;
+    let kind = |r: Result<(), ApiError>| r.unwrap_err().kind;
+
+    assert_eq!(
+        kind(branches::create(&state, "MAIN", "HEAD").await),
+        "branch_case_mismatch"
+    );
+    assert_eq!(
+        kind(branches::switch(&state, "Main").await),
+        "branch_case_mismatch"
+    );
+    assert_eq!(
+        repo::head(&state).await.unwrap().branch.as_deref(),
+        Some("main")
+    );
+
+    branches::create(&state, "local", "HEAD").await.unwrap();
+    branches::switch(&state, "local").await.unwrap();
+    assert_eq!(kind(branches::pull(&state).await), "no_upstream");
+
+    // A repository inside this one: refused by name, left out of "Stage all".
+    repo.git(&["init", "-q", "inner"]);
+    repo.write("inner/a.txt", b"x\n");
+    assert_eq!(
+        kind(changes::stage(&state, vec!["inner".into()]).await),
+        "nested_repository"
+    );
+
+    repo.write("plain.txt", b"x\n");
+    let all = owned(&[("inner", "?"), ("plain.txt", "?")]);
+    assert_eq!(letters(&state).await, all);
+    let left = changes::stage_all(&state, vec!["inner".into(), "plain.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(left).unwrap(),
+        json!({"conflicts": [], "nested": ["inner"]})
+    );
+    let staged = owned(&[("inner", "?"), ("plain.txt", "A")]);
+    assert_eq!(letters(&state).await, staged);
+
+    let other = tempfile::tempdir().unwrap();
+    let path = path_str(other.path());
+    repo.git(&["init", "-q", "--object-format=sha256", &path]);
+    let err = repo::open(&state, &path).await.unwrap_err();
+    assert_eq!(err.kind, "unsupported_repository");
+    assert!(err.message.contains("SHA-1"), "{}", err.message);
+    // The repository that was open stays open.
+    assert_eq!(
+        repo::head(&state).await.unwrap().branch.as_deref(),
+        Some("local")
+    );
+}
+
+#[tokio::test]
+async fn the_new_commands_need_an_open_repository() {
+    let state = AppState::new(Store::open_in_memory().unwrap());
+    assert_eq!(repo::head(&state).await.unwrap_err().kind, "no_repository");
+    let err = changes::stage_all(&state, vec!["a".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "no_repository");
+}

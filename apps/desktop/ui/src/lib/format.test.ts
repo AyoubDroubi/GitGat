@@ -22,7 +22,7 @@ describe("format", () => {
     expect(commitLabel(1, "main")).toBe("Commit 1 file to main");
     expect(commitLabel(2, "feature/hero-level")).toBe("Commit 2 files to feature/hero-level");
     expect(commitLabel(0, "main")).toBe("Commit 0 files to main");
-    expect(commitLabel(3, null)).toBe("Commit 3 files to detached HEAD");
+    expect(commitLabel(3, null)).toBe("Commit 3 files to no branch");
   });
 
   it("relative times", () => {

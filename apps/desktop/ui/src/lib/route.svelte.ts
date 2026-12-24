@@ -1,10 +1,10 @@
-export type Route = "changes" | "history" | "branches" | "locks" | "repositories" | "settings";
+export type Route = "changes" | "history" | "branches" | "assets" | "repositories" | "settings";
 
 export const routes: readonly Route[] = [
   "changes",
   "history",
   "branches",
-  "locks",
+  "assets",
   "repositories",
   "settings",
 ];

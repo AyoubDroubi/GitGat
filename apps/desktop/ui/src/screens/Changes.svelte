@@ -11,6 +11,7 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { splitPath } from "../lib/format";
+  import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -124,7 +125,7 @@
     if (side === "staged") {
       void changes.unstage(changes.staged.map((e) => e.path));
     } else {
-      void changes.stage(changes.unstaged.filter((e) => !blocked(e, "unstaged")).map((e) => e.path));
+      void changes.stageAll(changes.unstaged.filter((e) => !blocked(e, "unstaged")));
     }
   }
 
@@ -243,13 +244,17 @@
               {#snippet row(item: Item)}
                 {#if item.t === "header"}
                   <div class="section" data-row="header">
-                    <span class="section-label">{item.label} · {item.count}</span>
+                    <span class="section-label">{item.label} · {item.count}{#if item.side === "unstaged" && changes.conflicts > 0}{" · "}
+                        <span class="conflicts">{changes.conflicts} with conflicts</span>{/if}</span>
                     <div class="grow"></div>
                     {#if item.count > 0}
                       <button
                         type="button"
                         class="link"
                         disabled={changes.busy}
+                        title={item.side === "unstaged" && changes.conflicts > 0
+                          ? "Files with conflicts are left out"
+                          : undefined}
                         onclick={() => stageAll(item.side)}
                       >
                         {item.side === "staged" ? "Unstage all" : "Stage all"}
@@ -287,6 +292,15 @@
           oncommit={(message) => changes.commit(message)}
         >
           {#snippet status()}
+            {#if repo.summary?.detachedAt}
+              <div class="commit-status no-branch" role="note">
+                <Icon name="alert" size={14} />
+                <span>
+                  No branch is checked out: this commit will belong to no branch.
+                  <button type="button" class="inline-link" onclick={() => route.go("branches")}>Create a branch first</button>
+                </span>
+              </div>
+            {/if}
             {#if stagedLockable > 0}
               <div class="commit-status">
                 <Icon name="shield" size={14} />
@@ -627,6 +641,24 @@
   .commit-status :global(svg) {
     color: var(--info);
     flex: none;
+  }
+  .conflicts {
+    color: var(--warn);
+  }
+  .commit-status.no-branch {
+    align-items: flex-start;
+    color: var(--fg-1);
+  }
+  .commit-status.no-branch :global(svg) {
+    color: var(--warn);
+    margin-top: 2px;
+  }
+  .inline-link {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--fg-0);
+    text-decoration: underline;
   }
   .diff-pane {
     flex: 1;

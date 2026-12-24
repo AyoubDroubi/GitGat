@@ -5,7 +5,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { relativeTime } from "../lib/format";
+  import { relativeTime, shortId } from "../lib/format";
   import { route } from "../lib/route.svelte";
   import { branches } from "../lib/stores/branches.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -30,6 +30,7 @@
   let newError = $state<string | null>(null);
   let creating = $state(false);
 
+  const detachedAt = $derived(repo.summary?.detachedAt ?? null);
   const current = $derived(branches.local.find((b) => b.isHead) ?? null);
   const remoteNames = $derived([...new Set(branches.untracked.map((r) => r.name.split("/")[0]))]);
   const items = $derived.by<Item[]>(() => {
@@ -231,13 +232,23 @@
                 <Icon name="close" size={12} />
               </button>
             </div>
-            <span class="alert-body"
-              >{blockedText(branches.blocked.count)} <bdi>{branches.blocked.from ?? "this branch"}</bdi>. Commit them or discard tracked changes
-              first. Untracked files are left alone.</span
-            >
-            <div>
-              <button type="button" class="btn" onclick={() => route.go("changes")}>Go to Changes</button>
-            </div>
+            {#if branches.blocked.reason === "commits"}
+              <span class="alert-body">
+                No branch is checked out, and no branch or tag holds your last commits: switching away would lose them.
+                Create a branch here first, then switch.
+              </span>
+              <div>
+                <button type="button" class="btn" onclick={() => void openNew()}>Create a branch here</button>
+              </div>
+            {:else}
+              <span class="alert-body">
+                {blockedText(branches.blocked.count)} <bdi>{branches.blocked.from ?? "this branch"}</bdi>. Commit them or
+                discard tracked changes first. Untracked files are left alone.
+              </span>
+              <div>
+                <button type="button" class="btn" onclick={() => route.go("changes")}>Go to Changes</button>
+              </div>
+            {/if}
           </div>
         {/if}
       </aside>
@@ -280,7 +291,14 @@
       {#if newError}
         <p id="new-branch-error" class="field-error" role="alert">{newError}</p>
       {/if}
-      <p class="start">Starts from <bdi class="mono">{current?.name ?? "HEAD"}</bdi>. You stay on your current branch.</p>
+      <p class="start">
+        {#if detachedAt}
+          Starts from the commit you are on, <bdi class="mono">{shortId(detachedAt)}</bdi>. Switch to the branch afterwards
+          to work on it.
+        {:else}
+          Starts from <bdi class="mono">{current?.name ?? "HEAD"}</bdi>. You stay on your current branch.
+        {/if}
+      </p>
       <div class="dialog-actions">
         <button type="button" class="btn" onclick={() => closeModal(newDialog)}>Cancel</button>
         <button type="submit" class="btn primary" disabled={creating}>Create branch</button>

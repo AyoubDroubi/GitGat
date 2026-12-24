@@ -3,14 +3,21 @@
 // 7 changes, Sara's lock as the "theirs" example (mock-only `lockOwner`).
 // Rejections are plain `{kind, message}` objects, as Tauri delivers them.
 
+import { mockAssets, mockAssetsPage, withNewFiles } from "./mock-assets";
+import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
+  AssetQuery,
+  AssetsPage,
+  AssetsSummary,
   BranchView,
   ChangeEntry,
   CommitFile,
   CommitFiles,
   FileDiff,
+  HeadView,
   HistoryPage,
   HistoryRow,
+  LeftOut,
   LockabilityState,
   LockRules,
   RefLabel,
@@ -39,6 +46,10 @@ interface MockRepo {
   commitFiles: Map<string, CommitFile[]>;
   /** `lock_rules` answer, or the error it fails with. */
   lockRules: LockRules | { kind: string; message: string };
+  /** Protected files of the default branch. */
+  assets: MockAsset[];
+  /** The commits made on a detached HEAD are on no branch yet. */
+  loose?: boolean;
 }
 
 interface MockState {
@@ -298,6 +309,7 @@ function fixture(): MockState {
       root: MOCK_ROOT,
       name: "ShafaqGame",
       branch: "feature/hero-level",
+      detachedAt: null,
       remote: "https://dev.azure.com/shafaq/ShafaqGame/_git/ShafaqGame",
       defaultBranch: "origin/main",
     },
@@ -322,10 +334,18 @@ function fixture(): MockState {
     ],
     commitFiles: new Map(),
     remotes: [],
-    // The Locks artboard: two of yours, two of Sara's, one stale of Omar's.
+    assets: mockAssets([
+      "Content/Maps/L_HeroLevel.umap",
+      "Content/Maps/L_Forest.umap",
+      "Content/Materials/M_Stone.uasset",
+      "Content/Materials/M_Water.uasset",
+      "Content/Blueprints/AI/BP_Enemy_Archer.uasset",
+    ]),
+    // The lock design: two of yours, two of Sara's, one stale of Omar's.
     lockRules: {
-      patterns: ["*.uasset", "*.umap"],
+      patterns: ["*.uasset", "*.umap", "Art/Source/**", "*.mp4"],
       source: "origin/main",
+      nested: [],
       mockLocks: [
         { path: "Content/Maps/L_HeroLevel.umap", owner: null, age: "3h", stale: false },
         { path: "Content/Blueprints/BP_HeroDoor.uasset", owner: null, age: "3h", stale: false, newFile: true },
@@ -341,6 +361,7 @@ function fixture(): MockState {
       root: MOCK_TOOLS_ROOT,
       name: "ShafaqTools",
       branch: "main",
+      detachedAt: null,
       remote: "https://dev.azure.com/shafaq/ShafaqTools/_git/ShafaqTools",
       defaultBranch: null,
     },
@@ -354,6 +375,7 @@ function fixture(): MockState {
     commitFiles: new Map(),
     remotes: [],
     lockRules: { kind: "no_default_branch", message: "origin/HEAD is not set, so the default branch is unknown" },
+    assets: [],
     ...historyRows(now, 4),
   };
   tools.refs = new Map([[tools.history[0].id, [{ name: "main", kind: "local" }]]]);
@@ -392,6 +414,9 @@ export function resetMock(): void {
   mockCalls.length = 0;
   holds.clear();
   failures.clear();
+  assetsCase = null;
+  gitCase = null;
+  assetsLoaded = null;
   networkRunning = false;
   cancelRunning = null;
 }
@@ -524,7 +549,7 @@ function commitOnHead(r: MockRepo, summary: string): string {
   const head = headBranch(r);
   if (head) head.ahead++;
   const id = hex(Date.now() % 1_000_000 + ++commitCounter * 7919);
-  const parent = head ? tipOf(r, head.name) : undefined;
+  const parent = head ? tipOf(r, head.name) : (r.summary.detachedAt ?? undefined);
   r.history.unshift({
     id,
     shortId: id.slice(0, 7),
@@ -538,6 +563,9 @@ function commitOnHead(r: MockRepo, summary: string): string {
   if (head) {
     removeLabel(r, head.name, "local");
     addLabel(r, id, { name: head.name, kind: "local" });
+  } else if (r.summary.detachedAt) {
+    r.summary.detachedAt = id;
+    r.loose = true;
   }
   return id;
 }
@@ -547,7 +575,7 @@ function tipsSignature(r: MockRepo): string {
   const tips = [...r.refs.entries()]
     .flatMap(([id, labels]) => labels.filter((l) => l.kind !== "tag").map((l) => `${l.kind}:${l.name}=${id}`))
     .sort();
-  const text = `${tips.join(",")}|head=${headBranch(r)?.name ?? ""}`;
+  const text = `${tips.join(",")}|head=${headBranch(r)?.name ?? r.summary.detachedAt ?? ""}`;
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
   return h.toString(16).padStart(16, "0");
@@ -560,14 +588,25 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       (x) => x.summary.root.toLowerCase() === path.toLowerCase() || path.toLowerCase().startsWith(x.summary.root.toLowerCase() + "\\"),
     );
     if (!r) fail("not_a_repository", `not a git repository: ${path}`);
+    if (currentGitCase() === "unsupported" && r.summary.root === MOCK_TOOLS_ROOT) {
+      fail("unsupported_repository", `\`${path}\` uses sha256 object ids; Barrage works with SHA-1 repositories only`);
+    }
     state.current = r;
+    if (r.summary.root === MOCK_ROOT) enterGitCase(r, currentGitCase());
     state.generation++;
+    assetsLoaded = null;
+    if (urlParam("keeper") === "off") mockRealLocks();
     const now = Math.floor(Date.now() / 1000);
     state.recents = [
       { path: r.summary.root, name: r.summary.name, lastOpened: now, exists: true },
       ...state.recents.filter((x) => x.path.toLowerCase() !== r.summary.root.toLowerCase()),
     ];
     return { ...clone(r.summary), watching: true, warnings: [] } satisfies RepoSummary;
+  },
+
+  head() {
+    const { branch, detachedAt } = repoOrFail().summary;
+    return { branch, detachedAt } satisfies HeadView;
   },
 
   recent_repos() {
@@ -588,7 +627,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       r.lockability = { state: "ok" };
     }
     if ("kind" in r.lockRules && r.lockRules.kind === "no_default_branch") {
-      r.lockRules = { patterns: ["*.uasset", "*.umap"], source: "origin/main" };
+      r.lockRules = { patterns: ["*.uasset", "*.umap"], source: "origin/main", nested: [] };
     }
     return "origin/main";
   },
@@ -604,10 +643,31 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return view;
   },
 
+  stage_all(args) {
+    const r = repoOrFail();
+    const paths = checkPaths(args.paths);
+    const conflicts = paths.filter((p) => r.entries.some((e) => e.path === p && e.conflicted));
+    const nested = paths.filter((p) => p === NESTED);
+    handlers.stage_paths({ paths: paths.filter((p) => p !== NESTED && !conflicts.includes(p)) });
+    return { conflicts, nested } satisfies LeftOut;
+  },
+
   stage_paths(args) {
     const r = repoOrFail();
+    if (checkPaths(args.paths).includes(NESTED)) {
+      fail(
+        "nested_repository",
+        "`Plugins/Water` is a Git repository of its own: staging it would record a link to a commit, without its files",
+      );
+    }
     for (const p of checkPaths(args.paths)) {
       const e = r.entries.find((x) => x.path === p);
+      if (e?.conflicted) {
+        e.conflicted = false;
+        e.staged = "M";
+        e.indexOid = mockOid();
+        continue;
+      }
       if (!e || !e.unstaged) continue;
       if (e.unstaged === "?") e.staged = "A";
       else if (e.unstaged === "D") e.staged = "D";
@@ -707,28 +767,52 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!/^[\w./-]+$/.test(name) || name.endsWith("/") || name.includes("..")) {
       fail("invalid_ref_name", `\`${name}\` is not a valid branch name`);
     }
+    const other = r.branches.find((b) => b.name !== name && b.name.toLowerCase() === name.toLowerCase());
+    if (other) {
+      fail(
+        "branch_case_mismatch",
+        `\`${name}\` differs from the existing \`${other.name}\` only in upper and lower case`,
+      );
+    }
     if (r.branches.some((b) => b.name === name)) fail("process", `a branch named '${name}' already exists`);
     const start = typeof args.start === "string" ? args.start : "HEAD";
     const from = start === "HEAD" ? headBranch(r)?.name : start;
-    const tip = from ? tipOf(r, from) : undefined;
+    const here = start === "HEAD" ? r.summary.detachedAt : null;
+    const tip = here ?? (from ? tipOf(r, from) : undefined);
     if (!tip) fail("invalid_ref_name", `\`${start}\` is not a valid start point`);
     const remote = r.remotes.find((x) => x.name === start);
     r.branches.push(branch(name, remote ? remote.name : null, 0, 0, false));
     r.branches.sort((a, b) => a.name.localeCompare(b.name));
     addLabel(r, tip, { name, kind: "local" });
+    if (here) r.loose = false;
     return null;
   },
 
   switch_branch(args) {
     const r = repoOrFail();
     const name = str(args, "name");
-    if (r.entries.some((e) => e.unstaged && e.unstaged !== "?") || r.entries.some((e) => e.staged)) {
+    if (r.entries.some((e) => (e.unstaged && e.unstaged !== "?") || e.staged || e.conflicted)) {
       fail("dirty_worktree", "commit or discard your changes before switching branches");
     }
     const target = r.branches.find((b) => b.name === name);
     if (!target) fail("process", `pathspec '${name}' did not match any branch`);
+    if (r.loose) {
+      fail(
+        "unreferenced_commits",
+        `no branch or tag holds the commits up to ${r.summary.detachedAt}: switching away would lose them`,
+      );
+    }
     for (const b of r.branches) b.isHead = b === target;
     r.summary.branch = name;
+    r.summary.detachedAt = null;
+    if (currentGitCase() === "switch-in-use") {
+      // Like git: the branch changed, the files that are open did not.
+      r.entries = IN_USE.map((p) => entry(p, null, "M", true));
+      fail(
+        "files_in_use",
+        `\`${name}\` is checked out now, but git could not replace or remove ${nameFiles(IN_USE)}: probably open in another program. They still hold the content of the branch before, so committing them would undo work on \`${name}\``,
+      );
+    }
     return null;
   },
 
@@ -751,7 +835,27 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   pull() {
     const r = repoOrFail();
     const head = headBranch(r);
-    if (head) head.behind = 0;
+    if (!head) fail("detached_head", "HEAD is detached: no branch is checked out");
+    const which = currentGitCase();
+    if (which === "no-upstream") fail("no_upstream", `\`${head.name}\` has no upstream to pull from`);
+    if (which === "pull-in-use" && head.behind > 0) {
+      const names = r.entries.map((e) => e.path);
+      if (names.length > 0) {
+        fail(
+          "partly_updated",
+          `a pull was stopped half way before: ${nameFiles(names)} already hold the new version, which \`${head.name}\` does not have yet`,
+        );
+      }
+      if (!pullStopped) {
+        pullStopped = true;
+        r.entries = PULLED.map((p, i) => entry(p, null, i === 0 ? "?" : "M", true));
+        fail(
+          "files_in_use",
+          `the pull stopped half way: git could not replace ${nameFiles(IN_USE.slice(0, 1))}, probably open in another program. \`${head.name}\` did not move, but the folder is partly updated. Not your changes, but left by the pull: ${nameFiles(PULLED)}`,
+        );
+      }
+    }
+    head.behind = 0;
     return null;
   },
 
@@ -795,6 +899,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         name: x.name,
         kind: x.kind === "local" && x.name === head ? "head" : x.kind,
       }));
+      if (row.id === r.summary.detachedAt) labels.push({ name: "HEAD", kind: "head" });
       row.refs = labels.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
     }
     return { rows, hasMore: skip + limit < r.history.length, tipsSignature: tipsSignature(r) } satisfies HistoryPage;
@@ -803,7 +908,57 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   lock_rules() {
     const r = repoOrFail();
     if ("kind" in r.lockRules) fail(r.lockRules.kind, r.lockRules.message);
-    return clone(r.lockRules) satisfies LockRules;
+    const which = assetsCase ?? urlParam("assets");
+    return { ...clone(r.lockRules), ...(which === "nothing" ? { patterns: [] } : {}) } satisfies LockRules;
+  },
+
+  async load_assets() {
+    const r = repoOrFail();
+    const generation = state.generation;
+    const which = assetsCase ?? (urlParam("assets") as MockAssetsCase | null);
+    if (which === "loading") await new Promise(() => {});
+    if (LIST_DELAY_MS && !assetsLoaded) await new Promise((done) => setTimeout(done, LIST_DELAY_MS));
+    if (generation !== state.generation) fail("cancelled", "another repository was opened");
+    assetsLoaded = null;
+    if (which === "error") fail("timeout", "git ls-tree timed out after 600 s");
+    if (which === "overridden") {
+      fail("attributes_overridden", ".git/info/attributes may override the rules of the default branch");
+    }
+    if ("kind" in r.lockRules) fail(r.lockRules.kind, r.lockRules.message);
+    const list: MockAssetList = {
+      revision: 0,
+      onBranch: which === "nothing" || which === "nomatch" ? [] : r.assets,
+      entries: which === "nothing" || which === "nomatch" ? [] : clone(r.entries),
+      locks: clone(r.lockRules.mockLocks ?? null),
+    };
+    // Like the backend: the same content keeps its revision.
+    const content = JSON.stringify([generation, which, list.entries, list.locks]);
+    if (content !== assetsContent) assetsRevision++;
+    assetsContent = content;
+    list.revision = assetsRevision;
+    assetsLoaded = list;
+    const names = which === "unlisted" ? ["Content/Old/caf\\xE9.uasset", "Content/Imported/a\\b.uasset"] : [];
+    return {
+      generation,
+      revision: list.revision,
+      source: r.lockRules.source,
+      tree: hex(generation + (which ? 1000 : 0)),
+      total: withNewFiles(list).length,
+      unlisted: names,
+      unlistedTotal: names.length,
+    } satisfies AssetsSummary;
+  },
+
+  assets_page(args) {
+    repoOrFail();
+    if (!assetsLoaded) fail("assets_not_loaded", "the protected files are not listed yet");
+    return mockAssetsPage(
+      assetsLoaded,
+      args.query as AssetQuery,
+      Number(args.offset),
+      Number(args.limit),
+      args.facets === true,
+    ) satisfies AssetsPage;
   },
 
   tool_versions() {
@@ -829,6 +984,114 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 };
+
+/**
+ * States of the Assets screen the fixture can be put in, in the preview with
+ * `?assets=<case>`: a listing that never ends, one that fails, rules that a
+ * local file overrides, a repository without rules, rules that match no file,
+ * and file names that cannot be used.
+ */
+export type MockAssetsCase = "loading" | "error" | "overridden" | "nothing" | "nomatch" | "unlisted";
+
+let assetsCase: MockAssetsCase | null = null;
+let assetsLoaded: MockAssetList | null = null;
+let assetsContent = "";
+let assetsRevision = 0;
+/** The first listing takes a moment in the preview so its loading state shows. */
+const LIST_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 900;
+
+/** Puts the Assets list in one of its states (tests). */
+export function mockAssetsCase(which: MockAssetsCase | null): void {
+  assetsCase = which;
+}
+
+/**
+ * States of the repository the game fixture can be opened in, in the preview
+ * with `?git=<case>`:
+ * - `detached`: a commit is checked out instead of a branch;
+ * - `detached-commits`: the same with a commit that is on no branch (Switch);
+ * - `new`: a branch without a commit;
+ * - `conflicts`: two files with conflicts (Stage all);
+ * - `switch-in-use`: every switch leaves files that another program holds open;
+ * - `pull-in-use`: a pull stops half way, and once more until its files are gone;
+ * - `no-upstream`: Pull finds no upstream;
+ * - `nested`: Plugins/Water is a repository of its own (Stage file, Stage all);
+ * - `unsupported`: ShafaqTools has SHA-256 ids and does not open.
+ */
+export type MockGitCase =
+  | "detached"
+  | "detached-commits"
+  | "new"
+  | "conflicts"
+  | "switch-in-use"
+  | "pull-in-use"
+  | "no-upstream"
+  | "nested"
+  | "unsupported";
+
+let gitCase: MockGitCase | null = null;
+let pullStopped = false;
+
+/** Chooses the state the game fixture opens in next (tests). */
+export function mockGitCase(which: MockGitCase | null): void {
+  gitCase = which;
+}
+
+function currentGitCase(): MockGitCase | null {
+  return gitCase ?? (urlParam("git") as MockGitCase | null);
+}
+
+const NESTED = "Plugins/Water";
+const IN_USE = Array.from(
+  { length: 14 },
+  (_, i) => `Content/Environment/Canyon/Rocks/Materials/MI_CanyonRock_Weathered_${String(i + 1).padStart(2, "0")}.uasset`,
+);
+const PULLED = [
+  "Content/Maps/L_Forest.umap",
+  "Content/Materials/M_Water.uasset",
+  "Content/Blueprints/BP_Bridge.uasset",
+  "Content/Audio/A_River.uasset",
+];
+
+/** Mirrors `update::name_files`: at most ten names. */
+function nameFiles(files: string[]): string {
+  const more = files.length > 10 ? ` and ${files.length - 10} more` : "";
+  return files.slice(0, 10).map((f) => `\`${f}\``).join(", ") + more;
+}
+
+function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
+  pullStopped = false;
+  const leaveBranch = (at: string | null) => {
+    for (const b of r.branches) b.isHead = false;
+    r.summary.branch = null;
+    r.summary.detachedAt = at;
+  };
+  if (which === "detached") leaveBranch(r.history[2].id);
+  else if (which === "detached-commits") {
+    leaveBranch(r.history[2].id);
+    r.entries = [];
+    commitOnHead(r, "Try a darker cave");
+  } else if (which === "new") {
+    leaveBranch(null);
+    r.summary.branch = "main";
+    r.branches = [];
+  } else if (which === "conflicts") {
+    const conflict = { conflicted: true, headOid: null, indexOid: null };
+    r.entries.push(
+      entry("Config/DefaultGame.ini", null, null, false, conflict),
+      entry("Content/Maps/L_Forest.umap", null, null, true, conflict),
+    );
+  } else if (which === "nested") r.entries.push(entry(NESTED, null, "?", false));
+  else if (which === "switch-in-use") r.entries = [];
+  else if (which === "pull-in-use") {
+    r.entries = [];
+    headBranch(r)!.behind = 3;
+  }
+}
+
+function urlParam(name: string): string | null {
+  return typeof location === "undefined" ? null : new URLSearchParams(location.search).get(name);
+}
 
 const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
 
@@ -927,6 +1190,7 @@ export function mockOutsideSwitch(name: string): void {
   if (!r || !target) throw new Error(`no mock branch ${name}`);
   for (const b of r.branches) b.isHead = b === target;
   r.summary.branch = name;
+  r.summary.detachedAt = null;
 }
 
 const repoChangedListeners = new Set<() => void>();

@@ -12,7 +12,7 @@ use std::{
 };
 
 use barrage_core::RepoPath;
-use barrage_git::GitCli;
+use barrage_git::{GitCli, OperationError, OperationGuard, OperationSlot};
 use barrage_store::Store;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -20,7 +20,11 @@ use tokio_util::sync::CancellationToken;
 use tokio::sync::oneshot;
 
 use crate::{
-    api::{changes::StatusView, history::HistoryCache},
+    api::{
+        assets::{Base, LocalChanges, Snapshot},
+        changes::StatusView,
+        history::HistoryCache,
+    },
     error::ApiError,
     watch::{IgnoreSet, WatchHandle},
 };
@@ -81,15 +85,44 @@ pub(crate) struct LockCache {
     pub known: HashMap<RepoPath, bool>,
 }
 
-/// Held while a long operation of one kind runs; released on drop.
+/// Who holds each operation slot in this process.
+type Holders = Vec<(OperationSlot, &'static str)>;
+
+/// Held while an operation that excludes others runs; released on drop.
+#[derive(Debug)]
 pub struct BusyGuard<'a> {
-    set: &'a Mutex<HashMap<&'static str, &'static str>>,
-    operation: &'static str,
+    holders: &'a Mutex<Holders>,
+    slot: OperationSlot,
+    across: Option<OperationGuard>,
+}
+
+impl BusyGuard<'_> {
+    /// Takes the engine's slot of the same repository as well, which the
+    /// `barrage` command line and other windows also take: `busy_elsewhere`
+    /// when one of them holds it.
+    ///
+    /// Where the file system has no locks the operation runs without: the
+    /// command line refuses to run there, so it cannot be in the way.
+    pub fn across_processes(mut self, git: &GitCli) -> Result<Self, ApiError> {
+        self.across = match git.begin_operation(self.slot) {
+            Ok(guard) => Some(guard),
+            Err(OperationError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(self)
+    }
 }
 
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
-        lock(self.set).remove(self.operation);
+        // The engine's slot goes first, so that the next operation of this
+        // app never finds it taken by one that has already ended.
+        drop(self.across.take());
+        lock(self.holders).retain(|(slot, _)| *slot != self.slot);
     }
 }
 
@@ -97,8 +130,7 @@ impl Drop for BusyGuard<'_> {
 pub struct Inner {
     store: Arc<Mutex<Store>>,
     repo: RwLock<Option<OpenRepo>>,
-    /// Busy slot → the operation holding it (`worktree` → `switch` or `pull`).
-    busy: Mutex<HashMap<&'static str, &'static str>>,
+    busy: Mutex<Holders>,
     lock_cache: Mutex<LockCache>,
     lockable_queries: AtomicUsize,
     watcher: Mutex<Option<(u64, WatchHandle)>>,
@@ -111,6 +143,25 @@ pub struct Inner {
     flight: Mutex<Flight>,
     history: Mutex<Option<HistoryCache>>,
     history_walks: AtomicUsize,
+    assets: Mutex<AssetCache>,
+    /// Held by the one load that runs; a later one waits and then finds the
+    /// list in the cache.
+    assets_turn: tokio::sync::Mutex<()>,
+    asset_listings: AtomicUsize,
+    asset_revision: AtomicU64,
+}
+
+/// What the Assets view keeps of the open repository.
+#[derive(Default)]
+pub(crate) struct AssetCache {
+    /// The protected files of the default branch: expensive, and valid for as
+    /// long as its key.
+    pub base: Option<Arc<Base>>,
+    /// What pages are cut from; `None` until a load succeeds and after one
+    /// failed, so that no list is shown that could not be confirmed.
+    pub shown: Option<Arc<Snapshot>>,
+    /// Local changes of the last status.
+    pub local: Arc<LocalChanges>,
 }
 
 type StatusResult = Result<StatusView, ApiError>;
@@ -169,7 +220,7 @@ impl Inner {
         Self {
             store: Arc::new(Mutex::new(store)),
             repo: RwLock::new(None),
-            busy: Mutex::new(HashMap::new()),
+            busy: Mutex::default(),
             lock_cache: Mutex::new(LockCache::default()),
             lockable_queries: AtomicUsize::new(0),
             watcher: Mutex::new(None),
@@ -181,7 +232,41 @@ impl Inner {
             flight: Mutex::new(Flight::default()),
             history: Mutex::new(None),
             history_walks: AtomicUsize::new(0),
+            assets: Mutex::default(),
+            assets_turn: tokio::sync::Mutex::default(),
+            asset_listings: AtomicUsize::new(0),
+            asset_revision: AtomicU64::new(0),
         }
+    }
+
+    /// Runs `f` on the asset cache if `generation` is still the open
+    /// repository; `None` otherwise. Lookups and assignments only.
+    pub(crate) fn with_assets<R>(
+        &self,
+        generation: u64,
+        f: impl FnOnce(&mut AssetCache) -> R,
+    ) -> Option<R> {
+        let mut cache = lock(&self.assets);
+        // `set_repo` clears under this lock, after the new generation shows.
+        (self.current_generation() == generation).then(|| f(&mut cache))
+    }
+
+    pub(crate) async fn assets_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.assets_turn.lock().await
+    }
+
+    pub(crate) fn next_asset_revision(&self) -> u64 {
+        self.asset_revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Number of full asset listings started so far (diagnostic: tests use it
+    /// to prove that a file-system event does not list everything again).
+    pub fn asset_listing_count(&self) -> usize {
+        self.asset_listings.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn count_asset_listing(&self) {
+        self.asset_listings.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Runs `f` on the history cache. Hold it only for synchronous work (the
@@ -265,6 +350,7 @@ impl Inner {
         *lock(&self.lock_cache) = LockCache::default();
         *lock(&self.watcher) = None;
         *lock(&self.history) = None;
+        *lock(&self.assets) = AssetCache::default();
         self.ignores.clear();
         repo
     }
@@ -297,27 +383,36 @@ impl Inner {
         true
     }
 
-    /// Marks `operation` as running; `busy` if it already is.
-    pub fn begin(&self, operation: &'static str) -> Result<BusyGuard<'_>, ApiError> {
-        self.begin_as(operation, operation)
-    }
-
-    /// Takes the busy `slot` for `holder` (`worktree` is shared by switch and
-    /// pull); the `busy` error names the operation that holds the slot.
-    pub fn begin_as(
+    /// Takes `slot` for `holder` within this app only (see
+    /// [`BusyGuard::across_processes`]); the `busy` error names the operation
+    /// that holds it.
+    pub fn begin(
         &self,
-        slot: &'static str,
+        slot: OperationSlot,
         holder: &'static str,
     ) -> Result<BusyGuard<'_>, ApiError> {
-        let mut busy = lock(&self.busy);
-        if let Some(running) = busy.get(slot) {
+        let mut holders = lock(&self.busy);
+        if let Some((_, running)) = holders.iter().find(|(s, _)| *s == slot) {
             return Err(ApiError::busy(running));
         }
-        busy.insert(slot, holder);
+        holders.push((slot, holder));
         Ok(BusyGuard {
-            set: &self.busy,
-            operation: slot,
+            holders: &self.busy,
+            slot,
+            across: None,
         })
+    }
+
+    /// Takes `slot` of the repository behind `git` for `holder`, against this
+    /// app (`busy`) and every other Barrage program (`busy_elsewhere`). Never
+    /// waits.
+    pub fn begin_as(
+        &self,
+        slot: OperationSlot,
+        holder: &'static str,
+        git: &GitCli,
+    ) -> Result<BusyGuard<'_>, ApiError> {
+        self.begin(slot, holder)?.across_processes(git)
     }
 
     /// Number of lockability queries (`check-attr` + `ls-tree` rounds) run so
@@ -440,44 +535,36 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use barrage_git::OperationSlot::{Network, Worktree};
+
     use super::*;
 
     #[test]
-    fn second_begin_of_the_same_operation_is_busy_until_dropped() {
+    fn a_slot_is_busy_until_dropped_and_the_slots_are_independent() {
         let state = AppState::new(Store::open_in_memory().unwrap());
-        let guard = state.begin("push").unwrap();
-        assert_eq!(state.begin("push").err().unwrap().kind, "busy");
-        assert!(state.begin("fetch").is_ok());
-        drop(guard);
-        assert!(state.begin("push").is_ok());
-    }
-
-    #[test]
-    fn busy_messages_name_the_slot() {
-        let state = AppState::new(Store::open_in_memory().unwrap());
-        let _w = state.begin("worktree").unwrap();
-        let _n = state.begin("network").unwrap();
-        let err = state.begin("worktree").err().unwrap();
+        let guard = state.begin(Network, "network").unwrap();
+        let err = state.begin(Network, "network").unwrap_err();
         assert_eq!(
             (err.kind.as_str(), err.message.as_str()),
-            ("busy", "A branch switch is in progress")
+            ("busy", "Another sync is running")
         );
-        let err = state.begin("network").err().unwrap();
-        assert_eq!(err.message, "Another sync is running");
+        assert!(state.begin(Worktree, "switch").is_ok());
+        drop(guard);
+        assert!(state.begin(Network, "network").is_ok());
     }
 
     #[test]
     fn a_busy_worktree_names_the_operation_holding_it() {
         let state = AppState::new(Store::open_in_memory().unwrap());
-        let pull = state.begin_as("worktree", "pull").unwrap();
-        let err = state.begin_as("worktree", "switch").err().unwrap();
+        let pull = state.begin(Worktree, "pull").unwrap();
+        let err = state.begin(Worktree, "switch").unwrap_err();
         assert_eq!(
             (err.kind.as_str(), err.message.as_str()),
             ("busy", "A pull is updating the working tree")
         );
         drop(pull);
-        let _switch = state.begin_as("worktree", "switch").unwrap();
-        let err = state.begin_as("worktree", "pull").err().unwrap();
+        let _switch = state.begin(Worktree, "switch").unwrap();
+        let err = state.begin(Worktree, "pull").unwrap_err();
         assert_eq!(err.message, "A branch switch is in progress");
     }
 
