@@ -1,0 +1,39 @@
+# Handover: Barrage Gate 0.1.1 and Barrage Keeper
+
+State on 2026-12-24. Start here, then read the documents linked below.
+
+## What exists
+
+| Part | Where | State |
+|---|---|---|
+| Engine | `crates/barrage-{core,process,git,lfs,store}` | Works on local repositories and ordinary remotes |
+| Command line | `crates/barrage-cli` (`barrage`) | Status, assets, stage, commit, switch, pull, push, `doctor`, `describe`. No lock commands yet |
+| Barrage Gate | `apps/desktop` (Tauri 2, Svelte 5) | Changes, History, Branches, Assets, Settings. Installer for Windows |
+| Barrage Keeper | `services/keeper` (axum, Postgres) | Lock service, deployed on Railway. Refuses every repository until plan 4b |
+
+**File locking does not protect anything yet.** Gate and Keeper are not connected, and nothing blocks a merge.
+
+## Next steps, in order
+
+1. **Plan 0, Azure DevOps trial.** Needs from the owner: an organisation name, a test repository, and someone who can register two Microsoft Entra applications.
+2. **Plan 4b, Keeper on Azure.** Check repository access, block merges that touch files locked by someone else, release locks after a merge.
+3. **Plan 5, locking in Gate and the command line.** Sign-in, Lock and Unlock, read-only files, who holds what.
+4. **Plans 2, 6 and 7.** Azure connector, updates and signing, other forges.
+
+The design of the link between Gate and Keeper is in `superpowers/specs/2026-12-24-link-assets-cli-design.md`. The owner has not reviewed it yet.
+
+## Known gaps
+
+- Committing leftover files needs a second confirmation in Gate, or `--with-left-over` in the command line, but is not blocked. Whether to block it is the owner's decision.
+- A Barrage Gate process can stay after its window closes while a program that git started, such as gpg-agent, still runs.
+- A long pull or push goes on without progress or Cancel once another repository is open.
+- An SSH server that accepts a connection and stays silent is ended only by the overall time limit or by cancelling.
+- The installer is not signed, so Windows SmartScreen warns. There are no automatic updates.
+- Not tried: a real Unreal Editor or project, a very large repository, Azure DevOps, macOS and Linux clients.
+
+## Working on it
+
+- Checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, at the root and again in `services/keeper`. In `apps/desktop/ui`: `npm test`, `npm run check`, `npm run build`.
+- There are no GitHub Actions; verify locally. `main` is the old v1 and `production` is reserved.
+- Never try git commands inside a real working copy. Use a throwaway repository: a `git reset --hard` in the wrong folder has already lost uncommitted work once.
+- Decisions and deferred items: `superpowers/2026-12-23-execution-rulings.md`. Design: `superpowers/specs/2026-12-23-gitgat-rebuild-design.md`. Keeper settings: `../services/keeper/README.md`.

@@ -3,13 +3,13 @@
 Barrage is a family of tools for teams that work with unmergeable binary files (Unreal Engine `.uasset` / `.umap`, `.psd`, `.blend`, `.fbx`):
 
 - **Barrage Gate**: the native desktop version-control client (Rust/Tauri). It makes exclusive file locking a first-class, enforced workflow inside a light, modern Git client, so two people never silently overwrite each other's binary work. Scope is version control only: Git operations, visualisation, locking, and the forge features needed to get a change merged.
-- **Barrage Keeper**: the future lock service (Railway + Postgres).
+- **Barrage Keeper**: the lock service (`services/keeper`, Railway + Postgres). It is not connected to Gate yet, so file locking does not protect anything today.
 
-This repository currently holds the Barrage Gate headless engine (`crates/barrage-*`). Design: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`.
+This repository holds the engine and command line (`crates/barrage-*`), the desktop app (`apps/desktop`) and the lock service (`services/keeper`). Start with `docs/HANDOVER.md`. Design: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`.
 
 ## Command line
 
-`barrage` is the same engine without a window, for people, scripts and AI agents. Build it with `cargo build --release -p barrage-cli`; the program is `target/release/barrage`.
+`barrage` is the same engine without a window, for people, scripts and AI agents. Build it with `cargo build --release -p barrage-cli`; the program is `target/release/barrage`. On Windows keep `barrage.exe` and `barrage-guard.exe` in the same folder: without the second one, programs that git leaves running end with each command.
 
 ```
 barrage status | assets | diff | log | branches | rules      read only
@@ -22,7 +22,8 @@ barrage describe                                             every command, argu
 - `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`. An error about certain files also lists all of them in `files`.
 - Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused by a safety rule, 4 network or service unavailable. `doctor` exits 0 whenever it could look; read `healthy`.
 - It never prompts. Pull is fast-forward only, nothing is ever forced, and there is no `discard`.
-- Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; the next one then says `index_locked`.
+- Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; `status` names it, and the next write says `index_locked`.
+- After a stopped `switch` or `pull`, `status` lists the leftover files. `unknown` ones may be half written: look at them first. Unstage a staged leftover before you restore or delete it. `commit` refuses leftovers unless you pass `--with-left-over`.
 - A switch or pull that stops half way (a file is open in another program, an LFS download fails) leaves files that look like your changes. The error is `files_in_use` or `partly_updated`, and `status` lists them under `unfinished` until they are restored or deleted. Never commit them.
 - `commit` answers `"detached": true` when no branch holds the new commit. `switch` refuses to leave such a commit behind.
 - Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
