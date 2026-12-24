@@ -1218,6 +1218,31 @@ fn a_half_written_file_is_never_taken_for_an_own_edit() {
     }
 }
 
+/// Staged, git takes the rest of a killed pull for its own result.
+#[test]
+fn a_pull_does_not_hide_that_the_one_before_was_killed() {
+    let repo = killed_half_way(&["pull"]);
+    unlock(&repo);
+    // What git did not get to write is taken from the server's version.
+    repo.git(&["config", "filter.f.smudge", "cat"]);
+    repo.git(&["config", "filter.f.clean", "cat"]);
+    repo.git(&["restore", "--source=side", "--", "."]);
+    ok(&repo, &["stage", "--all"]);
+    std::fs::remove_file(repo.work.path().join("d/03.txt")).unwrap();
+    let (exit, doc) = run(&repo, &["pull"]);
+    let error = &doc["error"];
+    assert_eq!(
+        (exit, &error["code"]),
+        (3, &"partly_updated".into()),
+        "{doc}"
+    );
+    assert_eq!(file(&error["files"], "d/03.txt")["state"], "missing");
+
+    follow_the_advice(&repo, &error["files"]);
+    ok(&repo, &["pull"]);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
 #[test]
 fn an_edit_made_after_the_stop_was_seen_is_the_persons_own() {
     let repo = killed_half_way(&["switch", "side"]);
@@ -1276,7 +1301,9 @@ fn follow_the_advice(repo: &TestRepo, files: &Value) {
             ok(repo, &["unstage", path]);
         }
         if f["isNew"] == true {
-            std::fs::remove_file(repo.work.path().join(path)).unwrap();
+            if f["state"] != "missing" {
+                std::fs::remove_file(repo.work.path().join(path)).unwrap();
+            }
         } else {
             repo.git(&["restore", "--", path]);
         }

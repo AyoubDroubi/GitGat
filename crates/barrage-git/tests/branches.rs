@@ -1157,6 +1157,94 @@ async fn an_own_deletion_is_not_called_a_leftover() {
     assert!(err.files().is_empty());
 }
 
+/// What a pull that was killed after it wrote the files leaves, all of it
+/// staged since. The server has `side` as `main`.
+async fn with_staged_rest_of_a_pull() -> (TestRepo, GitCli) {
+    let repo = with_side_branch();
+    let cli = repo.cli().await;
+    let (from, to) = (
+        repo.git(&["rev-parse", "main"]),
+        repo.git(&["rev-parse", "side"]),
+    );
+    repo.git(&["push", "origin", "side:main"]);
+    repo.write("f.txt", b"side\n");
+    repo.write("new.txt", b"side\n");
+    std::fs::remove_file(repo.work.path().join("d/gone.txt")).unwrap();
+    let record = format!("barrage unfinished 1\0pull\0{}\0{}", from.trim(), to.trim());
+    std::fs::write(cli.git_dir().join("barrage-unfinished"), record).unwrap();
+    repo.git(&["add", "-A"]);
+    (repo, cli)
+}
+
+/// git takes a staged file for its own result and does not look at the disk.
+/// The pull would succeed, and what is wrong there look like a person's change:
+/// the next commit would delete or undo it for everybody.
+#[tokio::test]
+async fn pull_does_not_go_on_over_the_rest_of_an_earlier_one() {
+    let cancel = CancellationToken::new();
+    for (path, disk, state) in [
+        ("new.txt", None, FileState::Missing),
+        ("new.txt", Some("si"), FileState::Unknown),
+        ("f.txt", Some("main\n"), FileState::Previous),
+    ] {
+        let (repo, cli) = with_staged_rest_of_a_pull().await;
+        match disk {
+            Some(content) => repo.write(path, content.as_bytes()),
+            None => std::fs::remove_file(repo.work.path().join(path)).unwrap(),
+        }
+        let before = (
+            repo.git(&["rev-parse", "HEAD"]),
+            repo.git(&["status", "--porcelain"]),
+        );
+        // It says so every time, not only at first.
+        for _ in 0..2 {
+            let err = cli.pull(&cancel).await.unwrap_err();
+            assert_eq!(err.kind().as_str(), "partly_updated", "{path}: {err}");
+            assert!(err.to_string().contains("an earlier pull"), "{err}");
+            let files = left(&err);
+            assert!(
+                files.contains(&(path, state, path == "new.txt")),
+                "{files:?}"
+            );
+            let after = (
+                repo.git(&["rev-parse", "HEAD"]),
+                repo.git(&["status", "--porcelain"]),
+            );
+            assert_eq!(after, before);
+        }
+
+        // Put in order as the advice says, it goes through.
+        repo.git(&["restore", "--staged", "."]);
+        repo.git(&["restore", "."]);
+        repo.git(&["clean", "-fdq"]);
+        cli.pull(&cancel).await.unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert_eq!(
+            std::fs::read(repo.work.path().join("new.txt")).unwrap(),
+            b"side\n"
+        );
+        assert!(!cli.git_dir().join("barrage-unfinished").exists());
+    }
+}
+
+/// Only the rest of the earlier pull stops the next one, and a file of it that
+/// git does not track is left to git, as in a switch.
+#[tokio::test]
+async fn pull_goes_on_when_nothing_tracked_is_left_over() {
+    let (repo, cli) = with_staged_rest_of_a_pull().await;
+    let cancel = CancellationToken::new();
+    repo.git(&["restore", "--staged", "."]);
+    repo.git(&["restore", "."]);
+    repo.write("README.md", b"mine\n");
+    // In the way of the pull: refused, and by its name.
+    let err = cli.pull(&cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+    assert_eq!(left(&err), [("new.txt", FileState::Incoming, true)]);
+    std::fs::remove_file(repo.work.path().join("new.txt")).unwrap();
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M README.md\n");
+}
+
 /// Cancelled (a timeout takes the same way), git leaves half of a file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_switch_or_pull_leaves_no_file_unnamed() {

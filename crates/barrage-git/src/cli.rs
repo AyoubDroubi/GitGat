@@ -16,7 +16,7 @@ use crate::{
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     porcelain::{Status, parse_status},
     selection::{Selection, renamed_from},
-    update::{Update, name_files, name_left_over},
+    update::{Update, left_by_earlier, name_files},
 };
 
 const REQUIRED_GIT: &str = "2.45";
@@ -717,15 +717,7 @@ impl GitCli {
                 });
             }
         }
-        Err(GitError::about(
-            GitErrorKind::PartlyUpdated,
-            format!(
-                "an earlier {} did not put every file in place.{}",
-                record.operation,
-                name_left_over(&files)
-            ),
-            files,
-        ))
+        Err(left_by_earlier(&record.operation, files))
     }
 
     /// Local branches with upstream tracking counts.

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use barrage_core::FileChange;
+use barrage_core::{ChangeKind, FileChange};
 use barrage_process::{CommandSpec, run};
 use tokio_util::sync::CancellationToken;
 
@@ -84,6 +84,18 @@ pub(crate) fn name_left_over(files: &[AffectedFile]) -> String {
         ));
     }
     text
+}
+
+/// What an earlier switch or pull left has to be put in order first.
+pub(crate) fn left_by_earlier(operation: &str, files: Vec<AffectedFile>) -> GitError {
+    GitError::about(
+        GitErrorKind::PartlyUpdated,
+        format!(
+            "an earlier {operation} did not put every file in place.{}",
+            name_left_over(&files)
+        ),
+        files,
+    )
 }
 
 /// A command that replaces checked-out files by those of another commit.
@@ -379,7 +391,19 @@ impl GitCli {
         };
         self.start_file_watcher(cancel).await?;
         let before = self.status(cancel).await?;
-        self.settle(&before, cancel).await?;
+        let (record, left) = self.settle(&before, cancel).await?;
+        // git takes a staged leftover for its own result, whatever the disk
+        // holds: the pull would succeed, and a file that is missing or old
+        // look like a person's change. Untracked ones it refuses by itself, if
+        // they are in the way. A lock that is left has an error of its own.
+        let is_untracked = |file: &AffectedFile| {
+            before
+                .iter()
+                .any(|c| c.path.as_str() == file.path && c.unstaged == Some(ChangeKind::Untracked))
+        };
+        if !self.is_lock_left(&record) && !left.iter().all(is_untracked) {
+            return Err(left_by_earlier(&record.operation, left));
+        }
         let update = Update {
             operation: "pull",
             branch,
