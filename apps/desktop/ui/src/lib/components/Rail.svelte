@@ -3,7 +3,7 @@
   import type { IconName } from "./Icon.svelte";
   import { route } from "../route.svelte";
   import type { Route } from "../route.svelte";
-  import { remoteHost } from "../format";
+  import { remoteHost, shortLocation } from "../format";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
 
@@ -17,7 +17,7 @@
     { id: "repositories", label: "Repositories", icon: "pulls" },
     { id: "settings", label: "Settings", icon: "settings" },
   ]);
-  const host = $derived(repo.summary ? (remoteHost(repo.summary.remote) ?? "Local repository") : null);
+  const host = $derived(repo.summary ? remoteHost(repo.summary.remote) : null);
 </script>
 
 <nav class="rail" aria-label="Main">
@@ -26,13 +26,17 @@
     <span class="brand-name"><span class="brand-family">barrage</span> gate</span>
   </div>
 
-  <button class="repo-card" type="button" onclick={() => route.go("repositories")}>
+  <button class="repo-card" type="button" title={repo.summary?.root} onclick={() => route.go("repositories")}>
     <span class={["repo-tile", repo.summary && "has-repo"]} aria-hidden="true">
       {#if repo.summary}{repo.summary.name.slice(0, 1).toUpperCase()}{:else}<Icon name="branch" size={16} />{/if}
     </span>
     <span class="repo-text">
       <bdi class="repo-name">{repo.summary?.name ?? "No repository"}</bdi>
-      <span class="repo-host">{host ?? "Open a local repository"}</span>
+      {#if repo.summary}
+        <bdi class="repo-host" dir="ltr">{host ?? shortLocation(repo.summary.root)}</bdi>
+      {:else}
+        <span class="repo-host">Open a local repository</span>
+      {/if}
     </span>
     <Icon name="chevron" size={14} />
   </button>

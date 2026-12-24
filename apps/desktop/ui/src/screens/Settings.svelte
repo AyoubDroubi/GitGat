@@ -6,6 +6,8 @@
   import { repo } from "../lib/stores/repo.svelte";
   import { theme } from "../lib/theme.svelte";
   import type { Theme, ToolVersions } from "../lib/types";
+  // Read at build time; a test keeps it equal to the app's own version.
+  import { version } from "../../package.json";
 
   let versions = $state<ToolVersions | null>(null);
   let versionsError = $state<string | null>(null);
@@ -65,7 +67,10 @@
 
 <div class="screen">
   <header class="head">
-    <h1>Settings</h1>
+    <div class="title">
+      <h1>Settings</h1>
+      <span class="version">Barrage Gate {version}</span>
+    </div>
     <p class="sub">Barrage Gate on this computer. Nothing here is synced or sent anywhere.</p>
   </header>
 
@@ -199,6 +204,18 @@
     font-size: var(--fs-xl);
     font-weight: 700;
     letter-spacing: -0.02em;
+  }
+  .title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .version {
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+    user-select: text;
   }
   .sub {
     margin: 0;

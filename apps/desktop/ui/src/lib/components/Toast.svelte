@@ -79,7 +79,7 @@
     margin: 6px 0;
     padding: 6px 8px;
     /* Only the list scrolls: what to do next, below it, stays in view. */
-    max-height: 132px;
+    max-height: 176px;
     overflow-y: auto;
     background: var(--bg-0);
     border-radius: var(--r-xs);

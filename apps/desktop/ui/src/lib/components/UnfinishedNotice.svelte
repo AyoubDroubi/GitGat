@@ -1,6 +1,7 @@
 <script lang="ts">
   import { isRestorable, leftOverAdvice } from "../messages";
   import { changes } from "../stores/changes.svelte";
+  import { toasts } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
 
   /** `onrestore` gets the files that can be restored without losing anything. */
@@ -9,7 +10,15 @@
   const unfinished = $derived(changes.view?.unfinished ?? null);
   const files = $derived(unfinished?.files ?? []);
   const staged = $derived(new Set((changes.view?.entries ?? []).filter((e) => e.staged !== null).map((e) => e.path)));
+  const one = $derived(files.length === 1);
   const restorable = $derived(files.filter((f) => isRestorable(f) && !staged.has(f.path)).map((f) => f.path));
+
+  // This notice says it all from here on: the toast about the same files goes.
+  let arrived = true;
+  $effect(() => {
+    if (changes.view?.unfinished || changes.view?.unfinishedError) toasts.noticeShown(arrived);
+    arrived = false;
+  });
 </script>
 
 {#if unfinished}
@@ -18,12 +27,18 @@
     <div class="text">
       <strong>
         A {unfinished.operation} did not finish: {files.length}
-        {files.length === 1 ? "file is" : "files are"} not in place
+        {one ? "file is" : "files are"} not in place
       </strong>
       <span>
-        They are marked below. Committing them would undo or repeat somebody's work.
+        {one ? "It is marked below. Committing it" : "They are marked below. Committing them"} would undo or repeat somebody's
+        work.
         {leftOverAdvice(files).join(" ")}
-        {#if changes.stagedLeftOver > 0}
+        {#if restorable.length > 0}
+          If another program has {restorable.length === 1 ? "it" : "one of them"} open, close it there first.
+        {/if}
+        {#if one && changes.stagedLeftOver === 1}
+          It is staged: unstage it first.
+        {:else if changes.stagedLeftOver > 0}
           {changes.stagedLeftOver === 1 ? "1 of them is staged: unstage it" : `${changes.stagedLeftOver} of them are staged: unstage those`} first.
         {/if}
       </span>

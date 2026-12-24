@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commitLabel, formatBytes, relativeTime, splitPath } from "./format";
+import { commitLabel, formatBytes, relativeTime, remoteHost, shortLocation, splitPath } from "./format";
 
 describe("format", () => {
   it("formats byte sizes", () => {
@@ -43,4 +43,29 @@ describe("historyDate", () => {
     expect(historyDate(new Date(2026, 11, 20, 9).getTime() / 1000, now)).toBe("Dec 20");
     expect(historyDate(new Date(2025, 11, 20, 9).getTime() / 1000, now)).toBe("Dec 20, 2025");
   });
+});
+
+describe("where a repository comes from, for the sidebar", () => {
+  it.each([
+    ["https://dev.azure.com/shafaq/Game/_git/Game", "dev.azure.com · shafaq"],
+    ["git@github.com:shafaq/game.git", "github.com · shafaq"],
+    ["github.com:shafaq/game.git", "github.com · shafaq"],
+    ["ssh://git@github.com:22/shafaq/game.git", "github.com:22 · shafaq"],
+    ["D:/Trials/remote.git", null],
+    ["D:\\Trials\\remote.git", null],
+    ["file:///D:/Trials/remote.git", null],
+    ["../remote.git", null],
+    ["\\\\nas\\git\\game.git", null],
+    ["/srv/git/game.git", null],
+    [null, null],
+  ])("the host of %s", (remote, shown) => expect(remoteHost(remote)).toBe(shown));
+
+  it.each([
+    ["D:\\00_Ai\\Trials\\July\\game", "D:\\…\\July"],
+    ["D:\\Work\\Games\\game", "D:\\Work\\Games"],
+    ["D:\\game", "D:\\"],
+    ["D:/a/b/c/game", "D:/…/c"],
+    ["\\\\nas\\share\\a\\b\\game", "\\\\nas\\…\\b"],
+    ["/home/sara/work/games/game", "/…/games"],
+  ])("the folder of %s", (root, shown) => expect(shortLocation(root)).toBe(shown));
 });

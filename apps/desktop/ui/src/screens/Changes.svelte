@@ -442,12 +442,21 @@
     </h2>
     {#if restoring}
       <p>
-        They hold a version that git has, not your edits, and get the version of the checked-out branch. Files that
-        changed in the meantime are kept.
+        {#if discardTargets.length === 1}
+          It holds a version that git has, not your edits, and gets the version of the checked-out branch. If it changed
+          in the meantime, it is kept.
+        {:else}
+          They hold a version that git has, not your edits, and get the version of the checked-out branch. Files that
+          changed in the meantime are kept.
+        {/if}
       </p>
     {:else}
       {#if discardTargets.some((p) => changes.leftOver.get(p)?.state === "unknown")}
-        <p class="look">This file may hold somebody's own work. Look at it before you discard it.</p>
+        <p class="look">
+          {discardTargets.length === 1
+            ? "This file may hold somebody's own work. Look at it before you discard it."
+            : "Some of these files may hold somebody's own work. Look at each before you discard them."}
+        </p>
       {/if}
       <p>Your edits are replaced by the last committed version. This can't be undone.</p>
     {/if}

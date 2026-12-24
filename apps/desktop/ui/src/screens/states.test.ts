@@ -1,9 +1,9 @@
 // How the states of states.test.ts (stores) look on the screens.
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Toast from "../lib/components/Toast.svelte";
 import TopBar from "../lib/components/TopBar.svelte";
-import { MOCK_ROOT, mockCalls, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
+import { MOCK_ROOT, mockCalls, mockClean, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
@@ -23,6 +23,8 @@ async function openIn(which: MockGitCase | null) {
 }
 
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim();
+
+const open = (c: HTMLElement) => c.querySelector<HTMLElement>("dialog[open]");
 
 describe("a HEAD without a branch", () => {
   beforeEach(() => openIn("detached"));
@@ -85,7 +87,6 @@ describe("files with conflicts", () => {
 describe("files left by a switch or pull that did not finish", () => {
   const row = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-key="${key}"]`);
   const input = (c: HTMLElement) => c.querySelector<HTMLInputElement>('form[aria-label="Commit"] input')!;
-  const open = (c: HTMLElement) => c.querySelector<HTMLElement>("dialog[open]");
 
   it("says what stopped, how many files and what to do, and marks them", async () => {
     await openIn("switch-stopped");
@@ -190,8 +191,80 @@ describe("files left by a switch or pull that did not finish", () => {
   });
 });
 
+describe("one file left by a switch", () => {
+  it("is spoken of as one, in the notice and the dialog", async () => {
+    await openIn("switch-stopped");
+    const only = changes.view!.unfinished!.files.filter((f) => f.path.endsWith("M_Water.uasset"));
+    changes.view = { ...changes.view!, unfinished: { operation: "switch", files: only } };
+    const { container, getByRole } = render(Changes);
+    const notice = text(getByRole("status", { name: "Unfinished switch" }))!;
+    expect(notice).toContain("1 file is not in place It is marked below. Committing it would undo or repeat");
+    expect(notice).toContain("If another program has it open, close it there first.");
+    expect(notice).not.toMatch(/\b[Tt]hem\b|\b[Tt]hey\b/);
+    await fireEvent.click(getByRole("button", { name: "Restore 1 file…" }));
+    const dialog = text(open(container))!;
+    expect(dialog).toContain("It holds a version that git has");
+    expect(dialog).not.toMatch(/\b[Tt]hem\b|\b[Tt]hey\b/);
+  });
+});
+
+describe("the toast about files a switch left", () => {
+  const LONG_AFTER = 60_000;
+
+  async function failedSwitch() {
+    await openIn("switch-in-use");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await branches.switchTo("main");
+    expect(toasts.items).toHaveLength(1);
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it("goes once the files are in order, on any screen", async () => {
+    await failedSwitch();
+    await vi.advanceTimersByTimeAsync(LONG_AFTER);
+    await changes.refresh();
+    expect(toasts.items).toHaveLength(1);
+    mockClean();
+    await changes.refresh();
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("goes when the person comes to the notice in Changes", async () => {
+    await failedSwitch();
+    render(Changes);
+    await waitFor(() => expect(toasts.items).toHaveLength(0));
+  });
+
+  it("stays its usual time when the notice appears beside it", async () => {
+    await openIn("switch-in-use");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { getByRole } = render(Changes);
+    await branches.switchTo("main");
+    await waitFor(() => expect(getByRole("status", { name: "Unfinished switch" })).toBeTruthy());
+    expect(toasts.items).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("is not lost at once when no status ever lists the files", async () => {
+    await openIn("switch-in-use");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    toasts.error({ kind: "partly_updated", message: "x", files: [{ path: "a", state: "previous", isNew: false }] });
+    await changes.refresh();
+    expect(toasts.items).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("goes when another repository opens", async () => {
+    await failedSwitch();
+    changes.reset();
+    expect(toasts.items).toHaveLength(0);
+  });
+});
+
 describe("long errors", () => {
-  it("show file names as a list and stay until dismissed", async () => {
+  it("show file names as a short list and stay until dismissed", async () => {
     await openIn("switch-in-use");
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -199,11 +272,10 @@ describe("long errors", () => {
       await branches.switchTo("main");
       await vi.advanceTimersByTimeAsync(60_000);
       const items = [...container.querySelectorAll("li")];
-      expect(items).toHaveLength(11);
+      expect(items).toHaveLength(4);
       expect(text(items[0])).toMatch(/MI_CanyonRock_Weathered_01\.uasset$/);
-      expect(text(items[10])).toBe("and 4 more");
-      expect(text(container)).toContain("left by it: the same files.");
-      expect(text(container)).toContain("Close the program that has the files open first. Restore 14 left-over files.");
+      expect(text(items[3])).toBe("and 11 more");
+      expect(text(container)).toContain("Close that program, then restore the 14 files in Changes.");
       expect(container.textContent).not.toContain("`");
       await fireEvent.click(getByRole("button", { name: "Dismiss" }));
       expect(toasts.items).toHaveLength(0);

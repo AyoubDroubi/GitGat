@@ -34,7 +34,7 @@ describe("files in use", () => {
     expect(called()).toContain("history_page");
     expect(branches.blocked).toBeNull();
     expect(messages()[0]).toContain("`main` is checked out now");
-    expect(messages()[0]).toContain("and 4 more");
+    expect(messages()[0]).toContain("and 11 more. Close that program, then restore the 14 files in Changes.");
     // The list of assets joins the new local changes.
     await assets.load();
     expect(assets.head?.facets?.changed).toBe(14);
@@ -48,7 +48,7 @@ describe("files in use", () => {
     expect([...called()]).toEqual(expect.arrayContaining(["get_status", "list_branches", "head", "history_page"]));
     expect(await sync.run("pull")).toBe(false);
     expect(messages().at(-1)).toMatch(
-      /^Files left by an earlier attempt .* Restore 3 left-over files\. Delete 1 new left-over file/,
+      /^Files left by an earlier attempt are in the way of the pull\. Not in place: .* and 1 more\. Open Changes to put the 4 files in order\.$/,
     );
     // The advice followed: nothing is left, and the pull goes through.
     mockClean();

@@ -1,3 +1,4 @@
+import { leavesFiles } from "../messages";
 import type { ApiErrorData } from "../types";
 
 export type ToastTone = "error" | "info" | "success";
@@ -32,6 +33,12 @@ class ToastStore {
   private recentErrors = new Map<string, number>();
   /** Toast id → `kind|message` of the error it shows. */
   private errorKeys = new Map<number, string>();
+  /**
+   * Toasts about a switch or pull that left files. They stay while those
+   * files are there, not for a fixed time: id → when it was shown, and whether
+   * a status has listed left-over files since.
+   */
+  private leftFiles = new Map<number, { at: number; listed: boolean }>();
 
   /**
    * Shows an error's `message` (never its kind or a debug dump).
@@ -57,7 +64,54 @@ class ToastStore {
     this.recentErrors.set(key, now);
     const shown = this.items.find((t) => this.errorKeys.get(t.id) === key);
     if (shown) this.dismiss(shown.id);
-    this.errorKeys.set(this.push("error", message), key);
+    const stays = kind !== "" && leavesFiles(e as ApiErrorData);
+    const id = this.push("error", message, stays);
+    this.errorKeys.set(id, key);
+    if (stays) this.leftFiles.set(id, { at: now, listed: false });
+  }
+
+  /** Every toast shown so far has a lower id. Pass it to `filesChecked`. */
+  mark(): number {
+    return this.next;
+  }
+
+  /**
+   * A status requested at `mark` came in; `left`: it lists left-over files, or
+   * can't tell. Once they are gone, so are the toasts about them. If they were
+   * never listed, the toast is the only word of the failure: it gets the usual time.
+   */
+  filesChecked(mark: number, left: boolean): void {
+    for (const [id, state] of this.leftFiles) {
+      if (id >= mark) continue;
+      if (left) state.listed = true;
+      else if (state.listed) this.dismiss(id);
+      else this.expire(id, state.at);
+    }
+  }
+
+  /**
+   * Changes shows the notice about the files. `now`: the person just came to
+   * it. Otherwise it appeared beside the toast, which stays its usual time.
+   */
+  noticeShown(now: boolean): void {
+    for (const [id, state] of this.leftFiles) {
+      if (now) this.dismiss(id);
+      else this.expire(id, state.at);
+    }
+  }
+
+  /** Another repository is open: what was left in the one before is not its concern. */
+  dismissLeftFiles(): void {
+    for (const id of this.leftFiles.keys()) this.dismiss(id);
+  }
+
+  private expire(id: number, shownAt: number): void {
+    if (this.timers.has(id)) return;
+    const rest = Math.max(0, shownAt + LIFETIME_MS.error - Date.now());
+    this.timers.set(
+      id,
+      setTimeout(() => this.dismiss(id), rest),
+    );
   }
 
   info(message: string): void {
@@ -73,6 +127,7 @@ class ToastStore {
     if (t) clearTimeout(t);
     this.timers.delete(id);
     this.errorKeys.delete(id);
+    this.leftFiles.delete(id);
     this.items = this.items.filter((x) => x.id !== id);
   }
 
@@ -81,15 +136,16 @@ class ToastStore {
     this.timers.clear();
     this.recentErrors.clear();
     this.errorKeys.clear();
+    this.leftFiles.clear();
     this.items = [];
   }
 
-  private push(tone: ToastTone, message: string): number {
+  private push(tone: ToastTone, message: string, stays = false): number {
     const id = this.next++;
     // Keep the newest few; an error storm must not fill the screen.
     for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
     this.items = [...this.items, { id, tone, message }];
-    if (tone !== "error" || message.length <= LONG_MESSAGE) {
+    if (!stays && (tone !== "error" || message.length <= LONG_MESSAGE)) {
       this.timers.set(
         id,
         setTimeout(() => this.dismiss(id), LIFETIME_MS[tone]),

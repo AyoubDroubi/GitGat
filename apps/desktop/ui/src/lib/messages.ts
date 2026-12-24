@@ -36,7 +36,8 @@ export function leftOverAdvice(files: AffectedFile[]): string[] {
   const remove = files.filter((f) => isLeftOver(f) && f.isNew).length;
   const steps: string[] = [];
   if (files.some((f) => f.state === "inUse")) {
-    steps.push("Close the program that has the files open, then try again.");
+    const open = files.filter((f) => f.state === "inUse").length;
+    steps.push(`Close the program that has the ${open === 1 ? "file" : "files"} open, then try again.`);
   }
   if (restore > 0) steps.push(`Restore ${count(restore, "left-over file", "left-over files")}.`);
   if (remove > 0) steps.push(`Delete ${count(remove, "new left-over file", "new left-over files")} in the folder yourself.`);
@@ -50,22 +51,52 @@ export function leftOverAdvice(files: AffectedFile[]): string[] {
   return steps;
 }
 
-/** The next step after `files_in_use` and `partly_updated`. */
-function afterStopped(err: ApiErrorData): string {
-  const files = err.files ?? [];
-  const steps = leftOverAdvice(files);
-  if (err.kind === "files_in_use" && !files.some((f) => f.state === "inUse")) {
-    steps.unshift("Close the program that has the files open first.");
-  }
-  if (files.some((f) => f.state !== "inUse")) steps.push("Changes shows these files.");
-  else if (steps.length === 0) steps.push("Look at the files in Changes first.");
-  return steps.join(" ");
-}
+const isStopped = (err: ApiErrorData): boolean => err.kind === "files_in_use" || err.kind === "partly_updated";
+
+/** A switch or pull stopped and left files that Changes lists until they are in order. */
+export const leavesFiles = (err: ApiErrorData): boolean =>
+  isStopped(err) && (err.files ?? []).some((f) => f.state !== "inUse");
 
 /** The backend's text as a sentence of its own, followed by `next`. */
 function withNext(message: string, next: string): string {
-  const text = message.trim().replace(/\.$/, "");
+  const text = message.trim().replace(/[.:]$/, "");
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}. ${next}`;
+}
+
+/** A toast names this many files; Changes shows them all. */
+const NAMED = 3;
+
+function nameSome(names: string[], more = 0): string {
+  const rest = names.length - NAMED + more;
+  return names.slice(0, NAMED).map((n) => `\`${n}\``).join(", ") + (rest > 0 ? ` and ${rest} more` : "");
+}
+
+/** Where the backend's text goes on to name files and explain them. */
+const FILES_FOLLOW = / (?=git could not replace or remove |Not your changes, but left by it: |Changed too, )/;
+const HELD = /git could not replace or remove ((?:`[^`]+`(?:, )?)+)(?: and (\d+) more)?/;
+
+/** After `files_in_use` and `partly_updated`: what happened, which files, and one next step. */
+function stoppedMessage(err: ApiErrorData): string {
+  const files = err.files ?? [];
+  if (files.length === 0) return withNext(err.message, "Look at the files in Changes first.");
+  const left = files.filter((f) => f.state !== "inUse");
+
+  const told = HELD.exec(err.message);
+  const held = told
+    ? nameSome([...told[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]), Number(told[2] ?? 0))
+    : nameSome(files.filter((f) => f.state === "inUse").map((f) => f.path));
+  const which = held ? `Probably open in another program: ${held}.` : `Not in place: ${nameSome(left.map((f) => f.path))}.`;
+
+  const one = left.length === 1;
+  let step = "try again";
+  if (left.some((f) => f.state === "unknown")) {
+    step = `open Changes and look at ${one ? "it" : "each file"} before you change it`;
+  } else if (left.length > 0) {
+    const them = one ? "the file" : `the ${left.length} files`;
+    step = left.every(isRestorable) ? `restore ${them} in Changes` : `open Changes to put ${them} in order`;
+  }
+  const next = held ? `Close that program, then ${step}.` : `${step.charAt(0).toUpperCase()}${step.slice(1)}.`;
+  return withNext(err.message.split(FILES_FOLLOW)[0], `${which} ${next}`);
 }
 
 /** `busy` names the running operation of this app; `busy_elsewhere` (another program) says so itself. */
@@ -80,15 +111,15 @@ function busyMessage(message: string): string {
 /** The text to show for `err`: a known kind's own message, else the backend's. */
 export function friendlyMessage(err: ApiErrorData): string {
   if (err.kind === "busy") return busyMessage(err.message);
-  const stopped = err.kind === "files_in_use" || err.kind === "partly_updated";
-  const next = stopped ? afterStopped(err) : KIND_NEXT[err.kind];
+  if (isStopped(err)) return stoppedMessage(err);
+  const next = KIND_NEXT[err.kind];
   if (next) return withNext(err.message, next);
   return KIND_MESSAGE[err.kind] ?? err.message;
 }
 
 /** `err` with its message replaced by [`friendlyMessage`] (for `toasts.error`). */
 export function friendly(err: ApiErrorData): ApiErrorData {
-  return { kind: err.kind, message: friendlyMessage(err) };
+  return { ...err, message: friendlyMessage(err) };
 }
 
 export type MessagePart =

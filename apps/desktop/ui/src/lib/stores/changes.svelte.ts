@@ -106,6 +106,7 @@ class ChangesStore {
   }
 
   reset(): void {
+    toasts.dismissLeftFiles();
     this.view = null;
     this.generation = 0;
     this.epoch++;
@@ -173,6 +174,7 @@ class ChangesStore {
   private async fetchStatus(): Promise<void> {
     const epoch = this.epoch;
     const at = ++this.requested;
+    const shownBefore = toasts.mark();
     this.loading = true;
     const stale = () => epoch !== this.epoch || at < this.acceptedAt;
     try {
@@ -180,6 +182,7 @@ class ChangesStore {
       if (stale() || !this.accept(view)) return;
       this.acceptedAt = at;
       this.error = null;
+      toasts.filesChecked(shownBefore, view.unfinished !== null || view.unfinishedError !== null);
       this.reconcileSelection();
       this.reloadDiffAfterRefresh();
     } catch (e) {

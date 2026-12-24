@@ -16,16 +16,18 @@
 
   /** Lanes beyond this many are clipped (the column would crowd the message). */
   const MAX_LANES = 9;
+  /** Names up to this long ("main", "v0.3.0") are never cut: little would be left. */
+  const SHORT_REF = 8;
 
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void } | undefined = $state();
   let diffMode = $state<DiffMode>("unified");
 
+  /** As wide as its lanes, and never narrower than its heading. */
   const graphWidth = $derived(
-    Math.max(120, Math.min(laneX(MAX_LANES - 1) + 20, laneX(history.lanes - 1) + 20)),
+    Math.max(64, Math.min(laneX(MAX_LANES - 1) + 20, laneX(history.lanes - 1) + 20)),
   );
-  const columns = $derived(`${graphWidth}px minmax(0, 1fr) 160px 110px 90px`);
   const countLabel = $derived(
     history.loaded
       ? `All branches · ${history.rows.length.toLocaleString("en-US")}${history.hasMore ? "+" : ""} commits`
@@ -94,8 +96,8 @@
 
     <div class="panes">
       <section class="commits" aria-label="Commits">
-        <div class="columns" style:grid-template-columns={columns} aria-hidden="true">
-          <span>Graph</span><span>Message</span><span>Author</span><span>Date</span><span>Commit</span>
+        <div class="columns" aria-hidden="true">
+          <span style:width="{graphWidth}px">Graph</span><span>Message</span><span>Author</span><span>Date</span><span class="hash">Commit</span>
         </div>
 
         {#if history.error && !history.loaded}
@@ -142,16 +144,21 @@
                 <button
                   type="button"
                   class={["row", history.selectedIndex === i && "selected"]}
-                  style:grid-template-columns={columns}
                   data-row-button
                   data-index={i}
                   aria-current={history.selectedIndex === i ? "true" : undefined}
                   aria-label={rowLabel(r)}
                   onclick={() => history.select(i)}
                 >
-                  <span></span>
+                  <span style:width="{graphWidth}px"></span>
                   <span class="message">
-                    {#each r.refs as ref (ref.kind + ref.name)}<RefChip label={ref} />{/each}
+                    {#if r.refs.length > 0}
+                      <span class="refs">
+                        {#each r.refs as ref (ref.kind + ref.name)}
+                          <span class={["ref", ref.name.length <= SHORT_REF && "whole"]}><RefChip label={ref} /></span>
+                        {/each}
+                      </span>
+                    {/if}
                     <bdi class="summary">{r.summary}</bdi>
                   </span>
                   <bdi class="author">{r.authorName}</bdi>
@@ -221,6 +228,7 @@
     min-height: 0;
   }
   .commits {
+    container-type: inline-size;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -228,8 +236,24 @@
     border-right: 1px solid var(--line);
     background: var(--bg-0);
   }
-  .columns {
+  /* The message takes all the room the others leave. */
+  .columns,
+  .row {
     display: grid;
+    grid-template-columns: auto minmax(0, 1fr) 110px 84px 60px;
+    column-gap: 12px;
+  }
+  /* A small window: the id is also in the details, the message is not worth cutting for it. */
+  @container (max-width: 640px) {
+    .columns,
+    .row {
+      grid-template-columns: auto minmax(0, 1fr) 90px 80px;
+    }
+    .hash {
+      display: none;
+    }
+  }
+  .columns {
     padding: 10px 20px;
     font-size: var(--fs-xs);
     font-weight: 700;
@@ -253,7 +277,6 @@
     min-height: 0;
   }
   .row {
-    display: grid;
     align-items: center;
     width: 100%;
     height: 44px;
@@ -287,7 +310,29 @@
     align-items: center;
     min-width: 0;
   }
+  /* Branch names give way before they push the message out. */
+  .refs {
+    display: flex;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+  }
+  .ref {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 32px;
+  }
+  .ref.whole {
+    flex-shrink: 0;
+  }
+  .ref :global(.chip) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
   .summary {
+    flex: 1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -301,10 +346,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    padding-right: 8px;
   }
   .date,
-  .hash {
+  .row .hash {
     color: var(--fg-2);
     white-space: nowrap;
   }
@@ -316,7 +360,7 @@
     border-top: 1px solid var(--line);
   }
   .details {
-    width: 400px;
+    width: clamp(300px, 25vw, 400px);
     flex: none;
     display: flex;
     flex-direction: column;

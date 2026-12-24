@@ -24,12 +24,12 @@ describe("messages for failures that need a next step", () => {
   it("say what to do, after the names the backend gives", () => {
     const shown = friendlyMessage({
       kind: "files_in_use",
-      message: "the pull stopped half way: git could not replace `a.uasset`, probably open in another program.",
+      message: "the pull stopped half way. git could not replace or remove `a.uasset`, probably open in another program.",
       files: [{ path: "a.uasset", state: "previous", isNew: false }],
     });
     expect(shown).toBe(
-      "The pull stopped half way: git could not replace `a.uasset`, probably open in another program. " +
-        "Close the program that has the files open first. Restore 1 left-over file. Changes shows these files.",
+      "The pull stopped half way. Probably open in another program: `a.uasset`. " +
+        "Close that program, then restore the file in Changes.",
     );
     const next = (kind: string) => friendlyMessage({ kind, message: "`x` is so" });
     expect(next("partly_updated")).toBe("`x` is so. Look at the files in Changes first.");
@@ -67,8 +67,55 @@ describe("advice about files a switch or pull left", () => {
 
   it("a file that is only in use: close the program and try again", () => {
     expect(friendlyMessage({ kind: "files_in_use", message: "x", files: [file("inUse")] })).toBe(
-      "X. Close the program that has the files open, then try again.",
+      "X. Probably open in another program: `a`. Close that program, then try again.",
     );
+  });
+});
+
+describe("a switch or pull that stopped", () => {
+  const named = (path: string, state: FileState, isNew = false): AffectedFile => ({ path, state, isNew });
+  const state = "`main` is checked out now, but not every file is in place.";
+
+  it("says what happened, names each file once, and gives one next step", () => {
+    const shown = friendlyMessage({
+      kind: "files_in_use",
+      message:
+        `${state} git could not replace or remove \`BP_Door.uasset\`, probably open in another program.` +
+        " Not your changes, but left by it: `BP_Door.uasset`. Committing them would undo or repeat somebody's work.",
+      files: [named("BP_Door.uasset", "previous")],
+    });
+    expect(shown).toBe(
+      `${state} Probably open in another program: \`BP_Door.uasset\`. Close that program, then restore the file in Changes.`,
+    );
+  });
+
+  it("names three files at most and counts the rest", () => {
+    const files = ["a", "b", "c", "d", "e"].map((p) => named(p, "previous"));
+    const shown = friendlyMessage({
+      kind: "files_in_use",
+      message: `${state} git could not replace or remove \`a\`, \`b\`, \`c\`, \`d\` and 1 more, probably open in another program.`,
+      files,
+    });
+    expect(shown).toContain("program: `a`, `b`, `c` and 2 more. Close that program, then restore the 5 files in Changes.");
+  });
+
+  it("names the file that is held, not those left, when they differ", () => {
+    const shown = friendlyMessage({
+      kind: "files_in_use",
+      message: `${state} git could not replace or remove \`held\`, probably open in another program. Not your changes, but left by it: \`new\`.`,
+      files: [named("new", "incoming", true), named("held", "inUse")],
+    });
+    expect(shown).toContain("program: `held`. Close that program, then open Changes to put the file in order.");
+    expect(shown).not.toContain("`new`");
+  });
+
+  it("keeps git's own reason when no file is held", () => {
+    const shown = friendlyMessage({
+      kind: "partly_updated",
+      message: `${state} git said: No space left on device Not your changes, but left by it: \`a\`.`,
+      files: [named("a", "previous")],
+    });
+    expect(shown).toBe(`${state} git said: No space left on device. Not in place: \`a\`. Restore the file in Changes.`);
   });
 });
 

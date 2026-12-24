@@ -1,11 +1,16 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
+import pkg from "../../package.json";
 import { MOCK_ROOT, mockCalls, mockToolVersions, resetMock } from "../lib/mock";
 import { repo } from "../lib/stores/repo.svelte";
 import { theme } from "../lib/theme.svelte";
 import Settings from "./Settings.svelte";
 
 describe("Settings screen", () => {
+  it("shows the version of the app", () => {
+    expect(render(Settings).getByText(`Barrage Gate ${pkg.version}`)).toBeTruthy();
+  });
+
   beforeEach(async () => {
     resetMock();
     theme.apply("dark");
