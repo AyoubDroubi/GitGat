@@ -126,6 +126,7 @@ describe("index.lock left behind", () => {
     for (const name of ["Stage file", "Discard", "Stage all", "Unstage all", "Restore 2 files…", "Pull"]) {
       expect(off(getByRole("button", { name })), name).toBe(true);
     }
+    for (const name of ["Stage file", "Stage all"]) expect(getByRole("button", { name }).title).toContain("index.lock");
     for (const name of ["Fetch", "Push 2"]) expect(off(getByRole("button", { name })), name).toBe(false);
     await fireEvent.input(container.querySelector('form[aria-label="Commit"] input')!, { target: { value: "x" } });
     expect(off(getByRole("button", { name: /^Commit 3 files/ }))).toBe(true);

@@ -343,7 +343,7 @@
                         type="button"
                         class="link"
                         disabled={changes.busy || changes.gitLocked}
-                        title={item.side === "unstaged" && changes.conflicts > 0
+                        title={changes.gitLocked ? LOCKED : item.side === "unstaged" && changes.conflicts > 0
                           ? "Files with conflicts are left out"
                           : undefined}
                         onclick={() => stageAll(item.side)}
@@ -464,6 +464,7 @@
                   type="button"
                   class="action"
                   disabled={changes.busy || !!(selectedEntry && blocked(selectedEntry, "unstaged"))}
+                  title={changes.gitLocked ? LOCKED : undefined}
                   onclick={() => changes.selected && void changes.stage([changes.selected.path])}>Stage file</button
                 >{/if}
                 <button
@@ -883,6 +884,11 @@
     background: transparent;
     border-color: color-mix(in srgb, var(--err) 40%, transparent);
     color: var(--err);
+  }
+  .danger:disabled,
+  .link:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .danger-solid {
     background: var(--err);

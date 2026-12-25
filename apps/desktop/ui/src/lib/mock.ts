@@ -801,12 +801,13 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
 
   file_diff(args) {
-    repoOrFail();
+    const e = repoOrFail().entries.find((x) => x.path === args.path);
+    const isNew = e?.unstaged === "?" || e?.staged === "A";
     const path = str(args, "path");
     const kind: FileDiff["kind"] =
       DIFFS[path] ??
       (/\.(uasset|umap)$/.test(path)
-        ? { type: "binary", oldSize: 1_310_720, newSize: 1_335_296, isLfs: true }
+        ? { type: "binary", oldSize: isNew ? null : 1_310_720, newSize: 1_335_296, isLfs: true }
         : { type: "text", truncated: false, hunks: [] });
     return { path, kind: clone(kind) } satisfies FileDiff;
   },
