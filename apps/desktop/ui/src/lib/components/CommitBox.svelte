@@ -6,12 +6,15 @@
     stagedCount,
     branch,
     busy = false,
+    blocked = null,
     oncommit,
     status,
   }: {
     stagedCount: number;
     branch: string | null;
     busy?: boolean;
+    /** Why nothing can be committed now (the button title). */
+    blocked?: string | null;
     /** Receives the full message; resolve `true` to clear the fields. */
     oncommit: (message: string) => Promise<boolean> | boolean | void;
     /** Optional line above the button (lock summary later). */
@@ -22,11 +25,11 @@
   let description = $state("");
   let summaryInput: HTMLInputElement | undefined = $state();
 
-  const canCommit = $derived(stagedCount > 0 && summary.trim().length > 0 && !busy);
+  const canCommit = $derived(stagedCount > 0 && summary.trim().length > 0 && !busy && !blocked);
   const label = $derived(commitLabel(stagedCount, branch));
 
   async function submit() {
-    if (stagedCount === 0 || busy) return;
+    if (stagedCount === 0 || busy || blocked) return;
     if (!summary.trim()) {
       summaryInput?.focus();
       return;
@@ -77,7 +80,7 @@
     <textarea bind:value={description} rows="2" placeholder="Optional"></textarea>
   </label>
   {@render status?.()}
-  <button type="submit" class="commit" disabled={!canCommit} title="Ctrl+Enter">
+  <button type="submit" class="commit" disabled={!canCommit} title={blocked ?? "Ctrl+Enter"}>
     {busy ? "Committing…" : label}
   </button>
 </form>

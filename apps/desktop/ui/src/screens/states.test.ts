@@ -93,8 +93,9 @@ describe("files left by a switch or pull that did not finish", () => {
     const { container, getByRole } = render(Changes);
     const notice = text(getByRole("status", { name: "Unfinished switch" }))!;
     expect(notice).toContain("A switch did not finish: 5 files are not in place");
-    expect(notice).toContain("Restore 3 left-over files. Delete 1 new left-over file in the folder yourself.");
-    expect(notice).toContain("1 of them is staged: unstage it first.");
+    expect(notice).toContain("Restore 2 left-over files.");
+    expect(notice).toContain("Delete 1 new left-over file in the folder yourself.");
+    expect(notice).toContain("Unstage 1 file first: M_Sand.uasset.");
     expect(notice).toContain("1 file may hold somebody's own work: look at it");
     expect(text(row(container, "unstaged:Content/Materials/M_Water.uasset"))).toContain("Left over");
     expect(text(row(container, "unstaged:Content/Audio/A_River.uasset"))).toContain("Check first");

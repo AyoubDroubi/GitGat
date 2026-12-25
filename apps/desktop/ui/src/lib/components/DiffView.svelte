@@ -69,6 +69,7 @@
     onshowfull,
     actions,
     notice,
+    instead,
   }: {
     diff: FileDiff | null;
     /** Header path while no diff is loaded yet. */
@@ -81,6 +82,8 @@
     actions?: Snippet;
     /** Card shown above the diff (e.g. a teammate's lock). */
     notice?: Snippet;
+    /** Shown where the diff would be, for a file that has none. */
+    instead?: Snippet;
   } = $props();
 
   const ROW = 22;
@@ -133,7 +136,9 @@
     <div class="notice-slot">{@render notice()}</div>
   {/if}
 
-  {#if !diff}
+  {#if instead}
+    {@render instead()}
+  {:else if !diff}
     <p class="placeholder">{loading ? "Loading diff…" : "Select a file to see its changes."}</p>
   {:else if binary}
     <div class="binary-card" tabindex="-1" data-focus-target>

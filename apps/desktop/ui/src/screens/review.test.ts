@@ -1,0 +1,253 @@
+// What the design review of 2026-12-25 found on the screens.
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import SyncButtons from "../lib/components/SyncButtons.svelte";
+import Toast from "../lib/components/Toast.svelte";
+import TopBar from "../lib/components/TopBar.svelte";
+import { MOCK_ROOT, failMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
+import type { MockGitCase } from "../lib/mock";
+import { route } from "../lib/route.svelte";
+import { assets } from "../lib/stores/assets.svelte";
+import { branches } from "../lib/stores/branches.svelte";
+import { changes } from "../lib/stores/changes.svelte";
+import { repo } from "../lib/stores/repo.svelte";
+import { sync } from "../lib/stores/sync.svelte";
+import { toasts } from "../lib/stores/toast.svelte";
+import Assets from "./Assets.svelte";
+import Branches from "./Branches.svelte";
+import Changes from "./Changes.svelte";
+
+async function openIn(which: MockGitCase | null) {
+  resetMock();
+  toasts.clear();
+  changes.filter = "";
+  mockGitCase(which);
+  await repo.open(MOCK_ROOT);
+  await Promise.all([changes.refresh(), repo.refreshHead(), branches.refresh()]);
+}
+
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const open = (c: HTMLElement) => c.querySelector<HTMLElement>("dialog[open]");
+const off = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
+const staged = () => mockCalls.filter((c) => c.command === "stage_paths").map((c) => c.args.paths);
+const row = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-key="unstaged:${path}"]`)!;
+
+afterEach(() => route.go("changes"));
+
+const INI = "Config/DefaultGame.ini";
+const MAP = "Content/Maps/L_Forest.umap";
+
+describe("a file with a conflict", () => {
+  beforeEach(() => openIn("conflicts"));
+
+  it("says so in place of a diff, which git has in another form", async () => {
+    mockCalls.length = 0;
+    changes.select({ path: INI, side: "unstaged" });
+    const { getByRole, queryByRole } = render(Changes);
+    const pane = getByRole("region", { name: "Diff" });
+    expect(text(pane)).toContain("This file has a conflict");
+    expect(text(pane)).not.toMatch(/No line changes|Select a file/);
+    await changes.refresh();
+    expect(mockCalls.filter((c) => c.command === "file_diff" && c.args.path === INI)).toEqual([]);
+    expect(queryByRole("button", { name: "Stage file" })).toBeNull();
+    // git refuses to discard a file in this state.
+    expect(off(getByRole("button", { name: "Discard" }))).toBe(true);
+  });
+
+  it("is marked as resolved only after a question", async () => {
+    changes.select({ path: INI, side: "unstaged" });
+    const { container, getByRole } = render(Changes);
+    mockCalls.length = 0;
+    await fireEvent.click(getByRole("button", { name: "Mark as resolved…" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    expect(text(open(container))).toContain("Mark DefaultGame.ini as resolved?");
+    expect(text(open(container))).toContain("<<<<<<<");
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+    await fireEvent.click(within(open(container)!).getByRole("button", { name: "Cancel" }));
+    expect(staged()).toEqual([]);
+    await fireEvent.click(getByRole("button", { name: "Mark as resolved…" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    await fireEvent.click(within(open(container)!).getByRole("button", { name: "Mark as resolved" }));
+    await waitFor(() => expect(staged()).toEqual([[INI]]));
+  });
+
+  it("of an Unreal asset keeps the version in the folder, and says that", async () => {
+    changes.select({ path: MAP, side: "unstaged" });
+    const { container, getByRole } = render(Changes);
+    await fireEvent.click(getByRole("button", { name: "Mark as resolved…" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    expect(text(open(container))).toContain("The version now in the folder is the one that will be kept.");
+    expect(text(open(container))).not.toContain("<<<<<<<");
+  });
+
+  it("that is gone from the folder would be deleted, and says that", async () => {
+    changes.view!.entries.find((e) => e.path === MAP)!.worktreeStamp = null;
+    changes.select({ path: MAP, side: "unstaged" });
+    const { container, getByRole } = render(Changes);
+    await fireEvent.click(getByRole("button", { name: "Mark as resolved…" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    expect(text(open(container))).toContain("It is not in the folder: marking it as resolved deletes it.");
+  });
+
+  it("asks from the keyboard and the checkbox too", async () => {
+    const { container, getByRole } = render(Changes);
+    mockCalls.length = 0;
+    await fireEvent.click(within(row(container, INI)).getByRole("checkbox", { name: "Mark DefaultGame.ini as resolved" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    await fireEvent.click(within(open(container)!).getByRole("button", { name: "Cancel" }));
+    const button = within(row(container, INI)).getByRole("button");
+    await fireEvent.keyDown(button, { key: " " });
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    expect(staged()).toEqual([]);
+    expect(getByRole("button", { name: "Stage all" })).toBeTruthy();
+  });
+
+  it("is not marked once it was resolved elsewhere while the question was open", async () => {
+    changes.select({ path: INI, side: "unstaged" });
+    const { container, getByRole } = render(Changes);
+    await fireEvent.click(getByRole("button", { name: "Mark as resolved…" }));
+    await waitFor(() => expect(open(container)).not.toBeNull());
+    await repo.open(MOCK_ROOT);
+    await waitFor(() => expect(open(container)).toBeNull());
+    expect(staged()).toEqual([]);
+  });
+});
+
+describe("index.lock left behind", () => {
+  async function locked() {
+    await openIn("switch-stopped");
+    changes.view = { ...changes.view!, unfinished: { ...changes.view!.unfinished!, indexLockLeft: true } };
+  }
+
+  it("closes what git would refuse, and leaves Fetch and Push", async () => {
+    await locked();
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    const { container, getByRole } = render(Changes);
+    for (const name of ["Stage file", "Discard", "Stage all", "Unstage all", "Restore 2 files…", "Pull"]) {
+      expect(off(getByRole("button", { name })), name).toBe(true);
+    }
+    for (const name of ["Fetch", "Push 2"]) expect(off(getByRole("button", { name })), name).toBe(false);
+    await fireEvent.input(container.querySelector('form[aria-label="Commit"] input')!, { target: { value: "x" } });
+    expect(off(getByRole("button", { name: /^Commit 3 files/ }))).toBe(true);
+    mockCalls.length = 0;
+    await fireEvent.submit(getByRole("form", { name: "Commit" }));
+    await fireEvent.keyDown(within(row(container, "Config/DefaultEngine.ini")).getByRole("button"), { key: " " });
+    expect(mockCalls.filter((c) => /commit$|stage/.test(c.command))).toEqual([]);
+    expect(getByRole("button", { name: "Pull" }).title).toContain("index.lock");
+  });
+
+  it("closes Switch in Branches", async () => {
+    await locked();
+    const { container } = render(Branches);
+    const main = await waitFor(() => container.querySelector<HTMLElement>('[data-branch="main"]')!);
+    expect(off(within(main).getByRole("button", { name: "Switch" }))).toBe(true);
+    mockCalls.length = 0;
+    await fireEvent.keyDown(main.querySelector("[data-row-button]")!, { key: "Enter" });
+    expect(mockCalls.filter((c) => c.command === "switch_branch")).toEqual([]);
+  });
+
+  it("names the folder, and looks again on request", async () => {
+    await locked();
+    const { getByRole, queryByText } = render(Changes);
+    const notice = getByRole("status", { name: "Unfinished switch" });
+    expect(text(notice)).toContain(repo.summary!.root);
+    await fireEvent.click(within(notice).getByRole("button", { name: "Check again" }));
+    // The mock's own status has no lock left.
+    await waitFor(() => expect(queryByText(/index\.lock/)).toBeNull());
+    expect(off(getByRole("button", { name: "Stage all" }))).toBe(false);
+  });
+});
+
+describe("what to do about left-over files", () => {
+  beforeEach(() => openIn("switch-stopped"));
+
+  it("is a list in order, and counts what the button restores", () => {
+    const { getByRole } = render(Changes);
+    const steps = within(getByRole("status", { name: "Unfinished switch" })).getAllByRole("listitem").map(text);
+    expect(steps).toEqual([
+      "Unstage 1 file first: M_Sand.uasset.",
+      "Restore 2 left-over files. If another program has one of them open, close it there first.",
+      "Delete 1 new left-over file in the folder yourself.",
+      "1 file may hold somebody's own work: look at it before you change it.",
+    ]);
+  });
+
+  it("is said beside the file itself", async () => {
+    const { getByRole } = render(Changes);
+    const pane = () => text(getByRole("region", { name: "Diff" }));
+    changes.select({ path: "Content/Materials/M_Water.uasset", side: "unstaged" });
+    await waitFor(() => expect(pane()).toContain("Left over from a switch that did not finish. Restore it."));
+    await waitFor(() => expect(pane()).toContain("Binary file"));
+    changes.select({ path: MAP, side: "unstaged" });
+    await waitFor(() => expect(pane()).toContain("It is new: delete it in the folder yourself."));
+    changes.select({ path: "Content/Audio/A_River.uasset", side: "unstaged" });
+    await waitFor(() => expect(pane()).toContain("It may hold somebody's own work: look at it before you change it."));
+    changes.select({ path: "Content/Materials/M_Sand.uasset", side: "staged" });
+    await waitFor(() => expect(pane()).toContain("It is staged: unstage it, then restore it."));
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    await waitFor(() => expect(pane()).not.toContain("Left over from"));
+  });
+});
+
+describe("the message about files a pull left", () => {
+  it("has a button to Changes everywhere else", async () => {
+    await openIn("pull-in-use");
+    route.go("history");
+    await sync.run("pull");
+    const { getByRole, queryByRole } = render(Toast);
+    await fireEvent.click(getByRole("button", { name: "Open Changes" }));
+    expect(route.current).toBe("changes");
+    await waitFor(() => expect(queryByRole("button", { name: "Open Changes" })).toBeNull());
+  });
+
+  it("other errors have none", async () => {
+    await openIn(null);
+    route.go("history");
+    toasts.error({ kind: "process", message: "x" });
+    expect(render(Toast).queryByRole("button", { name: "Open Changes" })).toBeNull();
+  });
+});
+
+describe("rows of Assets that could not be read", () => {
+  it("say so, without the inner reason", async () => {
+    await openIn(null);
+    await assets.load();
+    const { container, queryByText, getAllByText } = render(Assets);
+    failMock("assets_page", { kind: "internal", message: "background task failed: task 214 panicked" });
+    const list = container.querySelector<HTMLElement>(".viewport")!;
+    list.scrollTop = 20_000;
+    await fireEvent.scroll(list);
+    await waitFor(() => expect(text(container)).toContain("These rows couldn't be read"));
+    expect(text(container)).not.toContain("panicked");
+    await waitFor(() => expect(getAllByText("Not read").length).toBeGreaterThan(0));
+    expect(queryByText("Reading…")).toBeNull();
+  });
+});
+
+describe("Branches", () => {
+  it("says that the counts are from the last fetch", async () => {
+    await openIn(null);
+    const { container } = render(Branches);
+    expect(text(container)).toContain("Not fetched yet this session: ahead and behind are from the last fetch");
+    expect(render(TopBar).getAllByTitle("As of the last fetch").length).toBeGreaterThan(0);
+  });
+
+  it("has one main button when the list can't be read", async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    // Opening reads the branches too, for the top bar.
+    await waitFor(() => expect(repo.head).not.toBeNull());
+    branches.reset();
+    failMock("list_branches", { kind: "gix", message: "packed-refs is corrupt" });
+    const { getByRole } = render(Branches);
+    await waitFor(() => expect(getByRole("button", { name: "Try again" })).toBeTruthy());
+    expect(getByRole("button", { name: "New branch" }).className).not.toContain("primary");
+  });
+});
+
+describe("Sync buttons", () => {
+  it("offer Pull while nothing was left", async () => {
+    await openIn(null);
+    expect(off(render(SyncButtons).getByRole("button", { name: "Pull" }))).toBe(false);
+  });
+});

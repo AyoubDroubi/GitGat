@@ -1,5 +1,6 @@
 <script lang="ts">
   import { branches } from "../stores/branches.svelte";
+  import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
   import { RUNNING_LABEL, sync } from "../stores/sync.svelte";
   import type { SyncOp } from "../stores/sync.svelte";
@@ -13,7 +14,9 @@
 
   /** Why Pull cannot run on this branch (shown as the button title). */
   const pullBlocked = $derived(
-    !head
+    changes.gitLocked
+      ? "git can't pull until the file index.lock is gone: see Changes"
+      : !head
       ? repo.summary?.detachedAt
         ? "No branch is checked out: switch to one to pull"
         : "This branch has no commits yet"

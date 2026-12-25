@@ -10,6 +10,8 @@
     last: boolean;
     /** Sync or a branch operation is running: actions are disabled. */
     disabled: boolean;
+    /** The same for Switch and Check out, which also change the folder. */
+    switchDisabled: boolean;
     /** Enter on the row: Switch (local) or Check out (remote). */
     onactivate: () => void;
   } & (
@@ -96,7 +98,7 @@
         <button
           type="button"
           class="btn"
-          disabled={props.disabled}
+          disabled={props.switchDisabled}
           onclick={() => props.kind === "local" && props.onswitch()}>Switch</button
         >
       {/if}
@@ -121,7 +123,7 @@
       <button
         type="button"
         class="btn"
-        disabled={props.disabled}
+        disabled={props.switchDisabled}
         onclick={() => props.kind === "remote" && props.oncheckout()}>Check out</button
       >
     </span>

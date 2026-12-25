@@ -1,6 +1,8 @@
 <script lang="ts">
   import { isRestorable, leftOverAdvice } from "../messages";
+  import { splitPath } from "../format";
   import { changes } from "../stores/changes.svelte";
+  import { repo } from "../stores/repo.svelte";
   import { toasts } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
 
@@ -12,6 +14,19 @@
   const staged = $derived(new Set((changes.view?.entries ?? []).filter((e) => e.staged !== null).map((e) => e.path)));
   const one = $derived(files.length === 1);
   const restorable = $derived(files.filter((f) => isRestorable(f) && !staged.has(f.path)).map((f) => f.path));
+
+  /** In the order to do them. A staged file has to be unstaged before anything else. */
+  const steps = $derived.by(() => {
+    const inIndex = files.filter((f) => staged.has(f.path));
+    const out: string[] = [];
+    if (inIndex.length === 1) out.push(`Unstage 1 file first: ${splitPath(inIndex[0].path).name}.`);
+    else if (inIndex.length > 1) out.push(`Unstage ${inIndex.length} files first.`);
+    for (const step of leftOverAdvice(files.filter((f) => !staged.has(f.path)))) {
+      const held = restorable.length === 1 ? "it" : "one of them";
+      out.push(step.startsWith("Restore ") ? `${step} If another program has ${held} open, close it there first.` : step);
+    }
+    return out;
+  });
 
   // This notice says it all from here on: the toast about the same files goes.
   let arrived = true;
@@ -31,25 +46,25 @@
       </strong>
       {#if unfinished.indexLockLeft}
         <span>
-          It left the file index.lock in the .git folder, and git changes nothing until that is gone. If no other git
-          program is running, delete it.
+          It left the file index.lock in the .git folder of <bdi class="mono" dir="ltr">{repo.summary?.root}</bdi>. Until
+          that is gone, git can't stage, commit, pull or switch. If no other git program is running, delete it.
         </span>
+        <button type="button" class="action" disabled={changes.loading} onclick={() => void changes.refresh()}>
+          Check again
+        </button>
       {/if}
       {#if files.length > 0}<span>
         {one ? "It is marked below. Committing it" : "They are marked below. Committing them"} would undo or repeat somebody's
         work.
-        {leftOverAdvice(files).join(" ")}
-        {#if restorable.length > 0}
-          If another program has {restorable.length === 1 ? "it" : "one of them"} open, close it there first.
+      </span>
+        {#if steps.length === 1}<span>{steps[0]}</span>{:else if steps.length > 1}
+          <ol>
+            {#each steps as step (step)}<li>{step}</li>{/each}
+          </ol>
         {/if}
-        {#if one && changes.stagedLeftOver === 1}
-          It is staged: unstage it first.
-        {:else if changes.stagedLeftOver > 0}
-          {changes.stagedLeftOver === 1 ? "1 of them is staged: unstage it" : `${changes.stagedLeftOver} of them are staged: unstage those`} first.
-        {/if}
-      </span>{/if}
+      {/if}
       {#if restorable.length > 0}
-        <button type="button" class="action" disabled={changes.busy} onclick={() => onrestore(restorable)}>
+        <button type="button" class="action" disabled={changes.busy || changes.gitLocked} onclick={() => onrestore(restorable)}>
           Restore {restorable.length === 1 ? "1 file" : `${restorable.length} files`}…
         </button>
       {/if}
@@ -96,6 +111,13 @@
     align-items: flex-start;
     gap: 4px;
     overflow-wrap: anywhere;
+  }
+  ol {
+    margin: 2px 0;
+    padding-inline-start: 18px;
+  }
+  li + li {
+    margin-top: 2px;
   }
   .action {
     margin-top: 4px;
