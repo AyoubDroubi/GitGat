@@ -1,15 +1,34 @@
-# Barrage
+# Barrage Gate
 
-Barrage is a family of tools for teams that work with unmergeable binary files (Unreal Engine `.uasset` / `.umap`, `.psd`, `.blend`, `.fbx`):
+A light Git client for Windows, for teams whose files cannot be merged: Unreal Engine assets (`.uasset`, `.umap`), `.psd`, `.blend`, `.fbx`.
 
-- **Barrage Gate**: the native desktop version-control client (Rust/Tauri). It makes exclusive file locking a first-class, enforced workflow inside a light, modern Git client, so two people never silently overwrite each other's binary work. Scope is version control only: Git operations, visualisation, locking, and the forge features needed to get a change merged.
-- **Barrage Keeper**: the lock service (`services/keeper`, Railway + Postgres). It is not connected to Gate yet, so file locking does not protect anything today.
+> **Preview. File locking does not work yet.** Gate shows which files are protected, but nobody can lock one, and nothing stops two people from changing the same asset. Agree with your team first.
 
-This repository holds the engine and command line (`crates/barrage-*`), the desktop app (`apps/desktop`) and the lock service (`services/keeper`). Start with `docs/HANDOVER.md`. Design: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`.
+## Install
+
+You need Windows 10 or 11 (64-bit) and [Git for Windows](https://git-scm.com/download/win) 2.45 or newer. Its installer also offers Git LFS; leave that ticked.
+
+1. Download `Barrage-Gate-<version>-preview-x64-setup.exe` from [Releases](https://github.com/AyoubDroubi/GitGat/releases).
+2. Run it. It installs for your user only and needs no administrator rights.
+3. It is not signed, so Windows may warn: choose **More info**, then **Run anyway**.
+
+To update, run the newer installer. Your repositories are never part of the installation.
+
+## The first five minutes
+
+1. Open Barrage Gate and choose **Open repository**. Pick a folder that is already a Git repository. Gate cannot clone yet; do that with Git first.
+2. **Changes** lists what you changed. Click a file to see its diff. For an asset you see its old and new size.
+3. Choose **Stage file** on the files that belong together, write a message, and commit.
+4. **Pull** gets the work of others, **Push** sends yours. Gate never forces a push and never merges by itself: when both sides have new commits, it says so and stops. A person then merges or rebases with Git.
+5. **Assets** lists the protected files with their kind and size. **History** and **Branches** show the rest.
+
+## Remove it
+
+Uninstall **Barrage Gate** in Windows Settings, under Apps. Your repositories stay as they are. If you installed the skill for Claude Code, run `barrage skill --remove` first.
 
 ## Command line
 
-`barrage` is the same engine without a window, for people, scripts and AI agents. Build it with `cargo build --release -p barrage-cli`; the program is `target/release/barrage`. On Windows keep `barrage.exe` and `barrage-guard.exe` in the same folder: without the second one, programs that git leaves running end with each command.
+`barrage` does the same without a window, for people, scripts and AI agents. Download `barrage-cli-<version>-preview-windows-x64.zip` from [Releases](https://github.com/AyoubDroubi/GitGat/releases) and unzip it; the installer of the window does not contain it. Keep `barrage.exe` and `barrage-guard.exe` in the same folder: without the second one, programs that git leaves running end with each command.
 
 ```
 barrage status | assets | diff | log | branches | rules      read only
@@ -41,6 +60,10 @@ barrage push --json        # exit 3, "rejected_non_fast_forward": pull first
 ```
 
 ## Develop
+
+This repository holds the engine and command line (`crates/barrage-*`), the desktop app (`apps/desktop`) and **Barrage Keeper** (`services/keeper`), the service that will keep the locks. Keeper is not connected to Gate yet. Start with [docs/HANDOVER.md](docs/HANDOVER.md). Design: `docs/superpowers/specs/2026-12-23-gitgat-rebuild-design.md`.
+
+`cargo build --release -p barrage-cli` builds the command line; the program is `target/release/barrage`.
 
 ```
 cargo fmt --all -- --check
