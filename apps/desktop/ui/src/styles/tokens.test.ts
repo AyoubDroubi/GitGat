@@ -172,6 +172,12 @@ const pairs: string[][] = [
   ["--fg-1", "--bg-0", "--volt-soft"],
   ["--fg-2", "--bg-0", "--volt-soft"],
   ["--fg-0", "--bg-1", "--volt-soft"],
+  // History: the folder of the selected file.
+  ["--fg-1", "--bg-1", "--volt-soft"],
+  // Changes: "2 with conflicts", and "Left over" on a plain, pointed and selected row.
+  ["--warn-text", "--bg-0"],
+  ["--warn-text", "--bg-0", "--hover-soft"],
+  ["--warn-text", "--bg-0", "--volt-soft"],
   // Volt as text: focus-adjacent labels, current-branch label, the Rail repo tile.
   ...SURFACES.map((s) => ["--volt-text", s]),
   ["--volt-text", "--bg-0", "--volt-soft"],

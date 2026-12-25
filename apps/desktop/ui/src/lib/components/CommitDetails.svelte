@@ -332,6 +332,9 @@
   .folder {
     color: var(--fg-2);
   }
+  .file.selected .folder {
+    color: var(--fg-1);
+  }
   .note {
     padding: 0 8px;
     margin: 0;

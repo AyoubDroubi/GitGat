@@ -63,7 +63,8 @@
     U: "conflicted",
   };
   const boxLabel = $derived(
-    disabledReason ?? `${side === "staged" ? "Unstage" : "Stage"} ${parts.name}`,
+    disabledReason ??
+      (status === "U" ? `Mark ${parts.name} as resolved` : `${side === "staged" ? "Unstage" : "Stage"} ${parts.name}`),
   );
 
   function onkeydown(e: KeyboardEvent) {
@@ -202,7 +203,7 @@
     color: var(--fg-0);
   }
   .mark {
-    color: var(--warn);
+    color: var(--warn-text);
     font-family: var(--font-ui);
     font-weight: 600;
   }

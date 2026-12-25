@@ -34,6 +34,7 @@
   --info: #6cb8ff;
   --info-soft: rgba(108, 184, 255, 0.13);
   --warn: #ff9a3c;
+  --warn-text: var(--warn);
   --warn-soft: rgba(255, 154, 60, 0.14);
   --err: #ff5d73;
   --err-soft: rgba(255, 93, 115, 0.14);
@@ -162,6 +163,7 @@
   --info: #1d6fc4;
   --info-soft: rgba(29, 111, 196, 0.12);
   --warn: #c25a00;
+  --warn-text: #934400;
   --warn-soft: rgba(194, 90, 0, 0.12);
   --err: #d3263f;
   --err-soft: rgba(211, 38, 63, 0.11);

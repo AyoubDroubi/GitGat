@@ -12,6 +12,7 @@
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { splitPath } from "../lib/format";
+  import { leftOverStep } from "../lib/messages";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
@@ -38,6 +39,10 @@
   let commitDialog: HTMLDialogElement | undefined = $state();
   let commitCancel: HTMLButtonElement | undefined = $state();
   let commitLeftOver = $state<AffectedFile[]>([]);
+  let resolveDialog: HTMLDialogElement | undefined = $state();
+  let resolveCancel: HTMLButtonElement | undefined = $state();
+  /** The file with a conflict that the open question is about. */
+  let resolving = $state<ChangeEntry | null>(null);
   let answerCommit: ((go: boolean) => void) | null = null;
 
   const items = $derived.by<Item[]>(() => {
@@ -64,6 +69,8 @@
   const owner = $derived(selectedEntry?.lockOwner ?? null);
   const ownerFirst = $derived(owner?.name.split(" ")[0] ?? "");
 
+  const isAsset = (path: string | undefined) => /\.(uasset|umap)$/i.test(path ?? "");
+
   function letter(e: ChangeEntry, side: Side): string {
     if (e.conflicted && side === "unstaged") return "U";
     return (side === "staged" ? e.staged : e.unstaged) ?? "";
@@ -75,12 +82,27 @@
     return null;
   }
 
+  const LOCKED = "git can't do this until the file index.lock is gone";
+
   function blocked(e: ChangeEntry, side: Side): string | null {
+    if (changes.gitLocked) return LOCKED;
     if (side === "unstaged" && e.lockOwner) {
       return `Cannot stage — locked by ${e.lockOwner.name.split(" ")[0]}`;
     }
     return null;
   }
+
+  /** Why the selected file cannot be discarded. */
+  const noDiscard = $derived(
+    changes.gitLocked
+      ? LOCKED
+      : selectedEntry?.conflicted
+        ? "git can't discard a file with a conflict: resolve it first"
+        : selectedEntry?.unstaged === "?"
+          ? "Untracked files are never discarded"
+          : null,
+  );
+  const selectedLeftOver = $derived(changes.selected ? changes.leftOver.get(changes.selected.path) : undefined);
 
   const isSelected = (side: Side, path: string) =>
     changes.selected?.side === side && changes.selected.path === path;
@@ -171,6 +193,22 @@
     hide(commitDialog);
   }
 
+  /** Staging a file with a conflict tells git that it is solved: never without asking. */
+  async function askResolve(entry: ChangeEntry) {
+    resolving = entry;
+    await tick();
+    if (!resolveDialog) return;
+    show(resolveDialog);
+    resolveCancel?.focus();
+  }
+
+  async function confirmResolve() {
+    const path = resolving?.path;
+    hide(resolveDialog);
+    resolving = null;
+    if (path) await changes.stage([path]);
+  }
+
   async function askDiscard(paths: string[], leftOver = false) {
     discardTargets = paths;
     restoring = leftOver;
@@ -188,6 +226,8 @@
     untrack(() => {
       discardTargets = [];
       closeDialog();
+      resolving = null;
+      hide(resolveDialog);
       answer(false);
     });
   });
@@ -265,7 +305,7 @@
               icon="alert"
               title="Can't read the repository status"
               body={changes.error}
-              actionLabel="Retry"
+              actionLabel="Try again"
               busy={changes.loading}
               onaction={() => void changes.refresh()}
             />
@@ -302,7 +342,7 @@
                       <button
                         type="button"
                         class="link"
-                        disabled={changes.busy}
+                        disabled={changes.busy || changes.gitLocked}
                         title={item.side === "unstaged" && changes.conflicts > 0
                           ? "Files with conflicts are left out"
                           : undefined}
@@ -327,7 +367,8 @@
                       onselect={() => changes.select({ path: item.entry.path, side: item.side })}
                       ontoggle={() => {
                         changes.select({ path: item.entry.path, side: item.side });
-                        void changes.toggle({ path: item.entry.path, side: item.side });
+                        if (item.side === "unstaged" && item.entry.conflicted) void askResolve(item.entry);
+                        else void changes.toggle({ path: item.entry.path, side: item.side });
                       }}
                     />
                   </div>
@@ -341,6 +382,7 @@
           stagedCount={changes.stagedTotal}
           branch={repo.summary.branch}
           busy={changes.committing}
+          blocked={changes.gitLocked ? LOCKED : null}
           oncommit={(message) => changes.commit(message, confirmLeftOver)}
         >
           {#snippet status()}
@@ -376,6 +418,20 @@
         </CommitBox>
       </section>
 
+      {#snippet conflict()}
+        <div class="conflict-card" tabindex="-1" data-focus-target>
+          <Icon name="alert" size={20} />
+          <div class="conflict-text">
+            <strong>This file has a conflict</strong>
+            <span>
+              {isAsset(selectedEntry?.path)
+                ? "It was changed on both sides, and an Unreal asset can't be merged. Put the version you want to keep in the folder, then mark it as resolved."
+                : "It was changed on both sides. Open it in an editor, choose what stays, save it, then mark it as resolved."}
+            </span>
+          </div>
+        </div>
+      {/snippet}
+
       <section class="diff-pane" aria-label="Diff">
         {#if changes.selected}
           <DiffView
@@ -386,32 +442,48 @@
             loading={changes.diffLoading}
             fullLoading={changes.diffLoading && changes.diffFull === false}
             onshowfull={() => void changes.showFullDiff()}
+            instead={selectedEntry?.conflicted ? conflict : undefined}
           >
             {#snippet actions()}
               {#if changes.selected?.side === "staged"}
                 <button
                   type="button"
                   class="action"
-                  disabled={changes.busy}
+                  disabled={changes.busy || changes.gitLocked}
                   onclick={() => changes.selected && void changes.unstage([changes.selected.path])}>Unstage file</button
                 >
               {:else}
-                <button
+                {#if selectedEntry?.conflicted}
+                  <button
+                    type="button"
+                    class="action"
+                    disabled={changes.busy || !!blocked(selectedEntry, "unstaged")}
+                    onclick={() => selectedEntry && void askResolve(selectedEntry)}>Mark as resolved…</button
+                  >
+                {:else}<button
                   type="button"
                   class="action"
                   disabled={changes.busy || !!(selectedEntry && blocked(selectedEntry, "unstaged"))}
                   onclick={() => changes.selected && void changes.stage([changes.selected.path])}>Stage file</button
-                >
+                >{/if}
                 <button
                   type="button"
                   class="action danger"
-                  disabled={changes.busy || selectedEntry?.unstaged === "?"}
-                  title={selectedEntry?.unstaged === "?" ? "Untracked files are never discarded" : undefined}
+                  disabled={changes.busy || noDiscard !== null}
+                  title={noDiscard ?? undefined}
                   onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard</button
                 >
               {/if}
             {/snippet}
             {#snippet notice()}
+              {#if selectedLeftOver}
+                <p class="left-over-note">
+                  Left over from a {changes.view?.unfinished?.operation} that did not finish. {leftOverStep(
+                    selectedLeftOver,
+                    changes.selected?.side === "staged",
+                  )}
+                </p>
+              {/if}
               {#if selectedEntry && owner}
                 <div class="lock-card">
                   <div class="lock-tile" aria-hidden="true"><Icon name="lock" size={20} /></div>
@@ -484,6 +556,24 @@
       <button type="button" class="action danger-solid" onclick={() => void confirmDiscard()}>
         {restoring ? "Restore" : "Discard"} {discardTargets.length === 1 ? "file" : `${discardTargets.length} files`}
       </button>
+    </div>
+  </dialog>
+
+  <dialog bind:this={resolveDialog} class="confirm" aria-labelledby="resolve-title" onclose={() => (resolving = null)}>
+    <h2 id="resolve-title">Mark <bdi>{splitPath(resolving?.path ?? "").name}</bdi> as resolved?</h2>
+    {#if resolving && resolving.worktreeStamp === null}
+      <p class="look">It is not in the folder: marking it as resolved deletes it.</p>
+    {:else if isAsset(resolving?.path)}
+      <p>The version now in the folder is the one that will be kept. Open it in Unreal Editor first if you are not sure.</p>
+    {:else}
+      <p>
+        The file is kept exactly as it is in the folder now. If lines with <code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> or
+        <code>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</code> are still in it, they would be committed too: remove them first.
+      </p>
+    {/if}
+    <div class="dialog-actions">
+      <button type="button" class="action" bind:this={resolveCancel} onclick={() => hide(resolveDialog)}>Cancel</button>
+      <button type="button" class="action" onclick={() => void confirmResolve()}>Mark as resolved</button>
     </div>
   </dialog>
 
@@ -747,7 +837,7 @@
     flex: none;
   }
   .conflicts {
-    color: var(--warn);
+    color: var(--warn-text);
   }
   .commit-status.no-branch {
     align-items: flex-start;
@@ -804,6 +894,38 @@
     background: var(--err);
     border-color: transparent;
     filter: brightness(1.1);
+  }
+  .left-over-note {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--warn-soft);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+  }
+  .conflict-card {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    margin: 20px;
+    padding: 16px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-md);
+    background: var(--bg-1);
+  }
+  .conflict-card :global(svg) {
+    flex: none;
+    color: var(--warn);
+  }
+  .conflict-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    line-height: 1.5;
+  }
+  .conflict-text span {
+    color: var(--fg-1);
   }
   .lock-card {
     padding: 16px;
