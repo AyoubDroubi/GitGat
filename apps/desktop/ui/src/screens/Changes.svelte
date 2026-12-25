@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
+  import { drafts } from "../lib/stores/drafts.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
   import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
@@ -379,6 +380,7 @@
         {/if}
 
         <CommitBox
+          draft={drafts.of(repo.summary?.root ?? "")}
           stagedCount={changes.stagedTotal}
           branch={repo.summary.branch}
           busy={changes.committing}

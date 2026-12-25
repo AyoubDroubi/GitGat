@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { commitLabel } from "../format";
+  import { Draft } from "../stores/drafts.svelte";
 
   let {
     stagedCount,
@@ -9,6 +10,7 @@
     blocked = null,
     oncommit,
     status,
+    draft = new Draft(),
   }: {
     stagedCount: number;
     branch: string | null;
@@ -19,28 +21,27 @@
     oncommit: (message: string) => Promise<boolean> | boolean | void;
     /** Optional line above the button (lock summary later). */
     status?: Snippet;
+    /** The text so far. It outlives this component. */
+    draft?: Draft;
   } = $props();
 
-  let summary = $state("");
-  let description = $state("");
   let summaryInput: HTMLInputElement | undefined = $state();
 
-  const canCommit = $derived(stagedCount > 0 && summary.trim().length > 0 && !busy && !blocked);
+  const canCommit = $derived(stagedCount > 0 && draft.summary.trim().length > 0 && !busy && !blocked);
   const label = $derived(commitLabel(stagedCount, branch));
 
   async function submit() {
     if (stagedCount === 0 || busy || blocked) return;
-    if (!summary.trim()) {
+    // Another repository may be open when the answer comes.
+    const sent = draft;
+    if (!sent.summary.trim()) {
       summaryInput?.focus();
       return;
     }
-    const body = description.trim();
-    const message = body ? `${summary.trim()}\n\n${body}` : summary.trim();
+    const body = sent.description.trim();
+    const message = body ? `${sent.summary.trim()}\n\n${body}` : sent.summary.trim();
     const ok = await oncommit(message);
-    if (ok) {
-      summary = "";
-      description = "";
-    }
+    if (ok) sent.clear();
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
@@ -68,7 +69,7 @@
     <span class="field-label">Summary</span>
     <input
       bind:this={summaryInput}
-      bind:value={summary}
+      bind:value={draft.summary}
       required
       autocomplete="off"
       spellcheck="true"
@@ -77,7 +78,7 @@
   </label>
   <label class="field">
     <span class="field-label">Description</span>
-    <textarea bind:value={description} rows="2" placeholder="Optional"></textarea>
+    <textarea bind:value={draft.description} rows="2" placeholder="Optional"></textarea>
   </label>
   {@render status?.()}
   <button type="submit" class="commit" disabled={!canCommit} title={blocked ?? "Ctrl+Enter"}>

@@ -252,3 +252,29 @@ describe("Sync buttons", () => {
     expect(off(render(SyncButtons).getByRole("button", { name: "Pull" }))).toBe(false);
   });
 });
+
+describe("a commit message that is not committed yet", () => {
+  const summary = (c: HTMLElement) => within(c).getByLabelText("Summary") as HTMLInputElement;
+
+  it("is still there after another screen", async () => {
+    await openIn(null);
+    const first = render(Changes);
+    await fireEvent.input(summary(first.container), { target: { value: "Raise the jump" } });
+    await fireEvent.input(within(first.container).getByLabelText("Description"), { target: { value: "By a third" } });
+    first.unmount();
+    const { container } = render(Changes);
+    expect(summary(container).value).toBe("Raise the jump");
+    expect((within(container).getByLabelText("Description") as HTMLTextAreaElement).value).toBe("By a third");
+  });
+
+  it("belongs to its repository", async () => {
+    await openIn(null);
+    const { container } = render(Changes);
+    await fireEvent.input(summary(container), { target: { value: "Raise the jump" } });
+    const here = repo.summary!;
+    repo.summary = { ...here, root: "D:/Work/Other" };
+    await waitFor(() => expect(summary(container).value).toBe(""));
+    repo.summary = here;
+    await waitFor(() => expect(summary(container).value).toBe("Raise the jump"));
+  });
+});

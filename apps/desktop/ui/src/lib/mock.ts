@@ -5,6 +5,7 @@
 
 import { mockAssets, mockAssetsPage, withNewFiles } from "./mock-assets";
 import { isLeftOver, isRestorable } from "./messages";
+import { drafts } from "./stores/drafts.svelte";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
   AssetQuery,
@@ -415,6 +416,7 @@ let state: MockState = fixture();
 
 /** Restores the fixture (tests). */
 export function resetMock(): void {
+  drafts.clear();
   state = fixture();
   mockCalls.length = 0;
   holds.clear();
