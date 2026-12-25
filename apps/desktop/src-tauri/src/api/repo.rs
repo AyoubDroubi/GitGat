@@ -335,6 +335,33 @@ pub async fn refresh_ignored(state: &AppState, repo: u64) -> Result<(), ApiError
 /// costs one rescan.
 const RESCAN_DELAY: Duration = Duration::from_millis(200);
 
+/// How long opening waits for the watcher. A network drive that is gone can
+/// keep the system busy for minutes, and until then the window has no answer.
+const WATCH_LIMIT: Duration = Duration::from_secs(10);
+
+/// Runs `start` on a thread of its own. `None` if it takes longer than
+/// `limit`: `late` gets what it returns then, if it ever does.
+async fn within<T: Send + 'static>(
+    limit: Duration,
+    start: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Result<Option<T>, ApiError> {
+    let mut started = tokio::task::spawn_blocking(start);
+    match tokio::time::timeout(limit, &mut started).await {
+        Ok(started) => started
+            .map_err(|e| ApiError::new("watch", format!("watcher task failed: {e}")))?
+            .map(Some),
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok(Ok(started)) = started.await {
+                    late(started);
+                }
+            });
+            Ok(None)
+        }
+    }
+}
+
 /// Starts the file watcher for the repository `summary` describes, unless
 /// another open has replaced it in the meantime. Failure becomes a warning
 /// (`watch`); the repository stays open either way. `on_change` runs from a
@@ -343,7 +370,7 @@ const RESCAN_DELAY: Duration = Duration::from_millis(200);
 pub async fn start_watching(
     state: &AppState,
     summary: &mut RepoSummary,
-    on_change: impl Fn(u64) + Send + 'static,
+    on_change: impl Fn(u64) + Send + Sync + 'static,
 ) {
     let Ok(repo) = state.repo(summary.generation).await else {
         return; // superseded by a newer open
@@ -359,7 +386,9 @@ pub async fn start_watching(
     let root = repo.root.clone();
     let git_dir = repo.git.git_dir().to_path_buf();
     let common_dir = repo.git.common_dir().to_path_buf();
-    let started = tokio::task::spawn_blocking(move || {
+    let on_change = Arc::new(on_change);
+    let changed = Arc::clone(&on_change);
+    let start = move || {
         // Same spelling as the root (no `\\?\`, same drive-letter case), so
         // event paths can be matched against both.
         let git_dir = dunce::canonicalize(&git_dir).unwrap_or(git_dir);
@@ -379,7 +408,7 @@ pub async fn start_watching(
         };
         watch_repo(
             spec,
-            move || on_change(id),
+            move || changed(id),
             move || {
                 // One rescan per burst of ignore-file writes.
                 if rescan_pending.swap(true, Ordering::SeqCst) {
@@ -396,13 +425,24 @@ pub async fn start_watching(
                 });
             },
         )
-    })
-    .await
-    .map_err(|e| ApiError::new("watch", format!("watcher task failed: {e}")))
-    .and_then(|r| r);
-    match started {
+    };
+    let late_state = state.downgrade();
+    let late = move |watcher| {
+        // What happened until now was seen by nobody.
+        if late_state
+            .upgrade()
+            .is_some_and(|state| state.set_watcher(id, watcher))
+        {
+            on_change(id);
+        }
+    };
+    match within(WATCH_LIMIT, start, late).await {
         // Refused (not installed) when a newer open happened meanwhile.
-        Ok(watcher) => summary.watching = state.set_watcher(repo.generation, watcher),
+        Ok(Some(watcher)) => summary.watching = state.set_watcher(repo.generation, watcher),
+        Ok(None) => summary.warnings.push(ApiError::new(
+            "watch",
+            "the folder answers slowly, so changes made outside may show up late",
+        )),
         Err(e) => summary.warnings.push(e),
     }
 }
@@ -490,5 +530,35 @@ mod tests {
             "git@github.com:o/r.git"
         );
         assert_eq!(redact_url("C:/repos/remote.git"), "C:/repos/remote.git");
+    }
+}
+
+#[cfg(test)]
+mod watch_limit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn opening_does_not_wait_for_a_watcher_that_hangs() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (late, mut came) = tokio::sync::mpsc::unbounded_channel();
+        let start = move || {
+            wait.recv().unwrap();
+            Ok(7)
+        };
+        let limit = Duration::from_millis(50);
+        let started = within(limit, start, move |watcher| late.send(watcher).unwrap());
+        assert_eq!(started.await.unwrap(), None);
+        // It is used all the same once it is there.
+        go.send(()).unwrap();
+        assert_eq!(came.recv().await, Some(7));
+    }
+
+    #[tokio::test]
+    async fn a_watcher_in_time_or_its_error_is_the_answer() {
+        let limit = Duration::from_secs(30);
+        let started = within(limit, || Ok(7), |_| panic!("not late")).await;
+        assert_eq!(started.unwrap(), Some(7));
+        let failed = within::<()>(limit, || Err(ApiError::new("watch", "no")), |()| {});
+        assert_eq!(failed.await.unwrap_err().message, "no");
     }
 }
