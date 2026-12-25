@@ -76,13 +76,7 @@ fn guard() -> Check {
 pub async fn doctor(dir: &Path, cancel: &CancellationToken) -> Box<dyn Reply> {
     let mut checks = vec![
         tool("git", &["--version"], "Install Git 2.45 or newer.", cancel).await,
-        tool(
-            "git-lfs",
-            &["lfs", "version"],
-            "Install Git LFS and run `git lfs install` once.",
-            cancel,
-        )
-        .await,
+        lfs(dir, cancel).await,
     ];
     match open_folder(dir, cancel).await {
         Ok(git) => {
@@ -129,6 +123,39 @@ pub async fn doctor(dir: &Path, cancel: &CancellationToken) -> Box<dyn Reply> {
             out.join("\n")
         },
     )
+}
+
+/// Git LFS works only through its filter in the git config. Without it git
+/// stores the files themselves, and says nothing.
+async fn lfs(dir: &Path, cancel: &CancellationToken) -> Check {
+    const NAME: &str = "git-lfs";
+    const HINT: &str = "Install Git LFS and run `git lfs install` once.";
+    let installed = tool(NAME, &["lfs", "version"], HINT, cancel).await;
+    if installed.state != State::Ok {
+        return installed;
+    }
+    // A repository can have it in a config of its own.
+    let dir = if dir.is_dir() {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let spec = CommandSpec::new("git", dir).args(["config", "--get", "filter.lfs.clean"]);
+    match run(spec, cancel).await {
+        Ok(out) if !out.stdout.trim_ascii().is_empty() => installed,
+        Ok(_) => Check {
+            hint: Some(HINT),
+            ..check(
+                NAME,
+                State::Failed,
+                "Git LFS is installed but not set up: git would store large files themselves instead of handing them to LFS",
+            )
+        },
+        Err(e) => Check {
+            hint: Some(HINT),
+            ..check(NAME, State::Failed, e.to_string())
+        },
+    }
 }
 
 /// First line of `git <args>`, run outside any repository.
