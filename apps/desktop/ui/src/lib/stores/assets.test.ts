@@ -128,7 +128,7 @@ describe("assets store", () => {
     await assets.load();
     failMock("assets_page", { kind: "internal", message: "worker stopped" });
     assets.filter({ kind: "sound" });
-    await settled(() => expect(assets.pageError).toBe("worker stopped"));
+    await settled(() => expect(assets.pageError).toBe("Barrage Gate ran into an error of its own"));
     assets.retry();
     await settled(() => expect(assets.pageError).toBeNull());
     expect(assets.head!.matches).toBe(360);

@@ -259,7 +259,8 @@ class AssetsStore {
     const err = toApiError(e);
     // The backend dropped its list: read it again, which also tells why.
     if (err.kind === "assets_not_loaded") void this.load();
-    else this.pageError = err.message;
+    // An inner failure ("task 214 panicked") tells the person nothing.
+    else this.pageError = err.kind === "internal" ? "Barrage Gate ran into an error of its own" : err.message;
   }
 }
 

@@ -488,7 +488,7 @@
                           {/if}
                         {/if}
                       {:else}
-                        <span class="pending" role="gridcell">Reading…</span>
+                        <span class="pending" role="gridcell">{assets.pageError ? "Not read" : "Reading…"}</span>
                       {/if}
                     </div>
                   {/snippet}

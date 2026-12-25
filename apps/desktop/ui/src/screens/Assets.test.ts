@@ -273,7 +273,9 @@ describe("Assets screen", () => {
     const { search, findByRole, queryByRole, getByRole } = await shown();
     failMock("assets_page", { kind: "internal", message: "worker stopped" });
     await fireEvent.input(search, { target: { value: "door" } });
-    expect((await findByRole("alert")).textContent).toContain("worker stopped");
+    const said = (await findByRole("alert")).textContent;
+    expect(said).toContain("Barrage Gate ran into an error of its own");
+    expect(said).not.toContain("worker stopped");
     await fireEvent.click(getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(queryByRole("alert")).toBeNull());
   });
