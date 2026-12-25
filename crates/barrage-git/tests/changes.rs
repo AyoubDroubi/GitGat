@@ -633,3 +633,87 @@ async fn a_path_inside_a_nested_repository_says_so() {
     let result = cli.stage(&[rp("tools/nested/x")], &cancel).await;
     assert_eq!(kind(result), "nested_repository");
 }
+
+/// A merge that stopped at an LFS asset. git merges the pointers as text, so
+/// staging the result would put that text in place of the asset.
+fn clash_of_pointers() -> TestRepo {
+    let repo = TestRepo::new();
+    let pointer = |digit: &str| {
+        let id = digit.repeat(64);
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{id}\nsize 12\n")
+    };
+    let commit = |digit: &str| {
+        repo.write("Content/Door.uasset", pointer(digit).as_bytes());
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-m", digit]);
+    };
+    commit("a");
+    repo.git(&["switch", "-c", "side"]);
+    commit("b");
+    repo.git(&["switch", "main"]);
+    commit("c");
+    let merge = std::process::Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(repo.work.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home().join("gitconfig"))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    repo
+}
+
+#[tokio::test]
+async fn a_pointer_with_conflict_marks_is_never_staged() {
+    let repo = clash_of_pointers();
+    let (cli, cancel) = open(&repo).await;
+    let door = [rp("Content/Door.uasset")];
+    let err = cli.stage(&door, &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "conflicts");
+    assert!(err.to_string().contains("Content/Door.uasset"), "{err}");
+    let conflicts = repo.git(&["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(conflicts.trim(), "Content/Door.uasset");
+
+    // One of the two versions is fine.
+    repo.git(&["checkout", "--theirs", "--", "Content/Door.uasset"]);
+    cli.stage(&door, &cancel).await.unwrap();
+    assert_eq!(repo.git(&["diff", "--name-only", "--diff-filter=U"]), "");
+}
+
+#[tokio::test]
+async fn a_pointer_with_conflict_marks_staged_elsewhere_is_never_committed() {
+    let repo = clash_of_pointers();
+    let (cli, cancel) = open(&repo).await;
+    repo.git(&["add", "Content/Door.uasset"]);
+    let before = repo.git(&["rev-parse", "HEAD"]);
+
+    let err = cli.commit("Merge side", &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "conflicts");
+    assert!(err.to_string().contains("Content/Door.uasset"), "{err}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+
+    // The way out that the message names.
+    assert!(err.to_string().contains("git checkout MERGE_HEAD"), "{err}");
+    repo.git(&["checkout", "MERGE_HEAD", "--", "Content/Door.uasset"]);
+    cli.commit("Merge side", &cancel).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pointer_with_both_versions_in_it_is_never_staged() {
+    let repo = clash_of_pointers();
+    let (cli, cancel) = open(&repo).await;
+    // Somebody removed only the marks.
+    let text = std::fs::read_to_string(repo.work.path().join("Content/Door.uasset")).unwrap();
+    let marks = ["<<<<<<<", "=======", ">>>>>>>"];
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !marks.iter().any(|m| l.starts_with(m)))
+        .collect();
+    let kept = kept.join("\n") + "\n";
+    assert_eq!(kept.matches("oid sha256:").count(), 2, "{kept}");
+    repo.write("Content/Door.uasset", kept.as_bytes());
+
+    let door = [rp("Content/Door.uasset")];
+    let err = cli.stage(&door, &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "conflicts");
+}

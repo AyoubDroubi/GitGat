@@ -322,15 +322,16 @@ impl GitCli {
 
     /// Like [`Self::unfinished`], for an operation that is about to change
     /// files or has done so: also forgets what somebody edited since. Keeps the
-    /// record as it is while the lock of a killed git is there.
+    /// record as it is while the lock of a killed git is there. `None` instead
+    /// of the files if there is a record but nobody can tell what is left.
     pub(crate) async fn settle(
         &self,
         changes: &[FileChange],
         cancel: &CancellationToken,
-    ) -> Result<(Record, Vec<AffectedFile>), GitError> {
+    ) -> Result<(Record, Option<Vec<AffectedFile>>), GitError> {
         let mut record = self.load_record();
         if record.is_empty() {
-            return Ok((record, Vec::new()));
+            return Ok((record, Some(Vec::new())));
         }
         let is_lock_left = self.is_lock_left(&record);
         match self.left_over(&mut record, changes, cancel).await {
@@ -341,11 +342,11 @@ impl GitCli {
                 if !is_lock_left {
                     self.save_record(&record);
                 }
-                Ok((record, files))
+                Ok((record, Some(files)))
             }
             Err(e @ GitError::Process(ProcessError::Cancelled)) => Err(e),
-            // Not known: say nothing, and keep the record.
-            Err(_) => Ok((record, Vec::new())),
+            // The record stays, for a time when it can be told.
+            Err(_) => Ok((self.load_record(), None)),
         }
     }
 

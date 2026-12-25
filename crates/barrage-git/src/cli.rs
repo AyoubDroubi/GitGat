@@ -751,7 +751,8 @@ impl GitCli {
     /// finish left some of the changes, or may have.
     async fn require_clean(&self, cancel: &CancellationToken) -> Result<Vec<FileChange>, GitError> {
         let changes = self.status(cancel).await?;
-        let (record, mut files) = self.settle(&changes, cancel).await?;
+        let (record, files) = self.settle(&changes, cancel).await?;
+        let mut files = files.unwrap_or_default();
         let dirty: Vec<&FileChange> = changes
             .iter()
             .filter(|c| {
