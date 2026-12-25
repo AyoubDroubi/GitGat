@@ -609,6 +609,27 @@ fn a_clone_of_a_repository_that_was_empty_can_pull() {
     assert!(repo.work.path().join("README.md").exists());
 }
 
+/// Without its filter git stores the asset itself, and says nothing.
+#[test]
+fn doctor_sees_that_git_lfs_was_never_set_up() {
+    let repo = TestRepo::new();
+    let lfs = || {
+        let report = ok(&repo, &["doctor"]);
+        let checks = report["checks"].as_array().unwrap().clone();
+        checks.into_iter().find(|c| c["name"] == "git-lfs").unwrap()
+    };
+    let missing = lfs();
+    assert_eq!(missing["state"], "failed", "{missing}");
+    assert!(
+        missing["hint"]
+            .as_str()
+            .unwrap()
+            .contains("git lfs install")
+    );
+    repo.git(&["lfs", "install", "--skip-repo"]);
+    assert_eq!(lfs()["state"], "ok");
+}
+
 // ---- the output contract ------------------------------------------------
 
 #[test]
