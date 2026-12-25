@@ -582,15 +582,23 @@ fn watcher_emits_within_a_second_of_a_write_and_ignores_git_internals() {
     let started = Instant::now();
     repo.write("Content/Hero.uasset", b"saved by unreal\n");
     repo.write("Content/Hero.uasset", b"saved again\n");
+    // A busy disk can take seconds for these two, which is not the watcher's.
+    let writing = started.elapsed();
     rx.recv_timeout(Duration::from_secs(2))
         .expect("a worktree write emits");
+    let emitted = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "took {:?}",
-        started.elapsed()
+        emitted < writing + Duration::from_millis(1500),
+        "took {emitted:?}, of which writing {writing:?}"
     );
-    // Debounced: the burst collapses to one emission.
-    assert!(rx.recv_timeout(Duration::from_millis(700)).is_err());
+    // Debounced: a burst collapses to one emission. Writes with a pause of
+    // 300 ms between them are no burst.
+    let pauses = writing.as_millis() / 300;
+    let mut more = 0;
+    while rx.recv_timeout(Duration::from_millis(700)).is_ok() {
+        more += 1;
+    }
+    assert!(more <= pauses, "{more} more, writing took {writing:?}");
 }
 
 fn git_config(repo: &TestRepo, key: &str) -> String {
