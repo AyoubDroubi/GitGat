@@ -4,7 +4,7 @@
 //! Windows). `switch` then still succeeds, with the old content in place, and
 //! a fast-forward stops half way. Only stderr tells.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use barrage_core::{ChangeKind, FileChange};
 use barrage_process::{CommandSpec, run};
@@ -401,8 +401,29 @@ impl GitCli {
                 .iter()
                 .any(|c| c.path.as_str() == file.path && c.unstaged == Some(ChangeKind::Untracked))
         };
-        if !self.is_lock_left(&record) && !left.iter().all(is_untracked) {
-            return Err(left_by_earlier(&record.operation, left));
+        if !self.is_lock_left(&record) {
+            match left {
+                Some(left) if left.iter().all(is_untracked) => {}
+                Some(left) => return Err(left_by_earlier(&record.operation, left)),
+                // Any changed file may be a leftover then.
+                None if before
+                    .iter()
+                    .any(|c| c.unstaged != Some(ChangeKind::Untracked)) =>
+                {
+                    return Err(GitError::specific(
+                        GitErrorKind::PartlyUpdated,
+                        format!(
+                            "an earlier {} did not finish, and it cannot be told which of the changed files it left",
+                            record.operation
+                        ),
+                    ));
+                }
+                None => {}
+            }
+        }
+        if self.commit_of("HEAD", cancel).await?.is_none() {
+            self.refuse_ignored_in_the_way(target, &before, cancel)
+                .await?;
         }
         let update = Update {
             operation: "pull",
@@ -423,6 +444,61 @@ impl GitCli {
             .env("GIT_REFLOG_ACTION", "pull --ff-only")
             .timeout(LONG_OPERATION_TIMEOUT);
         self.update_files(&update, merge, cancel).await
+    }
+
+    /// For the first commit of a branch git replaces ignored files without a
+    /// word, whatever `--no-overwrite-ignore` says. It refuses by itself for
+    /// all that `before` lists.
+    async fn refuse_ignored_in_the_way(
+        &self,
+        target: &str,
+        before: &[FileChange],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let listed = self
+            .run_ok(
+                self.command()
+                    .args(["ls-tree", "-r", "-z", "--name-only", "--full-tree"])
+                    .arg(target),
+                "git ls-tree",
+                cancel,
+            )
+            .await?;
+        let incoming = String::from_utf8_lossy(&listed.stdout).into_owned();
+        let known: HashSet<String> = before.iter().map(|c| c.path.as_str().to_owned()).collect();
+        let root = self.root().to_path_buf();
+        let in_the_way = tokio::task::spawn_blocking(move || {
+            let mut found = BTreeSet::new();
+            for path in incoming.split_terminator('\0') {
+                // A file where a folder has to be is in the way, too.
+                let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+                let taken = folders
+                    .map(|folder| (folder, true))
+                    .chain([(path, false)])
+                    .find(|(name, is_folder)| {
+                        std::fs::symlink_metadata(root.join(name))
+                            .is_ok_and(|meta| !(*is_folder && meta.is_dir()))
+                    });
+                if let Some((name, _)) = taken
+                    && !known.contains(name)
+                {
+                    found.insert(name.to_owned());
+                }
+            }
+            found.into_iter().collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| GitError::Parse(format!("looking for files in the way failed: {e}")))?;
+        if in_the_way.is_empty() {
+            return Ok(());
+        }
+        Err(GitError::specific(
+            GitErrorKind::WouldOverwrite,
+            format!(
+                "the pull would overwrite files that git ignores here: {}",
+                name_files(&in_the_way)
+            ),
+        ))
     }
 }
 

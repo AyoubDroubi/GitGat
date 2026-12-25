@@ -19,7 +19,9 @@
       : !head
       ? repo.summary?.detachedAt
         ? "No branch is checked out: switch to one to pull"
-        : "This branch has no commits yet"
+        : repo.summary?.branch
+          ? null // No commits yet, but the remote may have some.
+          : "This branch has no commits yet"
       : head.gone
         ? "The upstream branch is gone on the remote: nothing to pull"
         : !head.upstream

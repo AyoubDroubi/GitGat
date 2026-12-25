@@ -747,6 +747,9 @@ async fn switch(repo: &Repo<'_>, branch: &str) -> Answer {
 }
 
 async fn create_branch(repo: &Repo<'_>, name: String, from: &str) -> Answer {
+    if from == "HEAD" && repo.head().await?.is_none() {
+        repo.require_branch().await?;
+    }
     repo.git.create_branch(&name, from, repo.cancel).await?;
     Ok(reply(OneBranch { branch: name }, |b| {
         format!("Created {}", clean(&b.branch))
@@ -993,23 +996,28 @@ struct Pulled {
 }
 
 async fn pull(repo: &Repo<'_>) -> Answer {
-    let branch = repo.require_branch().await?;
-    if branch.upstream.is_none() {
-        return Err(Failure::new(
-            Code::Git(GitErrorKind::NoUpstream),
-            format!("`{}` has no upstream to pull from", branch.name),
-        ));
-    }
     let before = repo.head().await?;
+    // A clone of a repository that was empty has a branch without commits. It
+    // is not listed, and the pull itself looks for its upstream.
+    if before.is_some() {
+        let branch = repo.require_branch().await?;
+        if branch.upstream.is_none() {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::NoUpstream),
+                format!("`{}` has no upstream to pull from", branch.name),
+            ));
+        }
+    }
     repo.git
         .pull(repo.cancel)
         .await
         .map_err(Failure::from_network)?;
     // The pull is done: failing to read the new tip must not hide that.
     let after = repo.head().await.unwrap_or(None);
+    let branch = repo.current_branch().await.unwrap_or(None);
     Ok(reply(
         Pulled {
-            branch: branch.name,
+            branch: branch.map(|b| b.name).unwrap_or_default(),
             updated: before != after,
             before,
             after,

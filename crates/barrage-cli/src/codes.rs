@@ -95,7 +95,9 @@ impl Code {
         match self {
             Code::Usage => "Run `barrage describe` for every command and argument.",
             Code::Busy => "Wait for the other operation to finish, then run the command again.",
-            Code::NoCommits => "Commit something first.",
+            Code::NoCommits => {
+                "Run `barrage pull` if the remote has commits already. Commit something first only if it has none."
+            }
             Code::NoRemote => "Add a remote named origin to the repository.",
             Code::LeftOverStaged => {
                 "Take each of `files` out with `barrage unstage <file>`, then commit your own work. Only a person may decide to commit them, with --with-left-over."

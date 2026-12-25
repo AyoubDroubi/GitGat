@@ -580,6 +580,33 @@ fn no_remote_and_no_commits_have_their_own_codes() {
         (&Value::Null, &false.into())
     );
     assert_eq!(ok(&repo, &["log"])["commits"], Value::Array(Vec::new()));
+    fails(&repo, &["branch", "create", "other"], 1, "no_commits");
+}
+
+/// "Commit something first" would start a history that can never be pulled.
+#[test]
+fn a_clone_of_a_repository_that_was_empty_can_pull() {
+    let repo = TestRepo::new();
+    let tip = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["update-ref", "-d", "refs/heads/main"]);
+    repo.git(&["rm", "-rq", "--cached", "."]);
+    std::fs::remove_file(repo.work.path().join("README.md")).unwrap();
+    let (_, doc) = run(&repo, &["push"]);
+    assert_eq!(doc["error"]["code"], "no_commits");
+    assert!(
+        doc["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("barrage pull")
+    );
+
+    let pulled = ok(&repo, &["pull"]);
+    assert_eq!(pulled["branch"], "main");
+    assert_eq!(
+        (&pulled["before"], &pulled["after"]),
+        (&Value::Null, &tip.into())
+    );
+    assert!(repo.work.path().join("README.md").exists());
 }
 
 // ---- the output contract ------------------------------------------------

@@ -2,7 +2,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use barrage_git::{Branch, FileState, GitCli, GitError};
+use barrage_git::{Branch, FileState, GitCli, GitError, GitErrorKind};
 use barrage_process::ProcessError;
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
@@ -1227,6 +1227,56 @@ async fn pull_does_not_go_on_over_the_rest_of_an_earlier_one() {
     }
 }
 
+/// Not being able to tell what an earlier pull left is not the same as nothing.
+#[tokio::test]
+async fn pull_refuses_when_it_cannot_tell_what_an_earlier_one_left() {
+    let (repo, cli) = with_staged_rest_of_a_pull().await;
+    let cancel = CancellationToken::new();
+    std::fs::remove_file(repo.work.path().join("new.txt")).unwrap();
+    // The commit is there but its tree is not: comparing the two fails.
+    let commit = cli.git_dir().join("no-tree");
+    let person = "a <a@example.com> 0 +0000";
+    std::fs::write(
+        &commit,
+        format!(
+            "tree {}\nauthor {person}\ncommitter {person}\n\nx\n",
+            "1".repeat(40)
+        ),
+    )
+    .unwrap();
+    let broken = repo.git(&[
+        "hash-object",
+        "-w",
+        "-t",
+        "commit",
+        commit.to_str().unwrap(),
+    ]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let record = format!(
+        "barrage unfinished 1\0pull\0{}\0{}",
+        head.trim(),
+        broken.trim()
+    );
+    std::fs::write(cli.git_dir().join("barrage-unfinished"), record).unwrap();
+
+    let before = repo.git(&["status", "--porcelain"]);
+    for _ in 0..2 {
+        let err = cli.pull(&cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "partly_updated", "{err}");
+        assert!(err.to_string().contains("an earlier pull"), "{err}");
+        assert!(err.files().is_empty());
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    }
+
+    // Without a changed file nothing can be left over.
+    repo.git(&["restore", "--staged", "."]);
+    repo.git(&["restore", "."]);
+    repo.git(&["clean", "-fdq"]);
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
 /// Only the rest of the earlier pull stops the next one, and a file of it that
 /// git does not track is left to git, as in a switch.
 #[tokio::test]
@@ -1280,5 +1330,46 @@ async fn a_cancelled_switch_or_pull_leaves_no_file_unnamed() {
             let file = found.files.iter().find(|f| f.path == path).unwrap();
             assert_eq!((file.state, file.is_new), (FileState::Unknown, is_new));
         }
+    }
+}
+
+/// As a clone of a repository that was empty then: a branch without commits,
+/// with an upstream that has some.
+fn without_commits() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.git(&["update-ref", "-d", "refs/heads/main"]);
+    repo.git(&["rm", "-rq", "--cached", "."]);
+    std::fs::remove_file(repo.work.path().join("README.md")).unwrap();
+    repo
+}
+
+#[tokio::test]
+async fn a_pull_fills_a_branch_without_commits() {
+    let repo = without_commits();
+    repo.write("own.txt", b"mine\n");
+    let cli = repo.cli().await;
+    cli.pull(&CancellationToken::new()).await.unwrap();
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "origin/main"])
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).trim(), "?? own.txt");
+}
+
+#[tokio::test]
+async fn a_pull_into_a_branch_without_commits_overwrites_nothing() {
+    for way in ["untracked", "ignored", "staged"] {
+        let repo = without_commits();
+        repo.write("README.md", b"mine\n");
+        match way {
+            "ignored" => repo.write(".git/info/exclude", b"README.md\n"),
+            "staged" => drop(repo.git(&["add", "-A"])),
+            _ => {}
+        }
+        let cli = repo.cli().await;
+        let error = cli.pull(&CancellationToken::new()).await.unwrap_err();
+        assert_eq!(error.kind(), GitErrorKind::WouldOverwrite, "{way}: {error}");
+        let kept = std::fs::read(repo.work.path().join("README.md")).unwrap();
+        assert_eq!(kept, b"mine\n", "{way}");
     }
 }

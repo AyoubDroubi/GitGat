@@ -62,6 +62,14 @@ describe("SyncButtons", () => {
     expect(commands).toContain("history_page");
   });
 
+  it("can pull into a branch that has no commits yet", () => {
+    repo.head = null;
+    repo.summary = { ...repo.summary!, branch: "main", detachedAt: null };
+    const { getByRole } = render(SyncButtons);
+    expect((getByRole("button", { name: "Pull" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("busy shows 'Another sync is running'", async () => {
     failMock("fetch", { kind: "busy", message: "network is already in progress" });
     const { getByRole } = render(SyncButtons);
