@@ -26,7 +26,7 @@
   <button
     type="button"
     class="branch"
-    title={detachedAt ? `Detached HEAD at ${detachedAt}` : "Branches"}
+    title={detachedAt ? `Detached HEAD at ${detachedAt}` : `Branches (on ${repo.summary?.branch ?? "an unknown branch"})`}
     onclick={() => route.go("branches")}
   >
     <span class="branch-icon"><Icon name="branches" size={14} /></span>
@@ -86,7 +86,7 @@
     padding: 7px 12px;
     color: var(--fg-0);
     font-weight: 600;
-    min-width: 0;
+    min-width: 120px;
   }
   .branch .mono {
     font-size: var(--fs-sm);
@@ -105,6 +105,11 @@
     color: var(--fg-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
+    /* Gives way before the branch and the tools do. */
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .switching {
     display: inline-flex;

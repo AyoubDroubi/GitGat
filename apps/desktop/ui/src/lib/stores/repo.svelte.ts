@@ -12,6 +12,8 @@ class RepoStore {
   recents = $state<RecentEntry[]>([]);
   head = $state<BranchView | null>(null);
   opening = $state(false);
+  /** The app has just started and looks for the repository to open again. */
+  starting = $state(false);
   /**
    * Grows with every open and close, also of the same folder. A screen that
    * loads its own data does so in an effect on this: it may be shown before
@@ -75,10 +77,13 @@ class RepoStore {
    */
   async reopenLast(): Promise<boolean> {
     let list: RecentEntry[];
+    this.starting = true;
     try {
       list = await api.recentRepos();
     } catch {
       return false;
+    } finally {
+      this.starting = false;
     }
     this.recents = list;
     if (this.summary || this.opening) return false;

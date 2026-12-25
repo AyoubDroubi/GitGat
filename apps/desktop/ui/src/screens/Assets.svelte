@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { UNREAL_ATTRIBUTES, kindLabel } from "../lib/asset-kinds";
   import AssetFilters from "../lib/components/AssetFilters.svelte";
-  import EmptyState from "../lib/components/EmptyState.svelte";
+  import NoRepository from "../lib/components/NoRepository.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import LockBadge from "../lib/components/LockBadge.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
@@ -201,14 +201,7 @@
 {/snippet}
 
 {#if !repo.summary}
-  <EmptyState
-    icon="assets"
-    title="No repository open"
-    body="Open a local Git repository to see its protected files."
-    actionLabel="Open repository"
-    busy={repo.opening}
-    onaction={() => void repo.pickAndOpen()}
-  />
+  <NoRepository icon="assets" body="Open a local Git repository to see its protected files." />
 {:else}
   <div class="screen">
     <header class="head">
@@ -993,6 +986,24 @@
     .with-locks .kind,
     .with-locks .thead .change-head,
     .with-locks .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+  }
+  /* Large text: the name is worth more than the size. */
+  @container (max-width: 640px) {
+    .grid {
+      grid-template-columns: 20px 20px minmax(0, 1fr) 76px 104px;
+    }
+    .with-locks .grid {
+      grid-template-columns: 20px 20px minmax(120px, 1fr) 20px 110px 132px;
+      column-gap: 8px;
+    }
+    .kind,
+    .with-locks .size {
       position: absolute;
       width: 1px;
       height: 1px;

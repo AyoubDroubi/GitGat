@@ -4,6 +4,7 @@
   import DiffView from "../lib/components/DiffView.svelte";
   import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
+  import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
@@ -23,6 +24,14 @@
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void } | undefined = $state();
   let diffMode = $state<DiffMode>("unified");
+  let visible = $state.raw({ first: 0, last: 1 });
+
+  /** The one row that Tab reaches: the selected one, or the first in view. */
+  const stop = $derived(
+    history.selectedIndex >= visible.first && history.selectedIndex < visible.last
+      ? history.selectedIndex
+      : visible.first,
+  );
 
   /** As wide as its lanes, and never narrower than its heading. */
   const graphWidth = $derived(
@@ -83,14 +92,7 @@
 </script>
 
 {#if !repo.summary}
-  <EmptyState
-    icon="history"
-    title="No repository open"
-    body="Open a local Git repository to see its history."
-    actionLabel="Open repository"
-    busy={repo.opening}
-    onaction={() => void repo.pickAndOpen()}
-  />
+  <NoRepository icon="history" body="Open a local Git repository to see its history." />
 {:else}
   <div class="screen">
     <TopBar title="History">
@@ -100,7 +102,7 @@
     <div class="panes">
       <section class="commits" aria-label="Commits">
         <div class="columns" aria-hidden="true">
-          <span style:width="{graphWidth}px">Graph</span><span>Message</span><span>Author</span><span>Date</span><span class="hash">Commit</span>
+          <span style:width="{graphWidth}px">Graph</span><span>Message</span><span class="author-head">Author</span><span>Date</span><span class="hash">Commit</span>
         </div>
 
         {#if history.error && !history.loaded}
@@ -131,7 +133,10 @@
               label="Commit list"
               initialScrollTop={history.scrollTop}
               onscrolled={(top) => (history.scrollTop = top)}
-              onrange={(first, last) => void history.onRange(first, last)}
+              onrange={(first, last) => {
+                visible = { first, last };
+                void history.onRange(first, last);
+              }}
             >
               {#snippet overlay(start: number, end: number)}
                 <GraphCanvas
@@ -149,6 +154,7 @@
                   class={["row", history.selectedIndex === i && "selected"]}
                   data-row-button
                   data-index={i}
+                  tabindex={i === stop ? 0 : -1}
                   aria-current={history.selectedIndex === i ? "true" : undefined}
                   aria-label={rowLabel(r)}
                   onclick={() => history.select(i)}
@@ -162,7 +168,7 @@
                         {/each}
                       </span>
                     {/if}
-                    <bdi class="summary">{r.summary}</bdi>
+                    <bdi class="summary" title={r.summary}>{r.summary}</bdi>
                   </span>
                   <bdi class="author">{r.authorName}</bdi>
                   <span class="date">{historyDate(r.time)}</span>
@@ -253,6 +259,17 @@
       grid-template-columns: auto minmax(0, 1fr) 90px 80px;
     }
     .hash {
+      display: none;
+    }
+  }
+  /* Large text: the details have the author too. */
+  @container (max-width: 520px) {
+    .columns,
+    .row {
+      grid-template-columns: auto minmax(0, 1fr) 80px;
+    }
+    .author,
+    .author-head {
       display: none;
     }
   }
@@ -363,7 +380,7 @@
     border-top: 1px solid var(--line);
   }
   .details {
-    width: clamp(300px, 25vw, 400px);
+    width: clamp(240px, 25vw, 400px);
     flex: none;
     display: flex;
     flex-direction: column;

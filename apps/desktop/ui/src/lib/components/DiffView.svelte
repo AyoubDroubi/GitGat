@@ -117,9 +117,10 @@
 
 <header class="bar">
   {#if parts}
-    <bdi class="path" dir="ltr"><span class="folder">{parts.folder}</span><span class="name">{parts.name}</span></bdi>
+    <bdi class="path" dir="ltr" title={shownPath}><span class="folder">{parts.folder}</span><span class="name">{parts.name}</span></bdi>
+  {:else}
+    <div class="grow"></div>
   {/if}
-  <div class="grow"></div>
   {#if text}
     <div class="toggle" role="group" aria-label="Diff layout">
       <button type="button" aria-pressed={mode === "unified"} onclick={() => (mode = "unified")}
@@ -238,12 +239,13 @@
 
 <style>
   .bar {
-    height: 48px;
+    min-height: 48px;
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    padding: 0 20px;
+    gap: 6px 10px;
+    padding: 6px 20px;
     border-bottom: 1px solid var(--line);
   }
   .path {
@@ -251,8 +253,18 @@
     font-size: var(--fs-sm);
     color: var(--fg-1);
     white-space: nowrap;
+    display: flex;
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+  .path .folder,
+  .path .name {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* The folder gives way first. */
+  .path .folder {
+    flex: 0 1000 auto;
     min-width: 0;
   }
   .path .name {

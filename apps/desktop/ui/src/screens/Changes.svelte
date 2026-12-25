@@ -5,6 +5,7 @@
   import DiffView from "../lib/components/DiffView.svelte";
   import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
+  import NoRepository from "../lib/components/NoRepository.svelte";
   import FileRow from "../lib/components/FileRow.svelte";
   import type { RowLock } from "../lib/components/FileRow.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -245,13 +246,7 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 {#if !repo.summary}
-  <EmptyState
-    title="No repository open"
-    body="Open a local Git repository to see its changes, history and branches."
-    actionLabel="Open repository"
-    busy={repo.opening}
-    onaction={() => void repo.pickAndOpen()}
-  >
+  <NoRepository body="Open a local Git repository to see its changes, history and branches.">
     {#if openableRecents.length > 0}
       <section class="recent-list" aria-labelledby="changes-recent-label">
         <h3 id="changes-recent-label" class="recent-label">Recent</h3>
@@ -276,7 +271,7 @@
         </ul>
       </section>
     {/if}
-  </EmptyState>
+  </NoRepository>
 {:else}
   <div class="screen">
     <TopBar>
@@ -297,8 +292,10 @@
 
     <div class="panes">
       <section class="list-pane" aria-label="Changed files">
-        <LockabilityBanner {lockability} />
-        <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
+        <div class="notices">
+          <LockabilityBanner {lockability} />
+          <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
+        </div>
 
         {#if !changes.view && changes.error}
           <div class="failed" role="alert">
@@ -690,6 +687,7 @@
     border-radius: var(--r-sm);
     padding: 7px 10px;
     width: 240px;
+    min-width: 110px;
     color: var(--fg-2);
   }
   .filter:focus-within {
@@ -719,7 +717,7 @@
     min-height: 0;
   }
   .list-pane {
-    width: 440px;
+    width: clamp(300px, 38vw, 440px);
     flex: none;
     display: flex;
     flex-direction: column;
@@ -727,9 +725,16 @@
     background: var(--bg-0);
     min-height: 0;
   }
-  .list {
-    flex: 1;
+  /* A long notice scrolls, so that files and the commit button stay in view. */
+  .notices {
+    flex: 0 1 auto;
     min-height: 0;
+    max-height: 45%;
+    overflow-y: auto;
+  }
+  .list {
+    flex: 1 0 0;
+    min-height: 100px;
     padding-top: 4px;
   }
   .clean {

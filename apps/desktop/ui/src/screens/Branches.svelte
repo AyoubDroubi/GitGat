@@ -2,6 +2,7 @@
   import { tick, untrack } from "svelte";
   import BranchRow from "../lib/components/BranchRow.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
+  import NoRepository from "../lib/components/NoRepository.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
@@ -153,14 +154,7 @@
 </script>
 
 {#if !repo.summary}
-  <EmptyState
-    icon="branches"
-    title="No repository open"
-    body="Open a local Git repository to manage its branches."
-    actionLabel="Open repository"
-    busy={repo.opening}
-    onaction={() => void repo.pickAndOpen()}
-  />
+  <NoRepository icon="branches" body="Open a local Git repository to manage its branches." />
 {:else}
   <div class="screen">
     <TopBar />
@@ -369,8 +363,21 @@
     padding: 8px 28px 20px;
     min-height: 0;
   }
+  /* Large text or a small window: the list needs the whole width. */
+  @media (max-width: 1040px) {
+    .body {
+      flex-direction: column;
+      gap: 12px;
+    }
+    .side.side {
+      width: auto;
+      max-height: 38%;
+      padding-top: 0;
+    }
+  }
   .lists {
     flex: 1;
+    min-height: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;

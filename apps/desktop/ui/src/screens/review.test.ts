@@ -4,18 +4,20 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import SyncButtons from "../lib/components/SyncButtons.svelte";
 import Toast from "../lib/components/Toast.svelte";
 import TopBar from "../lib/components/TopBar.svelte";
-import { MOCK_ROOT, failMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
+import { MOCK_ROOT, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { assets } from "../lib/stores/assets.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
+import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { sync } from "../lib/stores/sync.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
 import Assets from "./Assets.svelte";
 import Branches from "./Branches.svelte";
 import Changes from "./Changes.svelte";
+import History from "./History.svelte";
 
 async function openIn(which: MockGitCase | null) {
   resetMock();
@@ -276,5 +278,78 @@ describe("a commit message that is not committed yet", () => {
     await waitFor(() => expect(summary(container).value).toBe(""));
     repo.summary = here;
     await waitFor(() => expect(summary(container).value).toBe("Raise the jump"));
+  });
+});
+
+describe("the commit list", () => {
+  const stops = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("[data-row-button]")].filter((b) => b.tabIndex === 0);
+
+  it("is one Tab stop, which follows the selection", async () => {
+    await openIn(null);
+    history.reset();
+    const { container } = render(History);
+    await waitFor(() => expect(stops(container)).toHaveLength(1));
+    expect(stops(container)[0].dataset.index).toBe("0");
+    await fireEvent.click(stops(container)[0]);
+    stops(container)[0].focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    await waitFor(() => expect((document.activeElement as HTMLElement).dataset.index).toBe("1"));
+    expect(stops(container)).toEqual([document.activeElement]);
+  });
+});
+
+describe("a name that may be cut", () => {
+  it("is whole in the tooltip of a commit", async () => {
+    await openIn(null);
+    const { container } = render(History);
+    await waitFor(() => expect(container.querySelector(".summary")).not.toBeNull());
+    for (const el of container.querySelectorAll<HTMLElement>(".summary")) expect(el.title).toBe(text(el));
+  });
+
+  it("is whole in the tooltip of a branch", async () => {
+    await openIn(null);
+    const { container } = render(Branches);
+    await waitFor(() => expect(container.querySelector("[data-branch]")).not.toBeNull());
+    for (const el of container.querySelectorAll<HTMLElement>("[data-branch]")) {
+      expect(el.querySelector<HTMLElement>(".name")!.title).toBe(el.dataset.branch);
+    }
+  });
+
+  it("is whole in the tooltip of the current branch", async () => {
+    await openIn(null);
+    const { getByRole } = render(TopBar);
+    expect(getByRole("button", { name: /feature\/hero-level/ }).title).toContain("feature/hero-level");
+  });
+});
+
+describe("while the last repository opens", () => {
+  it.each([
+    ["Changes", Changes],
+    ["History", History],
+    ["Branches", Branches],
+    ["Assets", Assets],
+  ] as const)("%s does not say that none is open", async (_name, Screen) => {
+    repo.close();
+    resetMock();
+    const list = holdMock("recent_repos");
+    const opening = holdMock("open_repo");
+    const done = repo.reopenLast();
+    const { container } = render(Screen);
+    expect(container.textContent).toContain("Opening your repository");
+    list();
+    await waitFor(() => expect(repo.opening).toBe(true));
+    expect(container.textContent).toContain("Opening your repository");
+    expect(container.textContent).not.toContain("No repository open");
+    opening();
+    expect(await done).toBe(true);
+  });
+
+  it("says so when there is none", async () => {
+    repo.close();
+    resetMock();
+    failMock("recent_repos", { kind: "io", message: "no list" });
+    const { container } = render(Changes);
+    expect(await repo.reopenLast()).toBe(false);
+    await waitFor(() => expect(container.textContent).toContain("No repository open"));
   });
 });

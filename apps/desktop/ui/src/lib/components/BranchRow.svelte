@@ -52,7 +52,7 @@
       aria-current={local.isHead ? "true" : undefined}
       {onkeydown}
     >
-      <span class="name mono">
+      <span class="name mono" title={local.name}>
         <bdi>{local.name}</bdi>
         {#if local.isHead}<span class="current-label">Current</span>{/if}
       </span>
@@ -116,7 +116,7 @@
 {:else if remote}
   <div class={["row", "remote", props.first && "first", props.last && "last"]} data-branch={remote.name}>
     <button type="button" class="main" data-row-button data-index={props.index} {onkeydown}>
-      <bdi class="name mono remote-name">{remote.name}</bdi>
+      <bdi class="name mono remote-name" title={remote.name}>{remote.name}</bdi>
       <span class="meta"><bdi>{remote.authorName}</bdi> · {historyDate(remote.time)}</span>
     </button>
     <span class="actions">
