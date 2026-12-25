@@ -353,3 +353,36 @@ describe("while the last repository opens", () => {
     await waitFor(() => expect(container.textContent).toContain("No repository open"));
   });
 });
+
+describe("the file filter", () => {
+  const label = (c: HTMLElement) => [...c.querySelectorAll(".section-label")].map(text);
+
+  it("ends when another repository opens", async () => {
+    await openIn(null);
+    changes.filter = "Hero";
+    await repo.open(MOCK_ROOT);
+    expect(changes.filter).toBe("");
+  });
+
+  it("says how much it hides, and stages only what it shows", async () => {
+    await openIn(null);
+    const { container, getByRole, queryByRole } = render(Changes);
+    changes.filter = "Stone";
+    await waitFor(() => expect(label(container)).toEqual(["Changes · 1 of 5"]));
+    expect(container.textContent).toContain("2 staged files are hidden by the filter");
+    expect(queryByRole("button", { name: "Stage all" })).toBeNull();
+    await fireEvent.click(getByRole("button", { name: "Stage 1 shown" }));
+    await waitFor(() => expect(mockCalls.some((c) => c.command === "stage_all")).toBe(true));
+    expect(mockCalls.find((c) => c.command === "stage_all")!.args.paths).toEqual(["Content/Materials/M_Stone.uasset"]);
+  });
+
+  it("says when nothing matches, and can be cleared there", async () => {
+    await openIn(null);
+    const { container, getByRole } = render(Changes);
+    changes.filter = "zzzz";
+    await waitFor(() => expect(container.textContent).toContain('No file matches "zzzz"'));
+    await fireEvent.click(getByRole("button", { name: "Show all files" }));
+    expect(changes.filter).toBe("");
+    await waitFor(() => expect(label(container)).toEqual(["Staged · 2", "Changes · 5"]));
+  });
+});

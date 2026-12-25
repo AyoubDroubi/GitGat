@@ -22,7 +22,7 @@
   import type { AffectedFile, ChangeEntry, Side } from "../lib/types";
 
   type Item =
-    | { t: "header"; side: Side; label: string; count: number }
+    | { t: "header"; side: Side; label: string; count: number; total: number }
     | { t: "row"; side: Side; entry: ChangeEntry };
 
   /** Row pitch: 44 px row + 2 px gap. */
@@ -52,15 +52,17 @@
     // Headers only once a status exists: no "Changes · 0" while loading.
     if (!changes.view) return out;
     if (changes.staged.length > 0) {
-      out.push({ t: "header", side: "staged", label: "Staged", count: changes.staged.length });
+      out.push({ t: "header", side: "staged", label: "Staged", count: changes.staged.length, total: changes.stagedTotal });
       for (const entry of changes.staged) out.push({ t: "row", side: "staged", entry });
     }
-    out.push({ t: "header", side: "unstaged", label: "Changes", count: changes.unstaged.length });
+    out.push({ t: "header", side: "unstaged", label: "Changes", count: changes.unstaged.length, total: changes.unstagedTotal });
     for (const entry of changes.unstaged) out.push({ t: "row", side: "unstaged", entry });
     return out;
   });
 
   /** Recents offered on the no-repository screen (existing folders only). */
+  /** They are committed too. */
+  const hiddenStaged = $derived(changes.stagedTotal - changes.staged.length);
   const openableRecents = $derived(repo.recents.filter((r) => r.exists).slice(0, 5));
   const selectedEntry = $derived(changes.entry(changes.selected));
   const lockability = $derived(changes.view?.lockability);
@@ -326,6 +328,15 @@
           <div class="clean">
             <EmptyState icon="changes" title="No changes" body="The working tree matches the last commit." />
           </div>
+        {:else if changes.staged.length + changes.unstaged.length === 0}
+          <div class="clean">
+            <EmptyState
+              icon="search"
+              title={`No file matches "${changes.filter.trim()}"`}
+              actionLabel="Show all files"
+              onaction={() => (changes.filter = "")}
+            />
+          </div>
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
@@ -333,7 +344,7 @@
               {#snippet row(item: Item)}
                 {#if item.t === "header"}
                   <div class="section" data-row="header">
-                    <span class="section-label">{item.label} · {item.count}{#if item.side === "unstaged" && changes.conflicts > 0}{" · "}
+                    <span class="section-label">{item.label} · {item.count}{item.count < item.total ? ` of ${item.total}` : ""}{#if item.side === "unstaged" && changes.conflicts > 0}{" · "}
                         <span class="conflicts">{changes.conflicts} with conflicts</span>{/if}</span>
                     <div class="grow"></div>
                     {#if item.count > 0}
@@ -346,7 +357,8 @@
                           : undefined}
                         onclick={() => stageAll(item.side)}
                       >
-                        {item.side === "staged" ? "Unstage all" : "Stage all"}
+                        {item.side === "staged" ? "Unstage" : "Stage"}
+                        {item.count < item.total ? `${item.count} shown` : "all"}
                       </button>
                     {/if}
                   </div>
@@ -392,6 +404,12 @@
                   No branch is checked out: this commit will belong to no branch.
                   <button type="button" class="inline-link" onclick={() => route.go("branches")}>Create a branch first</button>
                 </span>
+              </div>
+            {/if}
+            {#if hiddenStaged > 0}
+              <div class="commit-status">
+                <Icon name="search" size={14} />
+                <span>{hiddenStaged} staged {hiddenStaged === 1 ? "file is" : "files are"} hidden by the filter</span>
               </div>
             {/if}
             {#if changes.stagedLeftOver > 0}

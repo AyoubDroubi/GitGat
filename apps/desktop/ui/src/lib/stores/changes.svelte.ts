@@ -59,6 +59,9 @@ class ChangesStore {
   /** Files with conflicts among `unstaged`. */
   conflicts = $derived(this.unstaged.filter((e) => e.conflicted).length);
 
+  /** Changes that are not staged, also those that the filter hides. */
+  unstagedTotal = $derived((this.view?.entries ?? []).filter((e) => e.unstaged !== null || e.conflicted).length);
+
   /** Bumped by `reset`: status results of an earlier repository are dropped. */
   private epoch = 0;
   /** Stamp of the latest status request ("requested-at"; grows per request). */
@@ -107,6 +110,7 @@ class ChangesStore {
   reset(): void {
     toasts.dismissLeftFiles();
     this.view = null;
+    this.filter = "";
     this.epoch++;
     this.acceptedAt = 0;
     this.running = null;
