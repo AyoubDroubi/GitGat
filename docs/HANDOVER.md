@@ -1,4 +1,4 @@
-# Handover: Barrage Gate 0.1.1 and Barrage Keeper
+# Handover: Barrage Gate and Barrage Keeper
 
 State on 2026-12-25. Start here, then read the documents linked below.
 
