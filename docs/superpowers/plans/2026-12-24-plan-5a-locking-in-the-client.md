@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: draft. The owner has not approved it. No code may start before that.**
+**Status: draft, the owner has not approved it yet. Tasks 1 and 2 are built, but nothing uses them. The other tasks are not in this repository.**
 
 **Goal:** Barrage Gate and `barrage` can take, show, respect and release Barrage Keeper locks, proven against a real Keeper with test accounts, before anything from Azure is needed.
 
@@ -234,7 +234,7 @@ pub fn may_lock(default_branch_blob: Option<&str>, disk_blob: Option<&str>) -> R
 
 - [ ] **Step 1: Failing tests.** Locking a selection is all or none, and a conflict names the owner and the file. An old copy of a file is refused with "Pull first". Unlock with work that is not pushed asks once more. An answer for a repository that is no longer open changes nothing. An address from `.barrage.toml` is contacted only after the person agrees to the host by name. Offline: the last locks are shown with their age, and Lock and Unlock are disabled with the reason. In a released build without sign-in, no lock control is shown.
 - [ ] **Step 2: Run** `cargo test -p barrage-gate` and `npm test`. Expected: FAIL.
-- [ ] **Step 3: Implement** the boards of the page "Planned locks with Keeper" in the canvas "Barrage Gate Design" (https://claude.ai/artifact/Gi1AefJSSgSzcoaUnm8gMm), with the owner's comments on them. A state without a board gets one first.
+- [ ] **Step 3: Implement** the boards of the page "Planned locks with Keeper" in the canvas "Barrage Gate Design". A state without a board gets one first.
 - [ ] **Step 4: Run.** Expected: PASS. Then try it in the real window with two test accounts on two clones.
 - [ ] **Step 5: Commit** `feat(desktop): lock and unlock assets`.
 
