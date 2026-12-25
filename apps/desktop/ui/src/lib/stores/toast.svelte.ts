@@ -7,6 +7,8 @@ export interface ToastItem {
   id: number;
   tone: ToastTone;
   message: string;
+  /** It is about files that Changes lists: offers the way there. */
+  toChanges: boolean;
 }
 
 export interface ErrorOptions {
@@ -149,7 +151,7 @@ class ToastStore {
     const id = this.next++;
     // Keep the newest few; an error storm must not fill the screen.
     for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
-    this.items = [...this.items, { id, tone, message }];
+    this.items = [...this.items, { id, tone, message, toChanges: stays }];
     if (!stays && (tone !== "error" || message.length <= LONG_MESSAGE)) {
       this.timers.set(
         id,

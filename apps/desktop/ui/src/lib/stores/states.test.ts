@@ -48,7 +48,7 @@ describe("files in use", () => {
     expect([...called()]).toEqual(expect.arrayContaining(["get_status", "list_branches", "head", "history_page"]));
     expect(await sync.run("pull")).toBe(false);
     expect(messages().at(-1)).toMatch(
-      /^Files left by an earlier attempt are in the way of the pull\. Not in place: .* and 1 more\. Open Changes to put the 4 files in order\.$/,
+      /^Files left by an earlier attempt are in the way of the pull\. Not in place: .* and 1 more\. Put the 4 files in order in Changes\.$/,
     );
     // The advice followed: nothing is left, and the pull goes through.
     mockClean();
@@ -65,7 +65,7 @@ describe("Stage all with conflicts", () => {
     expect(sent).toHaveLength(5);
     expect(sent).not.toContain("Config/DefaultGame.ini");
     expect(changes.unstaged.map((e) => e.path)).toEqual(["Config/DefaultGame.ini", "Content/Maps/L_Forest.umap"]);
-    expect(messages()).toEqual(["Left out 2 files with conflicts. Resolve them, then stage each on its own."]);
+    expect(messages()).toEqual(["Left out 2 files with conflicts. Resolve them, then mark each as resolved."]);
   });
 
   it("only conflicts: nothing is sent", async () => {

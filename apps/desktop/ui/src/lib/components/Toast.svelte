@@ -1,5 +1,6 @@
 <script lang="ts">
   import { messageParts } from "../messages";
+  import { route } from "../route.svelte";
   import { toasts } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
 </script>
@@ -21,6 +22,9 @@
             {/if}
           {/each}
         {:else}{t.message}{/if}
+        {#if t.toChanges && route.current !== "changes"}
+          <button type="button" class="action" onclick={() => route.go("changes")}>Open Changes</button>
+        {/if}
       </div>
       <button type="button" class="close" aria-label="Dismiss" onclick={() => toasts.dismiss(t.id)}>
         <Icon name="close" size={12} />
@@ -89,6 +93,20 @@
   }
   .more {
     color: var(--fg-2);
+  }
+  .action {
+    display: block;
+    margin-top: 8px;
+    padding: 5px 12px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+  }
+  .action:hover {
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .close {
     flex: none;

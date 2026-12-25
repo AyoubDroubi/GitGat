@@ -60,7 +60,7 @@ describe("advice about files a switch or pull left", () => {
     expect(steps).toEqual(["2 files may hold somebody's own work: look at each before you change it."]);
     for (const kind of ["files_in_use", "partly_updated"]) {
       const shown = friendlyMessage({ kind, message: "x", files: [file("unknown")] });
-      expect(shown).toContain("look at it before you change it");
+      expect(shown).toContain("Look at it in Changes before you change it");
       expect(shown).not.toMatch(/discard|delete|restore/i);
     }
   });
@@ -105,7 +105,7 @@ describe("a switch or pull that stopped", () => {
       message: `${state} git could not replace or remove \`held\`, probably open in another program. Not your changes, but left by it: \`new\`.`,
       files: [named("new", "incoming", true), named("held", "inUse")],
     });
-    expect(shown).toContain("program: `held`. Close that program, then open Changes to put the file in order.");
+    expect(shown).toContain("program: `held`. Close that program, then put the file in order in Changes.");
     expect(shown).not.toContain("`new`");
   });
 

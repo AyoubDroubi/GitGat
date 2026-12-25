@@ -16,7 +16,7 @@ export const KIND_MESSAGE: Record<string, string> = {
 const KIND_NEXT: Record<string, string> = {
   no_upstream: "Publish the branch to put it on the remote.",
   branch_case_mismatch: "Windows can't keep two such names apart: use the existing one, or a different name.",
-  conflicts: "Resolve the conflicts in those files, then stage each of them.",
+  conflicts: "Resolve the conflicts in those files, then mark each as resolved.",
   nested_repository: "Leave that folder out, or move it out of this repository.",
 };
 
@@ -50,6 +50,18 @@ export function leftOverAdvice(files: AffectedFile[]): string[] {
     );
   }
   return steps;
+}
+
+/** What to do about one of those files, said beside it. */
+export function leftOverStep(f: AffectedFile, staged: boolean): string {
+  const todo =
+    f.state === "unknown"
+      ? "It may hold somebody's own work: look at it before you change it."
+      : f.isNew
+        ? "It is new: delete it in the folder yourself."
+        : null;
+  if (staged) return todo ? `It is staged: unstage it first. ${todo}` : "It is staged: unstage it, then restore it.";
+  return todo ?? "Restore it.";
 }
 
 const isStopped = (err: ApiErrorData): boolean => err.kind === "files_in_use" || err.kind === "partly_updated";
@@ -91,10 +103,10 @@ function stoppedMessage(err: ApiErrorData): string {
   const one = left.length === 1;
   let step = "try again";
   if (left.some((f) => f.state === "unknown")) {
-    step = `open Changes and look at ${one ? "it" : "each file"} before you change it`;
+    step = `look at ${one ? "it" : "each file"} in Changes before you change it`;
   } else if (left.length > 0) {
     const them = one ? "the file" : `the ${left.length} files`;
-    step = left.every(isRestorable) ? `restore ${them} in Changes` : `open Changes to put ${them} in order`;
+    step = left.every(isRestorable) ? `restore ${them} in Changes` : `put ${them} in order in Changes`;
   }
   const next = held ? `Close that program, then ${step}.` : `${step.charAt(0).toUpperCase()}${step.slice(1)}.`;
   return withNext(err.message.split(FILES_FOLLOW)[0], `${which} ${next}`);
