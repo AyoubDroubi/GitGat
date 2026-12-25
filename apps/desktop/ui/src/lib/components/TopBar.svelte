@@ -43,7 +43,7 @@
       Switching to <bdi class="mono">{branches.switching}</bdi>…
     </span>
   {:else if repo.head}
-    <span class="status">
+    <span class="status" title={upstreamRemote && !repo.head.gone ? "As of the last fetch" : undefined}>
       {#if repo.head.gone}
         Upstream gone
       {:else if upstreamRemote}

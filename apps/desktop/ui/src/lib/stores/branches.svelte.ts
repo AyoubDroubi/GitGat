@@ -32,7 +32,7 @@ class BranchesStore {
   local = $state<BranchView[]>([]);
   remote = $state<RemoteBranchView[]>([]);
   loaded = $state(false);
-  /** The first load failed: shown in place with Retry. */
+  /** The first load failed: shown in place with Try again. */
   error = $state<string | null>(null);
   /** A switch/create/delete is running. */
   busy = $state(false);

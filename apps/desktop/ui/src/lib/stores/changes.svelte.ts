@@ -25,7 +25,7 @@ function matches(e: ChangeEntry, filter: string): boolean {
 class ChangesStore {
   view = $state<StatusView | null>(null);
   loading = $state(false);
-  /** The first status failed: shown in place with Retry, not as a skeleton. */
+  /** The first status failed: shown in place with Try again, not as a skeleton. */
   error = $state<string | null>(null);
   filter = $state("");
   selected = $state<Selection | null>(null);
@@ -53,6 +53,8 @@ class ChangesStore {
   stagedLeftOver = $derived(
     (this.view?.entries ?? []).filter((e) => e.staged !== null && this.leftOver.has(e.path)).length,
   );
+  /** A killed git left `index.lock`: it refuses to stage, commit, pull or switch until that is gone. */
+  gitLocked = $derived(this.view?.unfinished?.indexLockLeft === true);
   total = $derived(this.view?.entries.length ?? 0);
   /** Files with conflicts among `unstaged`. */
   conflicts = $derived(this.unstaged.filter((e) => e.conflicted).length);
@@ -265,6 +267,13 @@ class ChangesStore {
       return;
     }
     const e = this.entry(sel);
+    // git describes a conflict in a form of its own, which is no diff of two versions.
+    if (e?.conflicted) {
+      this.diff = null;
+      this.diffWanted = null;
+      this.diffLoading = false;
+      return;
+    }
     const loadedFor = e ? { key: keyOf(sel), sig: signature(e) } : null;
     this.diffWanted = loadedFor ? { ...loadedFor, full } : null;
     // A background reload swaps the content in place: no busy flicker.
@@ -323,8 +332,8 @@ class ChangesStore {
       if (left > 0) {
         toasts.info(
           left === 1
-            ? "Left out 1 file with conflicts. Resolve it, then stage it on its own."
-            : `Left out ${left} files with conflicts. Resolve them, then stage each on its own.`,
+            ? "Left out 1 file with conflicts. Resolve it, then mark it as resolved."
+            : `Left out ${left} files with conflicts. Resolve them, then mark each as resolved.`,
         );
       }
       if (found.leftOver.length > 0) {

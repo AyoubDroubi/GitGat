@@ -139,7 +139,7 @@ describe("Changes list keys outside rows", () => {
 });
 
 describe("Changes screen when the first status fails", () => {
-  it("shows the error in place with Retry instead of a skeleton forever", async () => {
+  it("shows the error in place with Try again instead of a skeleton forever", async () => {
     resetMock();
     changes.filter = "";
     const { failMock } = await import("../lib/mock");
@@ -149,7 +149,7 @@ describe("Changes screen when the first status fails", () => {
     const { getByRole, getByText, container } = render(Changes);
     expect(getByText("index file is corrupt")).toBeTruthy();
     expect(container.querySelector("[aria-busy='true']")).toBeNull();
-    await fireEvent.click(getByRole("button", { name: "Retry" }));
+    await fireEvent.click(getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
     expect(changes.error).toBeNull();
   });

@@ -47,8 +47,9 @@
     return out;
   });
   const actionsDisabled = $derived(branches.busy || sync.running !== null);
+  const switchDisabled = $derived(actionsDisabled || changes.gitLocked);
   const fetched = $derived(
-    sync.lastFetched ? `Last fetched ${relativeTime(sync.lastFetched / 1000)}` : "Not fetched yet this session",
+    sync.lastFetched ? `Last fetched ${relativeTime(sync.lastFetched / 1000)}` : "Not fetched yet this session: ahead and behind are from the last fetch",
   );
 
   $effect(() => {
@@ -95,6 +96,7 @@
   }
 
   function activate(item: Item) {
+    if (changes.gitLocked) return;
     if (item.t === "local") {
       if (!item.branch.isHead) void branches.switchTo(item.branch.name);
     } else if (item.t === "remote") void branches.checkout(item.branch.name);
@@ -168,7 +170,7 @@
         <span class="subtitle">{fetched} · pull is fast-forward only</span>
       </div>
       <div class="grow"></div>
-      <button type="button" class="btn primary" disabled={branches.busy} onclick={() => void openNew()}>
+      <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} onclick={() => void openNew()}>
         New branch
       </button>
     </div>
@@ -181,7 +183,7 @@
               icon="alert"
               title="Can't list branches"
               body={branches.error}
-              actionLabel="Retry"
+              actionLabel="Try again"
               onaction={() => void branches.refresh()}
             />
           </div>
@@ -202,6 +204,7 @@
                     first={item.first}
                     last={item.last}
                     disabled={actionsDisabled}
+                    {switchDisabled}
                     onactivate={() => activate(item)}
                     onswitch={() => void branches.switchTo(item.branch.name)}
                     onpush={(setUpstream) => void sync.run("push", item.branch.name, setUpstream)}
@@ -215,6 +218,7 @@
                     first={item.first}
                     last={item.last}
                     disabled={actionsDisabled}
+                    {switchDisabled}
                     onactivate={() => activate(item)}
                     oncheckout={() => void branches.checkout(item.branch.name)}
                   />

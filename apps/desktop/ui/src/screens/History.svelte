@@ -109,7 +109,7 @@
               icon="alert"
               title="Can't read the history"
               body={history.error}
-              actionLabel="Retry"
+              actionLabel="Try again"
               busy={history.loading}
               onaction={() => void history.load()}
             />

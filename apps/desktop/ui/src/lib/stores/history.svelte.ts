@@ -22,7 +22,7 @@ class HistoryStore {
   hasMore = $state(false);
   /** A page request is in flight. */
   loading = $state(false);
-  /** The first page failed: shown in place with Retry. */
+  /** The first page failed: shown in place with Try again. */
   error = $state<string | null>(null);
   /** At least one page arrived for the open repository. */
   loaded = $state(false);
