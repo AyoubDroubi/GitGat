@@ -45,6 +45,25 @@ fn bad_path(e: PathError) -> GitError {
     GitError::Parse(format!("unusable path: {e}"))
 }
 
+/// Whether `path` holds LFS pointers that git merged as text: with the marks of
+/// the conflict in it, or with both versions after somebody removed the marks.
+fn is_broken_pointer(path: &std::path::Path) -> bool {
+    const VERSION: &[u8] = b"version https://git-lfs.github.com/spec/";
+    // Two pointers and the marks, with room for long branch names.
+    const LARGEST: u64 = 8 * 1024;
+    let is_small = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= LARGEST);
+    let text = is_small.then(|| std::fs::read(path).ok()).flatten();
+    text.is_some_and(|text| {
+        let lines = |start: &[u8]| {
+            text.split(|b| *b == b'\n')
+                .filter(|line| line.starts_with(start))
+                .count()
+        };
+        let marked = lines(VERSION) > 0 && lines(b"<<<<<<< ") > 0;
+        marked || (text.starts_with(VERSION) && (lines(b"oid ") != 1 || lines(b"size ") != 1))
+    })
+}
+
 /// Fails if one of `changes` is in conflict.
 fn refuse_conflicts<'a>(
     changes: impl Iterator<Item = &'a FileChange>,
@@ -447,6 +466,13 @@ impl GitCli {
                 .filter(|c| !selection.names(&c.path) && selection.covers(&c.path)),
             "a named folder holds files with conflicts",
         )?;
+        self.refuse_broken_pointers(
+            changes
+                .iter()
+                .filter(|c| selection.covers(&c.path) && (c.unstaged.is_some() || c.conflicted)),
+            "`git checkout --ours -- <file>` or `git checkout --theirs -- <file>`",
+        )
+        .await?;
         self.settle(&changes, cancel).await?;
         let named = selection.spelled_as(changes.iter().map(|c| &c.path));
         self.run_with_paths(&["add"], &named.map_err(bad_path)?, cancel)
@@ -573,6 +599,35 @@ impl GitCli {
             .await
     }
 
+    /// Fails if one of `changes` is an LFS file that holds the text of a
+    /// conflict. `way_out` names the commands that take one of the versions.
+    async fn refuse_broken_pointers<'a>(
+        &self,
+        changes: impl Iterator<Item = &'a FileChange>,
+        way_out: &str,
+    ) -> Result<(), GitError> {
+        let mut paths: Vec<String> = changes.map(|c| c.path.as_str().to_owned()).collect();
+        let root = self.root.clone();
+        let broken = tokio::task::spawn_blocking(move || {
+            paths.retain(|path| is_broken_pointer(&root.join(path)));
+            paths
+        })
+        .await
+        .map_err(|e| GitError::Parse(format!("reading the changed files failed: {e}")))?;
+        if broken.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = broken.iter().map(String::as_str).collect();
+        Err(GitError::about(
+            GitErrorKind::Conflicts,
+            format!(
+                "{} holds the text of a conflict, not the asset. Take one of the two versions first, with {way_out}",
+                name_files(&names)
+            ),
+            names.into_iter().map(AffectedFile::named).collect(),
+        ))
+    }
+
     async fn commit_impl(
         &self,
         message: &str,
@@ -581,6 +636,13 @@ impl GitCli {
         if message.trim().is_empty() {
             return Err(GitError::InvalidInput("commit message is empty".to_owned()));
         }
+        // Another program may have staged it: git sees no conflict any more.
+        let changes = self.read_status(cancel).await?.changes;
+        self.refuse_broken_pointers(
+            changes.iter().filter(|c| c.staged.is_some()),
+            "`git checkout HEAD -- <file>` for yours or `git checkout MERGE_HEAD -- <file>` for the other",
+        )
+        .await?;
         self.start_file_watcher(cancel).await?;
         let spec = self
             .writing_command()
