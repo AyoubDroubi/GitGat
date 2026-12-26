@@ -9,6 +9,8 @@ import { toasts } from "./toast.svelte";
 export const HISTORY_PAGE = 100;
 /** Largest page the backend serves (`history::MAX_PAGE`). */
 const MAX_PAGE = 1000;
+/** How many more commits `find` reads before it gives up. */
+const FIND_LIMIT = 2000;
 /** The next page loads when the end is within this many viewports. */
 const PREFETCH_VIEWPORTS = 2;
 
@@ -39,6 +41,9 @@ class HistoryStore {
   fileDiff = $state.raw<FileDiff | null>(null);
   fileDiffLoading = $state(false);
   fileDiffFull = $state(false);
+
+  /** Id of the commit that `find` looks for. */
+  looking = $state<string | null>(null);
 
   /** Scroll offset of the list, restored when the screen is shown again. */
   scrollTop = 0;
@@ -73,6 +78,7 @@ class HistoryStore {
     this.loaded = false;
     this.error = null;
     this.selectedIndex = -1;
+    this.looking = null;
     this.scrollTop = 0;
     this.clearFiles();
   }
@@ -133,6 +139,7 @@ class HistoryStore {
 
   select(index: number): void {
     if (index < 0 || index >= this.rows.length) return;
+    this.looking = null;
     this.selectedIndex = index;
     this.syncFiles();
   }
@@ -140,6 +147,7 @@ class HistoryStore {
   /** Moves the selection by `delta`; returns the new index. */
   move(delta: number): number {
     if (this.rows.length === 0) return -1;
+    this.looking = null;
     const from = this.selectedIndex < 0 ? 0 : this.selectedIndex + delta;
     this.selectedIndex = Math.max(0, Math.min(this.rows.length - 1, from));
     this.syncFiles();
@@ -150,6 +158,34 @@ class HistoryStore {
   /** Index of a loaded commit by id, or -1. */
   indexOf(id: string): number {
     return this.rows.findIndex((r) => r.id === id);
+  }
+
+  /**
+   * Loads pages until the commit `id` is among them. "stopped" when the user
+   * cancelled, chose another commit or opened another repository meanwhile.
+   */
+  async find(id: string, limit = FIND_LIMIT): Promise<"found" | "missing" | "stopped"> {
+    const end = this.rows.length + limit;
+    this.looking = id;
+    // A list that is being read again brings no further rows.
+    await this.inflight;
+    if (this.looking !== id) return "stopped";
+    while (this.indexOf(id) < 0 && this.hasMore && this.rows.length < end) {
+      const before = this.rows.length;
+      await this.loadMore();
+      if (this.looking !== id) return "stopped";
+      // The page failed; its error is shown already.
+      if (this.rows.length === before) {
+        this.looking = null;
+        return "stopped";
+      }
+    }
+    this.looking = null;
+    return this.indexOf(id) < 0 ? "missing" : "found";
+  }
+
+  stopLooking(): void {
+    this.looking = null;
   }
 
   /** Resolves when the selected commit's file list has loaded (tests). */

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { splitPath } from "../format";
+  import { exactTime, splitPath } from "../format";
   import { toasts } from "../stores/toast.svelte";
   import type { CommitFile, CommitFiles, HistoryRow } from "../types";
   import Icon from "./Icon.svelte";
@@ -13,7 +13,9 @@
     filesLoading = false,
     filesError = null,
     selectedFile = null,
+    looking = null,
     onparent,
+    onstoplooking,
     onfile,
   }: {
     row: HistoryRow;
@@ -23,8 +25,11 @@
     filesError?: string | null;
     /** Path whose diff is open. */
     selectedFile?: string | null;
-    /** Selects a parent commit when it is loaded; false when it is not. */
-    onparent?: (id: string) => boolean;
+    /** Id of the parent whose page is being looked for. */
+    looking?: string | null;
+    /** Goes to a parent commit, also one that is not loaded yet. */
+    onparent?: (id: string) => void;
+    onstoplooking?: () => void;
     /** Opens the diff of a file. */
     onfile?: (path: string) => void;
   } = $props();
@@ -75,18 +80,20 @@
       .map((w) => w[0]?.toUpperCase() ?? "")
       .join("") || "?",
   );
-  const when = $derived(formatWhen(row.time));
-
-  function formatWhen(unix: number): string {
-    const d = new Date(unix * 1000);
-    const date = d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-    const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
-    return `${date} · ${time}`;
-  }
+  const when = $derived(exactTime(row.time));
 
   /** Moves keyboard focus into the pane (Enter on a history row). */
   export function focus(): void {
     title?.focus();
+  }
+
+  /** Moves the focus to the row of a file, when it is listed. */
+  export async function focusFile(path: string): Promise<void> {
+    const at = files?.files.findIndex((f) => f.path === path) ?? -1;
+    if (at < 0) return focus();
+    fileList?.scrollToIndex(at);
+    await tick();
+    fileListEl?.querySelector<HTMLElement>(`[data-file="${at}"]`)?.focus();
   }
 
   async function copy() {
@@ -103,7 +110,7 @@
 
 <div class="head">
   <span class="label">{row.parents.length > 1 ? "Merge commit" : "Commit"}</span>
-  <h2 id="commit-details-title" tabindex="-1" bind:this={title}>{row.summary}</h2>
+  <h2 id="commit-details-title" tabindex="-1" dir="auto" bind:this={title}>{row.summary}</h2>
   <div class="author">
     <span class="avatar" aria-hidden="true">{initials}</span>
     <span class="who">
@@ -124,11 +131,13 @@
         type="button"
         class="parent mono"
         title="Show {p.slice(0, 7)}"
-        onclick={() => {
-          if (onparent && !onparent(p)) toasts.info("That commit is further down; scroll to load it");
-        }}>{p.slice(0, 7)}</button
+        onclick={() => onparent?.(p)}>{p.slice(0, 7)}</button
       >
     {/each}
+    {#if looking}
+      <span class="muted" role="status">Looking for {looking.slice(0, 7)}…</span>
+      <button type="button" class="parent" onclick={() => onstoplooking?.()}>Cancel</button>
+    {/if}
   </div>
   {#if row.refs.length > 0}
     <div class="refs">

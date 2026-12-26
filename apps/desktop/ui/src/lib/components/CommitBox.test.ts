@@ -95,4 +95,10 @@ describe("CommitBox with a dialog open", () => {
     summary.removeEventListener("keydown", stop);
     expect(oncommit).not.toHaveBeenCalled();
   });
+
+  it("both fields follow the direction of what is typed", () => {
+    const { getByLabelText } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: vi.fn() });
+    expect(getByLabelText("Summary").getAttribute("dir")).toBe("auto");
+    expect(getByLabelText("Description").getAttribute("dir")).toBe("auto");
+  });
 });

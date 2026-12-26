@@ -1,8 +1,10 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, resetMock } from "../lib/mock";
+import { historyPage } from "../lib/api";
+import { MOCK_ROOT, holdMock, resetMock } from "../lib/mock";
 import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
+import { toasts } from "../lib/stores/toast.svelte";
 import History from "./History.svelte";
 
 const MERGE = "Merge PR 142: Archer AI patrol routes";
@@ -106,5 +108,153 @@ describe("History revisit", () => {
     expect(viewport.scrollTop).toBe(150 * 44);
     expect(history.rows).toHaveLength(200);
     expect(history.selectedIndex).toBe(150);
+  });
+});
+
+describe("History keys and full texts", () => {
+  beforeEach(async () => {
+    resetMock();
+    history.reset();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("Escape closes the diff and goes back to its file, then to the commit", async () => {
+    const { getByText, getByRole, container, queryByRole } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: /Merge PR 142/ }));
+    await waitFor(() => expect(container.querySelector('[data-file="1"]')).not.toBeNull());
+    const file = container.querySelector<HTMLElement>('[data-file="1"]')!;
+    await fireEvent.click(file);
+    const close = await waitFor(() => getByRole("button", { name: "Close" }));
+    close.focus();
+    await fireEvent.keyDown(close, { key: "Escape" });
+    await waitFor(() => expect(queryByRole("button", { name: "Close" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(container.querySelector('[data-file="1"]')));
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-index")).toBe(String(history.selectedIndex)));
+  });
+
+  it("PageDown and PageUp move by one screen", async () => {
+    const { getByText, container } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    const first = container.querySelector<HTMLElement>('[data-index="0"]')!;
+    await fireEvent.click(first);
+    await fireEvent.keyDown(first, { key: "PageDown" });
+    const down = history.selectedIndex;
+    expect(down).toBeGreaterThan(5);
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-index")).toBe(String(down)));
+    await fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
+    expect(history.selectedIndex).toBe(0);
+  });
+
+  it("the author and the exact time are in tooltips, and texts keep their direction", async () => {
+    const { getByText, container, getByRole } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    const row = container.querySelector<HTMLElement>('[data-index="1"]')!;
+    const commit = history.rows[1];
+    expect(row.querySelector<HTMLElement>(".author")!.title).toBe(commit.authorName);
+    expect(row.querySelector<HTMLElement>(".date")!.title).toContain(
+      String(new Date(commit.time * 1000).getFullYear()),
+    );
+    await fireEvent.click(row);
+    expect(getByRole("heading", { name: MERGE }).getAttribute("dir")).toBe("auto");
+  });
+});
+
+describe("History goes to commits that are not loaded", () => {
+  beforeEach(async () => {
+    resetMock();
+    toasts.clear();
+    history.reset();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  /** Makes the first commit's parent one that is `at` rows down. */
+  async function withParentAt(at: number) {
+    const view = render(History);
+    await waitFor(() => expect(view.getByText(MERGE)).toBeTruthy());
+    const far = (await historyPage(at, 1)).rows[0].id;
+    history.rows = history.rows.map((r, i) => (i === 0 ? { ...r, parents: [far] } : r));
+    history.select(0);
+    const link = await waitFor(() => view.getByRole("button", { name: far.slice(0, 7) }));
+    return { ...view, far, link };
+  }
+
+  it("a parent further down is loaded and selected", async () => {
+    const { far, link, queryByText } = await withParentAt(350);
+    await fireEvent.click(link);
+    await waitFor(() => expect(history.selected?.id).toBe(far));
+    await waitFor(() => expect(queryByText(/^Looking for/)).toBeNull());
+  });
+
+  it("the search can be cancelled and then moves nothing", async () => {
+    const { far, link, getByText, getByRole, queryByText } = await withParentAt(350);
+    const release = holdMock("history_page");
+    await fireEvent.click(link);
+    await waitFor(() => expect(getByText(`Looking for ${far.slice(0, 7)}…`)).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: "Cancel" }));
+    expect(queryByText(/^Looking for/)).toBeNull();
+    release();
+    await waitFor(() => expect(history.loading).toBe(false));
+    expect(history.selectedIndex).toBe(0);
+  });
+
+  it("another commit chosen meanwhile stays chosen", async () => {
+    const { link } = await withParentAt(350);
+    const release = holdMock("history_page");
+    await fireEvent.click(link);
+    history.select(3);
+    release();
+    await waitFor(() => expect(history.loading).toBe(false));
+    expect(history.selectedIndex).toBe(3);
+  });
+
+  it("a parent is found also when the list is just being read again", async () => {
+    const { far, link } = await withParentAt(350);
+    const release = holdMock("history_page");
+    const refreshed = history.refresh();
+    await fireEvent.click(link);
+    release();
+    await refreshed;
+    await waitFor(() => expect(history.selected?.id).toBe(far));
+  });
+
+  it("it stops after 2,000 commits and says so", async () => {
+    const { link } = await withParentAt(350);
+    history.rows = history.rows.map((r, i) => (i === 0 ? { ...r, parents: ["f".repeat(40)] } : r));
+    await waitFor(() => expect(link.isConnected).toBe(false));
+    expect(await history.find("f".repeat(40), 200)).toBe("missing");
+    expect(history.rows.length).toBe(300);
+  });
+
+  it("End goes to the last commit of one page more", async () => {
+    const { container, getByText } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    const first = container.querySelector<HTMLElement>('[data-index="0"]')!;
+    await fireEvent.click(first);
+    await fireEvent.keyDown(first, { key: "End" });
+    await waitFor(() => expect(history.selectedIndex).toBe(199));
+  });
+});
+
+describe("History labels", () => {
+  beforeEach(async () => {
+    resetMock();
+    history.reset();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("shows two labels and names the others in a tooltip", async () => {
+    const { container, getByText } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    const refs = ["one", "two", "three", "four"].map((name) => ({ name, kind: "local" as const }));
+    history.rows = history.rows.map((r, i) => (i === 2 ? { ...r, refs } : r));
+    const row = container.querySelector<HTMLElement>('[data-index="2"]')!;
+    await waitFor(() => expect(row.querySelector(".more-refs")?.textContent).toBe("+2"));
+    expect(row.querySelectorAll(".chip")).toHaveLength(2);
+    expect(row.querySelector<HTMLElement>(".more-refs")!.title).toBe("three, four");
   });
 });

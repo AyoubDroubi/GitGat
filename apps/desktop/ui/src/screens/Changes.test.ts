@@ -64,6 +64,19 @@ describe("Changes screen", () => {
     );
   });
 
+  it("PageDown and PageUp move by one screen", async () => {
+    const { container, getByText } = render(Changes);
+    await waitFor(() => expect(getByText("Staged · 2")).toBeTruthy());
+    const first = changes.rows()[0];
+    changes.select(first);
+    const button = container.querySelector<HTMLElement>(`[data-key="${first.side}:${first.path}"] [data-row-button]`)!;
+    await fireEvent.keyDown(button, { key: "PageDown" });
+    expect(changes.selected).toMatchObject(changes.rows().at(-1)!);
+    await waitFor(() => expect(document.activeElement?.matches("[data-row-button]")).toBe(true));
+    await fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
+    expect(changes.selected).toMatchObject(first);
+  });
+
   it("the commit button names the staged count and branch", async () => {
     const { getByRole } = render(Changes);
     await waitFor(() =>

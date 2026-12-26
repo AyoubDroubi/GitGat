@@ -70,6 +70,7 @@
     <input
       bind:this={summaryInput}
       bind:value={draft.summary}
+      dir="auto"
       required
       autocomplete="off"
       spellcheck="true"
@@ -78,7 +79,7 @@
   </label>
   <label class="field">
     <span class="field-label">Description</span>
-    <textarea bind:value={draft.description} rows="2" placeholder="Optional"></textarea>
+    <textarea bind:value={draft.description} dir="auto" rows="2" placeholder="Optional"></textarea>
   </label>
   {@render status?.()}
   <button type="submit" class="commit" disabled={!canCommit} title={blocked ?? "Ctrl+Enter"}>

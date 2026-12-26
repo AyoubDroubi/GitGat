@@ -70,6 +70,14 @@ export function shortLocation(root: string): string {
   return (start ?? "") + (folders.length > 2 ? `…${sep}${folders.at(-1)}` : folders.join(sep));
 }
 
+/** "Dec 20, 2026 · 14:05", in the user's own time zone. */
+export function exactTime(unixSeconds: number): string {
+  const d = new Date(unixSeconds * 1000);
+  const date = d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${date} · ${time}`;
+}
+
 /** History date column: "5m ago", "3h ago", "Yesterday", "Dec 20", "Dec 20, 2025". */
 export function historyDate(unixSeconds: number, nowSeconds = Date.now() / 1000): string {
   const d = Math.max(0, nowSeconds - unixSeconds);

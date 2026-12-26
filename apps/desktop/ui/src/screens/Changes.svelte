@@ -27,6 +27,8 @@
 
   /** Row pitch: 44 px row + 2 px gap. */
   const ROW = 46;
+  /** Rows in view, for PageUp and PageDown. */
+  let inView = 1;
 
   let filterInput: HTMLInputElement | undefined = $state();
   let listEl: HTMLDivElement | undefined = $state();
@@ -132,6 +134,8 @@
     let delta = 0;
     if (e.key === "ArrowDown") delta = 1;
     else if (e.key === "ArrowUp") delta = -1;
+    else if (e.key === "PageDown") delta = Math.max(1, inView - 1);
+    else if (e.key === "PageUp") delta = -Math.max(1, inView - 1);
     else if (e.key === "Home") delta = -Infinity;
     else if (e.key === "End") delta = Infinity;
     else if (e.key === "Enter") {
@@ -340,7 +344,7 @@
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
-            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={8} label="Changed files list">
+            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
               {#snippet row(item: Item)}
                 {#if item.t === "header"}
                   <div class="section" data-row="header">

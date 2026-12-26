@@ -9,20 +9,23 @@
   import RefChip from "../lib/components/RefChip.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { historyDate } from "../lib/format";
+  import { exactTime, historyDate } from "../lib/format";
   import { laneX, ROW_HEIGHT } from "../lib/graph";
   import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
+  import { toasts } from "../lib/stores/toast.svelte";
   import type { HistoryRow } from "../lib/types";
 
   /** Lanes beyond this many are clipped (the column would crowd the message). */
   const MAX_LANES = 9;
   /** Names up to this long ("main", "v0.3.0") are never cut: little would be left. */
   const SHORT_REF = 8;
+  /** More labels than this are only counted; the details have them all. */
+  const MAX_REFS = 2;
 
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
-  let details: { focus(): void } | undefined = $state();
+  let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
   let diffMode = $state<DiffMode>("unified");
   let visible = $state.raw({ first: 0, last: 1 });
 
@@ -67,8 +70,13 @@
     if (e.key === "ArrowDown") next = history.move(1);
     else if (e.key === "ArrowUp") next = history.move(-1);
     else if (e.key === "Home") next = history.move(-history.rows.length);
-    else if (e.key === "End") next = history.move(history.rows.length);
-    else if (e.key === "Enter") {
+    else if (e.key === "PageDown") next = history.move(Math.max(1, visible.last - visible.first - 1));
+    else if (e.key === "PageUp") next = history.move(-Math.max(1, visible.last - visible.first - 1));
+    else if (e.key === "End") {
+      e.preventDefault();
+      void goToEnd();
+      return;
+    } else if (e.key === "Enter") {
       e.preventDefault();
       const at = Number(e.target.dataset.index);
       if (history.selectedIndex !== at) history.select(at);
@@ -79,12 +87,40 @@
     void focusRow(next);
   }
 
-  function selectParent(id: string): boolean {
+  /** The last loaded commit, then the last of one page more. */
+  async function goToEnd() {
+    const more = history.hasMore;
+    const at = history.move(history.rows.length);
+    void focusRow(at);
+    if (!more) return;
+    const id = history.selected?.id;
+    await history.loadMore();
+    // Somebody who moved on meanwhile is not taken along.
+    if (history.selected?.id === id) void focusRow(history.move(history.rows.length));
+  }
+
+  async function goToParent(id: string) {
+    const found = await history.find(id);
+    if (found === "missing") toasts.info(`${id.slice(0, 7)} is not among the commits read so far. Scroll down to read more.`);
+    if (found !== "found") return;
     const at = history.indexOf(id);
-    if (at < 0) return false;
     history.select(at);
     void focusRow(at);
-    return true;
+  }
+
+  function closeDiff() {
+    const path = history.selectedFile;
+    history.closeFile();
+    if (path) void details?.focusFile(path);
+  }
+
+  /** Escape goes one step back: diff, file, commit. */
+  function onPanesKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (history.selectedFile) closeDiff();
+    else if (e.target instanceof HTMLElement && e.target.closest(".details")) void focusRow(history.selectedIndex);
+    else return;
+    e.preventDefault();
   }
 
   const rowLabel = (r: HistoryRow) =>
@@ -99,7 +135,8 @@
       <span class="count">{countLabel}</span>
     </TopBar>
 
-    <div class="panes">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="panes" onkeydown={onPanesKeydown}>
       <section class="commits" aria-label="Commits">
         <div class="columns" aria-hidden="true">
           <span style:width="{graphWidth}px">Graph</span><span>Message</span><span class="author-head">Author</span><span>Date</span><span class="hash">Commit</span>
@@ -163,15 +200,18 @@
                   <span class="message">
                     {#if r.refs.length > 0}
                       <span class="refs">
-                        {#each r.refs as ref (ref.kind + ref.name)}
+                        {#each r.refs.slice(0, MAX_REFS) as ref (ref.kind + ref.name)}
                           <span class={["ref", ref.name.length <= SHORT_REF && "whole"]}><RefChip label={ref} /></span>
                         {/each}
+                        {#if r.refs.length > MAX_REFS}
+                          <span class="more-refs" title={r.refs.slice(MAX_REFS).map((x) => x.name).join(", ")}>+{r.refs.length - MAX_REFS}</span>
+                        {/if}
                       </span>
                     {/if}
                     <bdi class="summary" title={r.summary}>{r.summary}</bdi>
                   </span>
-                  <bdi class="author">{r.authorName}</bdi>
-                  <span class="date">{historyDate(r.time)}</span>
+                  <bdi class="author" title={r.authorName}>{r.authorName}</bdi>
+                  <span class="date" title={exactTime(r.time)}>{historyDate(r.time)}</span>
                   <span class="hash mono">{r.shortId}</span>
                 </button>
               {/snippet}
@@ -192,7 +232,7 @@
               onshowfull={() => void history.showFullFileDiff()}
             >
               {#snippet actions()}
-                <button type="button" class="close" onclick={() => history.closeFile()}>Close</button>
+                <button type="button" class="close" onclick={closeDiff}>Close</button>
               {/snippet}
             </DiffView>
           </section>
@@ -208,7 +248,9 @@
             filesLoading={history.filesLoading}
             filesError={history.filesError}
             selectedFile={history.selectedFile}
-            onparent={selectParent}
+            looking={history.looking}
+            onparent={(id) => void goToParent(id)}
+            onstoplooking={() => history.stopLooking()}
             onfile={(path) => void history.selectFile(path)}
           />
         {:else if history.loaded && history.rows.length > 0}
@@ -346,6 +388,11 @@
   }
   .ref.whole {
     flex-shrink: 0;
+  }
+  .more-refs {
+    flex: none;
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
   }
   .ref :global(.chip) {
     flex: 0 1 auto;
