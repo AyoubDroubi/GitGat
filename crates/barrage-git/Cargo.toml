@@ -12,12 +12,12 @@ workspace = true
 [dependencies]
 barrage-core = { path = "../barrage-core" }
 barrage-process = { path = "../barrage-process" }
+tokio = { workspace = true }
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
 gix = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }
