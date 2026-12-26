@@ -6,9 +6,10 @@ import type { AffectedFile, ApiErrorData } from "./types";
  */
 export const KIND_MESSAGE: Record<string, string> = {
   repository_changed: "Another repository was opened, so nothing was done.",
-  rejected_non_fast_forward: "Remote has new commits — pull first",
-  not_fully_merged: "This branch has commits that aren't merged. Merge it first — Barrage Gate never force-deletes.",
-  diverged: "Your branch and the remote have both changed. Fast-forward isn't possible.",
+  rejected_non_fast_forward: "The server has new commits. Pull first, then push again.",
+  not_fully_merged: "This branch has commits that are not merged yet, so Gate keeps it: deleting it could lose them.",
+  diverged:
+    "You and the server both have new commits, and Gate can't join them. Run `git pull --no-rebase` in a terminal, in this folder.",
   detached_head: "No branch is checked out, so there is nothing to pull into. Switch to a branch first.",
 };
 

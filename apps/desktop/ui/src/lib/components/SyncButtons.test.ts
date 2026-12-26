@@ -82,7 +82,7 @@ describe("SyncButtons", () => {
     const { getByRole } = render(SyncButtons);
     await fireEvent.click(getByRole("button", { name: "Push 2" }));
     await waitFor(() =>
-      expect(toasts.items.map((t) => t.message)).toContain("Remote has new commits — pull first"),
+      expect(toasts.items.map((t) => t.message)).toContain("The server has new commits. Pull first, then push again."),
     );
   });
 
@@ -135,7 +135,7 @@ describe("SyncButtons messages and worktree operations", () => {
     await repo.refreshHead();
   });
 
-  it("a diverged pull says fast-forward isn't possible, never git's merge/rebase hints", async () => {
+  it("a diverged pull names a safe way on, never git's own hint to rebase", async () => {
     failMock("pull", {
       kind: "diverged",
       message: "hint: git rebase … fatal: Not possible to fast-forward, aborting.",
@@ -144,10 +144,10 @@ describe("SyncButtons messages and worktree operations", () => {
     await fireEvent.click(getByRole("button", { name: "Pull" }));
     await waitFor(() =>
       expect(toasts.items.map((t) => t.message)).toContain(
-        "Your branch and the remote have both changed. Fast-forward isn't possible.",
+        "You and the server both have new commits, and Gate can't join them. Run `git pull --no-rebase` in a terminal, in this folder.",
       ),
     );
-    expect(toasts.items.some((t) => t.message.includes("rebase"))).toBe(false);
+    expect(toasts.items.some((t) => /hint:|git rebase/.test(t.message))).toBe(false);
   });
 
   it("busy from the worktree slot says a branch switch is in progress", async () => {

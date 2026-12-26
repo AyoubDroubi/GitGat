@@ -20,7 +20,7 @@ describe("branch errors", () => {
     expect(await branches.remove("main")).toBe(false);
     const shown = toasts.items.map((t) => t.message);
     expect(shown).toContain(
-      "This branch has commits that aren't merged. Merge it first — Barrage Gate never force-deletes.",
+      "This branch has commits that are not merged yet, so Gate keeps it: deleting it could lose them.",
     );
     expect(shown.some((m) => m.includes("-D"))).toBe(false);
   });
