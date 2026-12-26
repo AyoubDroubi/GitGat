@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MOCK_ROOT, failMock, holdMock, mockCalls, resetMock } from "../mock";
 import { repo } from "../stores/repo.svelte";
@@ -168,5 +168,59 @@ describe("SyncButtons messages and worktree operations", () => {
     release();
     await switching;
     await waitFor(() => expect((getByRole("button", { name: "Fetch" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe("SyncButtons say why they are off", () => {
+  beforeEach(async () => {
+    resetMock();
+    toasts.clear();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  const button = (r: { container: HTMLElement }, name: string | RegExp) =>
+    within(r.container).getByRole("button", { name }) as HTMLButtonElement;
+
+  it("without a remote it says so, and can still be tried after one was added in a terminal", () => {
+    repo.summary = { ...repo.summary!, remote: null };
+    const r = render(SyncButtons);
+    for (const name of ["Fetch", "Pull", /^Push/]) {
+      expect(button(r, name).disabled).toBe(false);
+      expect(button(r, name).title).toBe("This repository had no remote named origin when it was opened");
+    }
+  });
+
+  it("a branch that follows another one can be pushed under its own name", () => {
+    repo.head = { ...repo.head!, ahead: 0, upstream: "origin/main" };
+    expect(button(render(SyncButtons), "Push").disabled).toBe(false);
+  });
+
+  it("there is nothing to push when the remote has every commit", () => {
+    repo.head = { ...repo.head!, ahead: 0 };
+    const r = render(SyncButtons);
+    expect(button(r, "Push").disabled).toBe(true);
+    expect(button(r, "Push").title).toBe("Nothing to push");
+  });
+
+  it("a branch that is not published can be, also without new commits", () => {
+    repo.head = { ...repo.head!, ahead: 0, upstream: null };
+    expect(button(render(SyncButtons), "Publish branch").disabled).toBe(false);
+  });
+
+  it("without a branch there is nothing to push", () => {
+    repo.head = null;
+    repo.summary = { ...repo.summary!, branch: null, detachedAt: "a4c6200" };
+    expect(button(render(SyncButtons), "Push").title).toBe("No branch is checked out: switch to one to push");
+  });
+
+  it("the others wait for the one that runs", async () => {
+    const release = holdMock("fetch");
+    const r = render(SyncButtons);
+    await fireEvent.click(button(r, "Fetch"));
+    await waitFor(() => expect(button(r, "Pull").title).toBe("Wait until the fetch is done"));
+    expect(button(r, /^Push/).title).toBe("Wait until the fetch is done");
+    release();
+    await waitFor(() => expect(button(r, "Pull").title).toBe(""));
   });
 });

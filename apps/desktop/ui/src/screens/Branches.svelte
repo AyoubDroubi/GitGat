@@ -27,6 +27,7 @@
   let deleteCancel: HTMLButtonElement | undefined = $state();
   let newDialog: HTMLDialogElement | undefined = $state();
   let newInput: HTMLInputElement | undefined = $state();
+  let selected = $state<string | null>(null);
   let deleteTarget = $state<string | null>(null);
   let newName = $state("");
   let newError = $state<string | null>(null);
@@ -47,8 +48,11 @@
     }
     return out;
   });
-  const actionsDisabled = $derived(branches.busy || sync.running !== null);
-  const switchDisabled = $derived(actionsDisabled || changes.gitLocked);
+  /** Why the buttons of the rows are off, null when they are not. */
+  const blocked = $derived(sync.waiting ?? (branches.busy ? "Wait until the change to the branches is done" : null));
+  const switchBlocked = $derived(
+    blocked ?? (changes.gitLocked ? "git can't switch until the file index.lock is gone: see Changes" : null),
+  );
   const fetched = $derived(
     sync.lastFetched ? `Last fetched ${relativeTime(sync.lastFetched / 1000)}` : "Not fetched yet this session: ahead and behind are from the last fetch",
   );
@@ -84,12 +88,21 @@
   function onListKeydown(e: KeyboardEvent) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
     const at = Number(e.target.dataset.index);
-    const step = e.key === "ArrowDown" ? 1 : -1;
-    for (let i = at + step; i >= 0 && i < items.length; i += step) {
-      if (items[i].t !== "header") {
+    if (e.key === "Delete") {
+      const item = items[at];
+      if (item?.t === "local" && !item.branch.isHead && !blocked) void askDelete(item.branch.name);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const step = e.key === "ArrowDown" || e.key === "Home" ? 1 : -1;
+    // Home and End start outside the list and go to the first row from there.
+    const from = e.key === "Home" ? -1 : e.key === "End" ? items.length : at;
+    for (let i = from + step; i >= 0 && i < items.length; i += step) {
+      const item = items[i];
+      if (item.t !== "header") {
+        selected = item.branch.name;
         void focusItem(i);
         return;
       }
@@ -97,7 +110,7 @@
   }
 
   function activate(item: Item) {
-    if (changes.gitLocked) return;
+    if (switchBlocked) return;
     if (item.t === "local") {
       if (!item.branch.isHead) void branches.switchTo(item.branch.name);
     } else if (item.t === "remote") void branches.checkout(item.branch.name);
@@ -164,7 +177,7 @@
         <span class="subtitle">{fetched} · pull is fast-forward only</span>
       </div>
       <div class="grow"></div>
-      <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} onclick={() => void openNew()}>
+      <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} title={branches.busy ? (blocked ?? undefined) : undefined} onclick={() => void openNew()}>
         New branch
       </button>
     </div>
@@ -197,8 +210,11 @@
                     branch={item.branch}
                     first={item.first}
                     last={item.last}
-                    disabled={actionsDisabled}
-                    {switchDisabled}
+                    {blocked}
+                    {switchBlocked}
+                    selected={selected === item.branch.name}
+                    switching={branches.switching === item.branch.name}
+                    onselect={() => (selected = item.branch.name)}
                     onactivate={() => activate(item)}
                     onswitch={() => void branches.switchTo(item.branch.name)}
                     onpush={(setUpstream) => void sync.run("push", item.branch.name, setUpstream)}
@@ -211,8 +227,11 @@
                     branch={item.branch}
                     first={item.first}
                     last={item.last}
-                    disabled={actionsDisabled}
-                    {switchDisabled}
+                    {blocked}
+                    {switchBlocked}
+                    selected={selected === item.branch.name}
+                    switching={branches.switching === item.branch.name.slice(item.branch.name.indexOf("/") + 1)}
+                    onselect={() => (selected = item.branch.name)}
                     onactivate={() => activate(item)}
                     oncheckout={() => void branches.checkout(item.branch.name)}
                   />

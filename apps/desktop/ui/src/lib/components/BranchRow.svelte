@@ -8,11 +8,15 @@
     /** First/last row of its panel (rounded corners). */
     first: boolean;
     last: boolean;
-    /** Sync or a branch operation is running: actions are disabled. */
-    disabled: boolean;
+    /** Why the actions are off (a sync or a branch operation runs); null when they are not. */
+    blocked: string | null;
     /** The same for Switch and Check out, which also change the folder. */
-    switchDisabled: boolean;
-    /** Enter on the row: Switch (local) or Check out (remote). */
+    switchBlocked: string | null;
+    selected: boolean;
+    /** The switch to this branch is running. */
+    switching: boolean;
+    onselect: () => void;
+    /** Enter or a double click on the row: Switch (local) or Check out (remote). */
     onactivate: () => void;
   } & (
     | {
@@ -40,7 +44,7 @@
 
 {#if local}
   <div
-    class={["row", local.isHead && "current", props.first && "first", props.last && "last"]}
+    class={["row", local.isHead && "current", props.selected && "selected", props.first && "first", props.last && "last"]}
     data-branch={local.name}
   >
     <span class="icon" aria-hidden="true"><Icon name="branches" size={16} /></span>
@@ -50,6 +54,8 @@
       data-row-button
       data-index={props.index}
       aria-current={local.isHead ? "true" : undefined}
+      onclick={props.onselect}
+      ondblclick={props.onactivate}
       {onkeydown}
     >
       <span class="name mono" title={local.name}>
@@ -73,8 +79,8 @@
         <button
           type="button"
           class="btn primary-soft"
-          disabled={props.disabled}
-          title="Delete {local.name} (only when fully merged)"
+          disabled={props.blocked !== null}
+          title={props.blocked ?? `Delete ${local.name} (only when fully merged)`}
           onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
         >
       {/if}
@@ -82,15 +88,16 @@
         <button
           type="button"
           class={["btn", local.isHead && "primary-soft"]}
-          disabled={props.disabled}
-          title="Push {local.name} to origin and track it"
+          disabled={props.blocked !== null}
+          title={props.blocked ?? `Push ${local.name} to origin and track it`}
           onclick={() => props.kind === "local" && props.onpush(true)}>Publish</button
         >
       {:else if local.ahead > 0}
         <button
           type="button"
           class={["btn", local.isHead && "primary-soft"]}
-          disabled={props.disabled}
+          disabled={props.blocked !== null}
+          title={props.blocked ?? undefined}
           onclick={() => props.kind === "local" && props.onpush(false)}>Push</button
         >
       {/if}
@@ -98,24 +105,25 @@
         <button
           type="button"
           class="btn"
-          disabled={props.switchDisabled}
-          onclick={() => props.kind === "local" && props.onswitch()}>Switch</button
+          disabled={props.switchBlocked !== null}
+          title={props.switchBlocked ?? undefined}
+          onclick={() => props.kind === "local" && props.onswitch()}>{props.switching ? "Switching…" : "Switch"}</button
         >
       {/if}
       {#if !local.isHead && !local.gone}
         <button
           type="button"
           class="btn quiet"
-          disabled={props.disabled}
-          title="Delete {local.name} (only when fully merged)"
+          disabled={props.blocked !== null}
+          title={props.blocked ?? `Delete ${local.name} (only when fully merged)`}
           onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
         >
       {/if}
     </span>
   </div>
 {:else if remote}
-  <div class={["row", "remote", props.first && "first", props.last && "last"]} data-branch={remote.name}>
-    <button type="button" class="main" data-row-button data-index={props.index} {onkeydown}>
+  <div class={["row", "remote", props.selected && "selected", props.first && "first", props.last && "last"]} data-branch={remote.name}>
+    <button type="button" class="main" data-row-button data-index={props.index} onclick={props.onselect} ondblclick={props.onactivate} {onkeydown}>
       <bdi class="name mono remote-name" title={remote.name}>{remote.name}</bdi>
       <span class="meta"><bdi>{remote.authorName}</bdi> · {historyDate(remote.time)}</span>
     </button>
@@ -123,8 +131,9 @@
       <button
         type="button"
         class="btn"
-        disabled={props.switchDisabled}
-        onclick={() => props.kind === "remote" && props.oncheckout()}>Check out</button
+        disabled={props.switchBlocked !== null}
+        title={props.switchBlocked ?? undefined}
+        onclick={() => props.kind === "remote" && props.oncheckout()}>{props.switching ? "Switching…" : "Check out"}</button
       >
     </span>
   </div>
@@ -141,6 +150,9 @@
     border-top-width: 0;
     background: var(--bg-0);
     position: relative;
+  }
+  .row.selected {
+    background: var(--bg-3);
   }
   .row.first {
     border-top-width: 1px;

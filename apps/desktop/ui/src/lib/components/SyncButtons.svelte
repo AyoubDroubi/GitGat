@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { branches } from "../stores/branches.svelte";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
   import { RUNNING_LABEL, sync } from "../stores/sync.svelte";
@@ -29,13 +28,25 @@
           : null,
   );
 
-  function disabled(op: SyncOp): boolean {
-    // A branch switch rewrites the working tree: no sync may start meanwhile.
-    if (!repo.summary || sync.running || sync.detecting || branches.switching) return true;
-    if (op === "pull") return pullBlocked !== null;
-    // Push works on a branch; a detached HEAD has none.
-    return op === "push" && !head;
-  }
+  /** The same for Push. */
+  const pushBlocked = $derived(
+    !head
+      ? repo.summary?.detachedAt
+        ? "No branch is checked out: switch to one to push"
+        : "This branch has no commits yet"
+      : // A branch that follows another one still has to be pushed under its own name.
+        head.upstream === `origin/${head.name}` && !head.gone && head.ahead === 0
+        ? "Nothing to push"
+        : null,
+  );
+
+  const blocked = (op: SyncOp): string | null =>
+    sync.waiting ?? (op === "pull" ? pullBlocked : op === "push" ? pushBlocked : null);
+
+  /** Only a hint: a remote added since then is found when the button is used. */
+  const hint = $derived(
+    repo.summary && !repo.summary.remote ? "This repository had no remote named origin when it was opened" : undefined,
+  );
 </script>
 
 <div class="sync" role="group" aria-label="Sync with origin">
@@ -43,9 +54,9 @@
     <button
       type="button"
       class={["btn", op === "push" && "primary-soft", sync.running === op && "active"]}
-      disabled={disabled(op)}
+      disabled={!repo.summary || blocked(op) !== null}
       aria-busy={sync.running === op ? "true" : undefined}
-      title={op === "pull" ? (pullBlocked ?? undefined) : undefined}
+      title={blocked(op) ?? hint}
       onclick={() => void sync.run(op)}
     >
       {#if sync.running === op}<span class="spinner" aria-hidden="true"></span>{/if}

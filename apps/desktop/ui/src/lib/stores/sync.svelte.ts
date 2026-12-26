@@ -47,6 +47,15 @@ class SyncStore {
   /** "Detect default branch" is running (holds the backend's network slot). */
   detecting = $state(false);
 
+  /** What a sync button has to wait for, in words; null when nothing runs. */
+  get waiting(): string | null {
+    if (this.running) return `Wait until the ${this.running} is done`;
+    if (this.detecting) return "Wait until the default branch is detected";
+    // A branch switch rewrites the working tree: no sync may start meanwhile.
+    if (branches.switching) return "Wait until the branch switch is done";
+    return null;
+  }
+
   constructor() {
     repo.onOpen(() => {
       this.running = null;

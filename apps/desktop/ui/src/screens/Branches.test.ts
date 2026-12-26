@@ -1,10 +1,11 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, mockCalls, mockClean, resetMock } from "../lib/mock";
+import { MOCK_ROOT, holdMock, mockCalls, mockClean, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
+import { sync } from "../lib/stores/sync.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
 import Branches from "./Branches.svelte";
 
@@ -64,6 +65,54 @@ describe("Branches screen", () => {
     await fireEvent.keyDown(main, { key: "Enter" });
     await waitFor(() => expect(mockCalls.some((c) => c.command === "switch_branch")).toBe(true));
     expect(mockCalls.find((c) => c.command === "switch_branch")?.args).toEqual({ name: "main" });
+  });
+
+  it("a click selects a branch, a double click switches to it", async () => {
+    mockClean();
+    const { container } = await shown();
+    const main = within(rowOf(container, "main")).getByRole("button", { name: /^main/ });
+    mockCalls.length = 0;
+    await fireEvent.click(main);
+    expect(rowOf(container, "main").classList.contains("selected")).toBe(true);
+    expect(mockCalls.some((c) => c.command === "switch_branch")).toBe(false);
+    const release = holdMock("switch_branch");
+    await fireEvent.dblClick(main);
+    await waitFor(() => expect(within(rowOf(container, "main")).getByText("Switching…")).toBeTruthy());
+    release();
+    await waitFor(() => expect(repo.summary?.branch).toBe("main"));
+  });
+
+  it("neither Enter nor a double click switches while a fetch runs, or to the current branch", async () => {
+    mockClean();
+    const { container } = await shown();
+    const row = (name: string) => rowOf(container, name).querySelector<HTMLElement>("[data-row-button]")!;
+    mockCalls.length = 0;
+    await fireEvent.dblClick(row("feature/hero-level"));
+    const release = holdMock("fetch");
+    const fetching = sync.run("fetch");
+    await fireEvent.keyDown(row("main"), { key: "Enter" });
+    await fireEvent.dblClick(row("main"));
+    // A call that should not come needs time to come.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockCalls.some((c) => c.command === "switch_branch")).toBe(false);
+    release();
+    await fetching;
+  });
+
+  it("End, Home and Delete work on the list", async () => {
+    const { container, getByRole } = await shown();
+    const rows = () => [...container.querySelectorAll<HTMLElement>("[data-row-button]")];
+    rows()[0].focus();
+    await fireEvent.keyDown(rows()[0], { key: "End" });
+    await waitFor(() => expect(document.activeElement).toBe(rows().at(-1)));
+    await fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
+    // The current branch can't be deleted.
+    await fireEvent.keyDown(rows()[0], { key: "Delete" });
+    expect(container.querySelector("dialog[open]")).toBeNull();
+    const main = rowOf(container, "main").querySelector<HTMLElement>("[data-row-button]")!;
+    await fireEvent.keyDown(main, { key: "Delete" });
+    await waitFor(() => expect(getByRole("dialog").textContent).toContain("main"));
   });
 
   it("ArrowDown moves the focus to the next branch", async () => {
@@ -148,5 +197,26 @@ describe("Branches with a gone upstream", () => {
   it("shows the tip commit subject on local rows", async () => {
     const { container } = await shown();
     expect(rowOf(container, "main").textContent).toContain("chore(level): block out hero arena");
+  });
+});
+
+describe("Branches say why a button is off", () => {
+  beforeEach(async () => {
+    resetMock();
+    branches.reset();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  it("while a fetch runs", async () => {
+    const release = holdMock("fetch");
+    const { findAllByRole } = render(Branches);
+    const [first] = (await findAllByRole("button", { name: "Switch" })) as HTMLButtonElement[];
+    const fetching = sync.run("fetch");
+    await waitFor(() => expect(first.disabled).toBe(true));
+    expect(first.title).toBe("Wait until the fetch is done");
+    release();
+    await fetching;
+    await waitFor(() => expect(first.title).toBe(""));
   });
 });
