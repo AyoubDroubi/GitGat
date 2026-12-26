@@ -131,6 +131,38 @@ describe("Changes screen while the first status loads", () => {
   });
 });
 
+describe("The filter field", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+    await changes.refresh();
+  });
+
+  it("has a button that clears it and leaves the cursor there", async () => {
+    const { getByLabelText, queryByRole } = render(Changes);
+    const filter = getByLabelText("Filter files") as HTMLInputElement;
+    const clear = () => queryByRole("button", { name: "Clear the filter" });
+    expect(clear()).toBeNull();
+    await fireEvent.input(filter, { target: { value: "Hero" } });
+    await fireEvent.click(clear()!);
+    expect(filter.value).toBe("");
+    expect(document.activeElement).toBe(filter);
+    expect(clear()).toBeNull();
+  });
+
+  it("Esc clears it, and Esc again goes to the list", async () => {
+    const { getByLabelText } = render(Changes);
+    const filter = getByLabelText("Filter files") as HTMLInputElement;
+    filter.focus();
+    await fireEvent.input(filter, { target: { value: "Hero" } });
+    await fireEvent.keyDown(filter, { key: "Escape" });
+    expect(filter.value).toBe("");
+    expect(document.activeElement).toBe(filter);
+    await fireEvent.keyDown(filter, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement?.closest("[data-key]")).toBeTruthy());
+  });
+});
+
 describe("Changes list keys outside rows", () => {
   beforeEach(async () => {
     resetMock();

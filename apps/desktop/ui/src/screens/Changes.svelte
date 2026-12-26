@@ -289,10 +289,27 @@
           aria-label="Filter files"
           placeholder="Filter files"
           onkeydown={(e) => {
-            if (e.key === "Escape") changes.filter = "";
+            if (e.key !== "Escape") return;
+            if (changes.filter) changes.filter = "";
+            else void focusSelected(changes.selected ?? changes.move(1));
           }}
         />
-        <kbd>Ctrl K</kbd>
+        {#if changes.filter}
+          <button
+            type="button"
+            class="clear"
+            aria-label="Clear the filter"
+            title="Clear the filter (Esc)"
+            onclick={() => {
+              changes.filter = "";
+              filterInput?.focus();
+            }}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        {:else}
+          <kbd>Ctrl K</kbd>
+        {/if}
       </label>
     </TopBar>
 
@@ -724,6 +741,23 @@
     outline: none;
     color: var(--fg-0);
     padding: 0;
+  }
+  .filter .clear {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin: -4px -6px -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg-2);
+  }
+  .filter .clear:hover {
+    background: var(--hover-soft);
+    color: var(--fg-0);
   }
   .filter input::placeholder {
     color: var(--fg-2);
