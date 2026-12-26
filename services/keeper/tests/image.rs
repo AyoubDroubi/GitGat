@@ -15,8 +15,9 @@ fn the_image_uses_the_rust_version_of_the_repository() {
     assert!(dockerfile.contains(&image), "the image is not {image}*");
     // The digest decides which image is used, whatever the tag says, so the
     // build checks what is in it.
-    let check = format!("RUN test \"$RUST_VERSION\" = {version}\n");
-    assert!(dockerfile.contains(&check), "no {check}");
+    let check = format!("RUN test \"$RUST_VERSION\" = {version}");
+    // Git may check the file out with Windows line endings.
+    assert!(dockerfile.lines().any(|line| line == check), "no {check}");
 }
 
 #[test]
