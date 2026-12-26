@@ -393,6 +393,11 @@
       max-height: 38%;
       padding-top: 0;
     }
+    /* The branches need the height; only a warning is worth it. */
+    .card,
+    .side:not(:has(.alert)) {
+      display: none;
+    }
   }
   .lists {
     flex: 1;

@@ -43,6 +43,11 @@ describe("Branches screen", () => {
     const remote = rowOf(container, "origin/feature/archer-ai");
     expect(within(remote).getByRole("button", { name: "Check out" })).toBeTruthy();
     expect(rowOf(container, "origin/main")).toBeNull();
+    // The second line is cut in a narrow window: its tooltip has all of it.
+    for (const row of [current, remote]) {
+      const meta = row.querySelector<HTMLElement>(".meta")!;
+      expect(meta.title).toBe(meta.textContent!.replace(/\s+/g, " ").trim());
+    }
   });
 
   it("shows the blocked-switch alert on dirty_worktree, linking to Changes", async () => {

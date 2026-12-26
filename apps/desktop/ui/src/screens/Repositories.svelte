@@ -47,7 +47,7 @@
               class={["recent", isCurrent(r) && "current", !r.exists && "missing"]}
               disabled={!r.exists || repo.opening}
               aria-current={isCurrent(r) ? "true" : undefined}
-              title={r.exists ? r.path : `${r.path} (folder missing)`}
+              title={!r.exists ? `${r.path} (folder missing)` : repo.opening ? "Wait until the repository is open" : r.path}
               onclick={() => void openRecent(r)}
             >
               <span class="tile" aria-hidden="true">{r.name.slice(0, 1).toUpperCase()}</span>
@@ -189,6 +189,7 @@
   }
   .recent:disabled {
     cursor: not-allowed;
+    opacity: 0.6;
   }
   .tile {
     width: 30px;

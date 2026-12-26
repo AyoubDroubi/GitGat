@@ -31,10 +31,10 @@
       {#if repo.summary}{repo.summary.name.slice(0, 1).toUpperCase()}{:else}<Icon name="branch" size={16} />{/if}
     </span>
     <span class="repo-text">
-      <bdi class="repo-name">{repo.summary?.name ?? "No repository"}</bdi>
+      <bdi class="repo-name">{repo.summary?.name ?? (repo.opening ? "Opening your repository…" : "No repository")}</bdi>
       {#if repo.summary}
         <bdi class="repo-host" dir="ltr">{host ?? shortLocation(repo.summary.root)}</bdi>
-      {:else}
+      {:else if !repo.opening}
         <span class="repo-host">Open a local repository</span>
       {/if}
     </span>

@@ -34,6 +34,14 @@
   const local = $derived(props.kind === "local" ? props.branch : null);
   const remote = $derived(props.kind === "remote" ? props.branch : null);
 
+  /** The second line is cut in a narrow window. */
+  const localMeta = $derived(
+    local
+      ? (local.gone ? "upstream gone" : local.upstream ? `tracks ${local.upstream}` : "no upstream") +
+          (local.tipSummary ? ` · ${local.tipSummary}` : local.upstream ? "" : " · not published")
+      : undefined,
+  );
+
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
@@ -62,7 +70,7 @@
         <bdi>{local.name}</bdi>
         {#if local.isHead}<span class="current-label">Current</span>{/if}
       </span>
-      <span class="meta">
+      <span class="meta" title={localMeta}>
         {#if local.gone}upstream gone{:else if local.upstream}tracks <bdi>{local.upstream}</bdi>{:else}no upstream{/if}{#if local.tipSummary}{" · "}<bdi>{local.tipSummary}</bdi
           >{:else if !local.upstream}{" · not published"}{/if}
       </span>
@@ -125,7 +133,7 @@
   <div class={["row", "remote", props.selected && "selected", props.first && "first", props.last && "last"]} data-branch={remote.name}>
     <button type="button" class="main" data-row-button data-index={props.index} onclick={props.onselect} ondblclick={props.onactivate} {onkeydown}>
       <bdi class="name mono remote-name" title={remote.name}>{remote.name}</bdi>
-      <span class="meta"><bdi>{remote.authorName}</bdi> · {historyDate(remote.time)}</span>
+      <span class="meta" title={`${remote.authorName} · ${historyDate(remote.time)}`}><bdi>{remote.authorName}</bdi> · {historyDate(remote.time)}</span>
     </button>
     <span class="actions">
       <button
