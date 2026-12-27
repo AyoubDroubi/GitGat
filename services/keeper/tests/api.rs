@@ -487,8 +487,17 @@ async fn limits_are_enforced() {
     }
     assert_eq!(held(&pool).await, 0);
 
-    let most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
-    assert_eq!(most.0, StatusCode::OK);
+    // This is about the limit, not about speed: a busy disk can hold the commit of
+    // 5000 locks past the time limit of a request. The outcome is unknown then,
+    // and asking again is safe because the locks are Sara's own.
+    let mut most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
+    for _ in 0..5 {
+        if most.0 != StatusCode::SERVICE_UNAVAILABLE {
+            break;
+        }
+        most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
+    }
+    assert_eq!(most.0, StatusCode::OK, "{}", most.1);
     assert_eq!(held(&pool).await, 5000);
     let body = any_change(&too_many[..5000]);
     let most = call(&app, Method::DELETE, &locks_url(), "admin", Some(body)).await;
