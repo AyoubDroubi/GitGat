@@ -6,7 +6,9 @@
   import Icon from "../lib/components/Icon.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
+  import { copyKey, copyText } from "../lib/copy";
   import { relativeTime, shortId } from "../lib/format";
+  import { menuOn, type MenuEntry } from "../lib/menu";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { branches } from "../lib/stores/branches.svelte";
@@ -85,10 +87,52 @@
     listEl?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus();
   }
 
+  const copyName = (name: string) => void copyText(name, "Name copied");
+
+  function menuOf(item: Exclude<Item, { t: "header" }>): MenuEntry[] {
+    const { name } = item.branch;
+    const why = blocked ? "Another action is still running" : undefined;
+    const whyNoSwitch = why ?? (switchBlocked ? "git is locked by index.lock" : undefined);
+    const copy: MenuEntry = { label: "Copy name", keys: "Ctrl+C", run: () => copyName(name) };
+    if (item.t === "remote") {
+      return [{ label: "Check out", keys: "Enter", why: whyNoSwitch, run: () => activate(item) }, "line", copy];
+    }
+    const { isHead, upstream, gone, ahead } = item.branch;
+    const isPublished = upstream !== null && !gone;
+    return [
+      !isHead && { label: "Switch", keys: "Enter", why: whyNoSwitch, run: () => activate(item) },
+      (!isPublished || ahead > 0) && {
+        label: isPublished ? "Push" : "Publish",
+        why,
+        run: () => void sync.run("push", name, !isPublished),
+      },
+      "line",
+      copy,
+      "line",
+      !isHead && { label: "Delete…", keys: "Delete", danger: true, why, run: () => void askDelete(name) },
+    ];
+  }
+
+  $effect(() => {
+    if (!listEl) return;
+    return menuOn(listEl, "[data-row-button]", (row) => {
+      const item = items[Number(row.dataset.index)];
+      if (!item || item.t === "header") return null;
+      selected = item.branch.name;
+      return { items: menuOf(item) };
+    });
+  });
+
   function onListKeydown(e: KeyboardEvent) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
     const at = Number(e.target.dataset.index);
+    const on = items[at];
+    if (on && on.t !== "header" && copyKey(e) === "short") {
+      e.preventDefault();
+      copyName(on.branch.name);
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key === "Delete") {
       const item = items[at];
       if (item?.t === "local" && !item.branch.isHead && !blocked) void askDelete(item.branch.name);

@@ -13,7 +13,9 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
+  import { copyKey, copyPath, pathItems } from "../lib/copy";
   import { splitPath } from "../lib/format";
+  import { menuOn, type MenuEntry } from "../lib/menu";
   import { leftOverStep } from "../lib/messages";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
@@ -127,10 +129,58 @@
     }
   }
 
+  /** The row that an element is in, as the last status has it. */
+  function rowOf(element: Element): { side: Side; entry: ChangeEntry } | null {
+    const key = element.closest<HTMLElement>("[data-key]")?.dataset.key;
+    const item = items.find((i) => i.t === "row" && `${i.side}:${i.entry.path}` === key);
+    return item?.t === "row" ? item : null;
+  }
+
+  function menuOf({ side, entry }: { side: Side; entry: ChangeEntry }): MenuEntry[] {
+    const { path } = entry;
+    const why = changes.gitLocked
+      ? "git is locked by index.lock"
+      : changes.busy
+        ? "Another action is still running"
+        : undefined;
+    if (side === "staged") {
+      return [{ label: "Unstage", keys: "Space", why, run: () => void changes.unstage([path]) }, "line", ...pathItems(path)];
+    }
+    const whyNot = why ?? (entry.lockOwner ? `Locked by ${entry.lockOwner.name.split(" ")[0]}` : undefined);
+    return [
+      entry.conflicted
+        ? { label: "Mark as resolved…", keys: "Space", why: whyNot, run: () => void askResolve(entry) }
+        : { label: "Stage", keys: "Space", why: whyNot, run: () => void changes.stage([path]) },
+      // What a switch left behind has its own way back, in the notice above the list.
+      !entry.conflicted &&
+        entry.unstaged !== "?" &&
+        !changes.leftOver.has(path) && { label: "Discard changes…", danger: true, why, run: () => void askDiscard([path]) },
+      "line",
+      ...pathItems(path),
+    ];
+  }
+
+  $effect(() => {
+    if (!listEl) return;
+    return menuOn(listEl, "[data-row=file]", (element) => {
+      const row = rowOf(element);
+      if (!row) return null;
+      changes.select({ path: row.entry.path, side: row.side });
+      return { items: menuOf(row) };
+    });
+  });
+
   function onListKeydown(e: KeyboardEvent) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
     // Only rows navigate; section buttons (Stage all) keep their own keys.
     if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
+    const copy = copyKey(e);
+    const copied = copy && rowOf(e.target);
+    if (copied) {
+      e.preventDefault();
+      copyPath(copied.entry.path, copy === "full");
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     let delta = 0;
     if (e.key === "ArrowDown") delta = 1;
     else if (e.key === "ArrowUp") delta = -1;

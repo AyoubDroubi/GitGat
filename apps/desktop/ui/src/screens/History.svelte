@@ -9,8 +9,11 @@
   import RefChip from "../lib/components/RefChip.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
+  import { commitDescription } from "../lib/api";
+  import { copyKey, copyText } from "../lib/copy";
   import { exactTime, historyDate } from "../lib/format";
   import { laneX, ROW_HEIGHT } from "../lib/graph";
+  import { menuOn } from "../lib/menu";
   import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
@@ -63,9 +66,44 @@
     listEl?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus();
   }
 
+  const copyId = (r: HistoryRow) => void copyText(r.id, "Commit ID copied");
+
+  async function copyMessage(r: HistoryRow) {
+    let description: string;
+    try {
+      description = await commitDescription(r.id);
+    } catch {
+      toasts.error({ message: "Could not read the whole message" });
+      return;
+    }
+    await copyText(description ? `${r.summary}\n\n${description}` : r.summary, "Message copied");
+  }
+
+  $effect(() => {
+    if (!listEl) return;
+    return menuOn(listEl, "[data-row-button]", (row) => {
+      const at = Number(row.dataset.index);
+      const r = history.rows[at];
+      if (!r) return null;
+      if (history.selectedIndex !== at) history.select(at);
+      return {
+        items: [
+          { label: "Copy commit ID", keys: "Ctrl+C", run: () => copyId(r) },
+          { label: "Copy message", run: () => void copyMessage(r) },
+        ],
+      };
+    });
+  });
+
   function onListKeydown(e: KeyboardEvent) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
+    const copied = history.rows[Number(e.target.dataset.index)];
+    if (copied && copyKey(e) === "short") {
+      e.preventDefault();
+      copyId(copied);
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     let next: number | null = null;
     if (e.key === "ArrowDown") next = history.move(1);
     else if (e.key === "ArrowUp") next = history.move(-1);
@@ -244,6 +282,8 @@
           <CommitDetails
             bind:this={details}
             row={history.selected}
+            description={history.description}
+            descriptionFailed={history.descriptionFailed}
             files={history.files}
             filesLoading={history.filesLoading}
             filesError={history.filesError}
@@ -282,8 +322,6 @@
     container-type: inline-size;
     flex: 1;
     min-width: 0;
-            description={history.description}
-            descriptionFailed={history.descriptionFailed}
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--line);

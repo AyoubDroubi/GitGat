@@ -5,6 +5,7 @@ import "@fontsource/ibm-plex-sans-arabic/400.css";
 import "@fontsource/ibm-plex-sans-arabic/600.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/menu.css";
 import { start } from "./lib/start";
 
 const target = document.getElementById("app");

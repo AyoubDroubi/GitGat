@@ -1,0 +1,21 @@
+/* The right-click menu of all Barrage tools (lib/menu.ts): the core's rules and
+   the shared proposal's, for the menu alone. */
+.ctx { position: fixed; z-index: 300; box-sizing: border-box; min-width: 210px; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); padding: 5px; overflow-y: auto; overscroll-behavior: contain; background: var(--bg-2); border: 1px solid var(--line-3); border-radius: var(--r-md); box-shadow: var(--shadow-pop); outline: none; animation: ctx-rise 160ms var(--ease); }
+@keyframes ctx-rise { from { opacity: 0; transform: translateY(4px) scale(0.98); } }
+.ctx-title { padding: 5px 9px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-size: var(--fs-xs); }
+.ctx-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 28px; padding: 3px 9px; border: 0; border-radius: var(--r-xs); background: none; color: var(--fg-1); font: inherit; font-size: var(--fs-sm); text-align: start; cursor: default; }
+.ctx-item:hover:not([aria-disabled="true"]), .ctx-item:focus, .ctx-item[aria-expanded="true"] { background: var(--volt-soft); color: var(--fg-0); outline: none; }
+.ctx-item:focus-visible { outline: 2px solid var(--volt-text); outline-offset: -2px; }
+.ctx-item.danger { color: var(--err); }
+.ctx-item.danger:hover:not([aria-disabled="true"]), .ctx-item.danger:focus { background: var(--err-soft); color: var(--err); }
+.ctx-ico { flex: none; display: grid; place-items: center; width: 15px; color: var(--fg-2); }
+.ctx-label { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.ctx-why { display: block; color: var(--fg-2); font-size: var(--fs-xs); }
+.ctx-item[aria-disabled="true"], .ctx-item[aria-disabled="true"]:focus { background: none; color: var(--fg-2); }
+.ctx-kbd { flex: none; margin-inline-start: 14px; color: var(--fg-2); font-family: var(--font-mono); font-size: var(--fs-2xs); white-space: nowrap; }
+.ctx-item:hover:not([aria-disabled="true"]) .ctx-kbd, .ctx-item:focus:not([aria-disabled="true"]) .ctx-kbd { color: var(--fg-1); }
+.ctx-more { flex: none; display: grid; place-items: center; width: 12px; margin-inline-start: 14px; color: var(--fg-2); }
+.ctx-sep { height: 1px; margin: 5px 4px; background: var(--line-2); }
+[dir="rtl"] .ctx-more svg, [dir="rtl"] .ctx-back svg { transform: scaleX(-1); }
+@media (prefers-reduced-motion: reduce) { .ctx { animation: none; } }
+@media (forced-colors: active) { .ctx-item:focus, .ctx-item[aria-expanded="true"] { outline: 2px solid Highlight; outline-offset: -2px; } .ctx-item[aria-disabled="true"] { color: GrayText; } }

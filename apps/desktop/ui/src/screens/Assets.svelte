@@ -7,12 +7,14 @@
   import LockBadge from "../lib/components/LockBadge.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
+  import { copyKey, copyPath, copyText, pathItems, unrealPath } from "../lib/copy";
   import { formatBytes, splitPath } from "../lib/format";
+  import { menuOn, type MenuEntry } from "../lib/menu";
+  import { route } from "../lib/route.svelte";
   import { assets } from "../lib/stores/assets.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { locks } from "../lib/stores/locks.svelte";
   import { repo } from "../lib/stores/repo.svelte";
-  import { toasts } from "../lib/stores/toast.svelte";
   import type { AssetRow, LocalChange, LockFilter, MockLock } from "../lib/types";
 
   /** Lock actions exist only once the lock service does. */
@@ -112,7 +114,49 @@
     table?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.focus();
   }
 
+  function showInChanges(path: string, change: LocalChange) {
+    changes.filter = "";
+    changes.select({ path, side: change.unstaged ? "unstaged" : "staged" });
+    route.go("changes");
+  }
+
+  function menuOf(row: AssetRow): MenuEntry[] {
+    const level = levelOf(row);
+    const path = row.type === "asset" ? row.path : row.level;
+    const change = row.type === "asset" ? row.change : null;
+    const unreal = path ? unrealPath(path) : null;
+    return [
+      level !== null && {
+        label: row.actors?.expanded ? "Hide actors" : "Show actors",
+        keys: "Enter",
+        run: () => assets.toggle(level),
+      },
+      path && change ? { label: "Show in Changes", run: () => showInChanges(path, change) } : null,
+      "line",
+      ...(path ? pathItems(path) : []),
+      unreal ? { label: "Copy Unreal path", run: () => void copyText(unreal, "Unreal path copied") } : null,
+    ];
+  }
+
+  $effect(() => {
+    if (!table) return;
+    return menuOn(table, "[data-index]", (element) => {
+      const index = Number(element.dataset.index);
+      const row = rowAt(index);
+      if (!row) return null;
+      active = index;
+      return { items: menuOf(row) };
+    });
+  });
+
   function onRowKeydown(e: KeyboardEvent, index: number) {
+    const pressed = rowAt(index);
+    const copy = pressed?.type === "asset" && e.target === e.currentTarget ? copyKey(e) : null;
+    if (copy && pressed?.type === "asset") {
+      e.preventDefault();
+      copyPath(pressed.path, copy === "full");
+      return;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey || !(e.target instanceof HTMLElement) || !e.target.matches("[role=row]")) return;
     const row = rowAt(index);
     const level = levelOf(row);
@@ -162,14 +206,9 @@
   }
 
   async function copyRules() {
-    try {
-      await navigator.clipboard.writeText(`${UNREAL_ATTRIBUTES}\n`);
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-      toasts.success("Lines copied");
-    } catch {
-      toasts.error({ message: "Could not copy to the clipboard" });
-    }
+    if (!(await copyText(`${UNREAL_ATTRIBUTES}\n`, "Lines copied"))) return;
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
   }
 </script>
 

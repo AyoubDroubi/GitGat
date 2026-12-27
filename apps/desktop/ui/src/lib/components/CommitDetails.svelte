@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { copyKey, copyPath, copyText, pathItems } from "../copy";
   import { exactTime, splitPath } from "../format";
-  import { toasts } from "../stores/toast.svelte";
+  import { menuOn } from "../menu";
   import type { CommitFile, CommitFiles, HistoryRow } from "../types";
   import Icon from "./Icon.svelte";
   import RefChip from "./RefChip.svelte";
@@ -9,9 +10,9 @@
 
   let {
     row,
-    files = null,
     description = "",
     descriptionFailed = false,
+    files = null,
     filesLoading = false,
     filesError = null,
     selectedFile = null,
@@ -21,10 +22,10 @@
     onfile,
   }: {
     row: HistoryRow;
-    /** Files of `row` (null while loading). */
     /** The message after its first line. */
     description?: string;
     descriptionFailed?: boolean;
+    /** Files of `row` (null while loading). */
     files?: CommitFiles | null;
     filesLoading?: boolean;
     filesError?: string | null;
@@ -57,9 +58,23 @@
     files ? `${files.files.length.toLocaleString("en-US")}${files.truncated ? "+" : ""}` : null,
   );
 
+  $effect(() => {
+    if (!fileListEl) return;
+    return menuOn(fileListEl, "[data-file]", (row) => {
+      const path = files?.files[Number(row.dataset.file)]?.path;
+      return path ? { items: pathItems(path) } : null;
+    });
+  });
+
   async function onFileKeydown(e: KeyboardEvent) {
     if (!files || !(e.target instanceof HTMLElement) || !e.target.matches("[data-file]")) return;
     const at = Number(e.target.dataset.file);
+    const copy = copyKey(e);
+    if (copy) {
+      e.preventDefault();
+      copyPath(files.files[at].path, copy === "full");
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
       onfile?.(files.files[at].path);
@@ -77,21 +92,6 @@
   let title: HTMLHeadingElement | undefined = $state();
   let copied = $state(false);
 
-  const initials = $derived(
-    row.authorName
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() ?? "")
-      .join("") || "?",
-  );
-  const when = $derived(exactTime(row.time));
-
-  /** Moves keyboard focus into the pane (Enter on a history row). */
-  export function focus(): void {
-    title?.focus();
-  }
-
   /** Lines of a description before it is cut (`-webkit-line-clamp` below). */
   const CUT_LINES = 9;
   let textEl: HTMLParagraphElement | undefined = $state();
@@ -107,6 +107,21 @@
     void tick().then(() => (overflows = !!textEl && textEl.scrollHeight > textEl.clientHeight + 1));
   });
 
+  const initials = $derived(
+    row.authorName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? "")
+      .join("") || "?",
+  );
+  const when = $derived(exactTime(row.time));
+
+  /** Moves keyboard focus into the pane (Enter on a history row). */
+  export function focus(): void {
+    title?.focus();
+  }
+
   /** Moves the focus to the row of a file, when it is listed. */
   export async function focusFile(path: string): Promise<void> {
     const at = files?.files.findIndex((f) => f.path === path) ?? -1;
@@ -117,30 +132,15 @@
   }
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(row.id);
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-      toasts.success("Commit hash copied");
-    } catch {
-      toasts.error({ message: "Could not copy to the clipboard" });
-    }
+    if (!(await copyText(row.id, "Commit ID copied"))) return;
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
   }
 </script>
 
 <div class="head">
   <span class="label">{row.parents.length > 1 ? "Merge commit" : "Commit"}</span>
   <h2 id="commit-details-title" tabindex="-1" dir="auto" bind:this={title}>{row.summary}</h2>
-  <div class="author">
-    <span class="avatar" aria-hidden="true">{initials}</span>
-    <span class="who">
-      <bdi class="name">{row.authorName}</bdi>
-      <span class="when">{when}</span>
-    </span>
-  </div>
-  <div class="hash">
-    <code class="full">{row.id}</code>
-    <button type="button" class="icon-btn" aria-label="Copy full commit hash" title="Copy" onclick={() => void copy()}>
   {#if description}
     <p class={["commit-text", !expanded && "cut"]} dir="auto" bind:this={textEl}>{description}</p>
     {#if isLong}
@@ -151,6 +151,16 @@
   {:else if descriptionFailed}
     <span class="muted">The description could not be read.</span>
   {/if}
+  <div class="author">
+    <span class="avatar" aria-hidden="true">{initials}</span>
+    <span class="who">
+      <bdi class="name">{row.authorName}</bdi>
+      <span class="when">{when}</span>
+    </span>
+  </div>
+  <div class="hash">
+    <code class="full">{row.id}</code>
+    <button type="button" class="icon-btn" aria-label="Copy full commit hash" title="Copy" onclick={() => void copy()}>
       <Icon name={copied ? "check" : "copy"} size={14} />
     </button>
   </div>
@@ -233,16 +243,6 @@
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
-  .author {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .avatar {
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    background: var(--bg-3);
   .commit-text {
     margin: 0;
     color: var(--fg-1);
@@ -270,6 +270,16 @@
     font-size: var(--fs-sm);
     font-weight: 600;
   }
+  .author {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--bg-3);
     color: var(--fg-1);
     display: grid;
     place-items: center;
