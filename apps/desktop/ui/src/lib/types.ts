@@ -416,3 +416,57 @@ export interface TypedMessage {
   summary: string;
   description: string;
 }
+
+export type RepoFileId =
+  | "gitignore"
+  | "gitattributes"
+  | "editorconfig"
+  | "readme"
+  | "license"
+  | "contributing"
+  | "codeowners"
+  | "gitmodules"
+  | "lfsconfig"
+  | "mailmap"
+  | "blameIgnoreRevs";
+
+/** `utf16`: git reads no rule in it. `wrongName`: a name that git does not read. */
+export type RepoFileState = "missing" | "found" | "utf16" | "wrongName" | "notAFile";
+
+export interface RepoFileView {
+  id: RepoFileId;
+  /** The name that is created. */
+  name: string;
+  state: RepoFileState;
+  /** How it is called on the disk. */
+  foundName: string | null;
+}
+
+export interface RepoFilesView {
+  files: RepoFileView[];
+  /** Folders with a `.uproject`; "" is the root. */
+  projects: string[];
+  /** In Git although a rule ignores them. */
+  trackedIgnored: string[];
+}
+
+export type IgnoreKind = "unreal" | "dotnet" | "node" | "rust" | "unity" | "empty";
+
+export interface SuggestOptions {
+  kind: IgnoreKind;
+  pluginPrograms: boolean;
+  bakedLighting: boolean;
+}
+
+/** What rules would match before they are written. */
+export interface RulePreview {
+  /** Not in Git: they would be hidden. */
+  hidden: string[];
+  /** In Git: the rules do nothing for them. */
+  tracked: string[];
+}
+
+export interface IgnoreReason {
+  rule: { source: string; line: number; pattern: string; ignores: boolean } | null;
+  tracked: boolean;
+}

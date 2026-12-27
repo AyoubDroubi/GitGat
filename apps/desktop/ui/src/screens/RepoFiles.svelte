@@ -1,0 +1,542 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import * as api from "../lib/api";
+  import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import NoRepository from "../lib/components/NoRepository.svelte";
+  import { friendlyMessage } from "../lib/messages";
+  import { route } from "../lib/route.svelte";
+  import { repo } from "../lib/stores/repo.svelte";
+  import { toasts } from "../lib/stores/toast.svelte";
+  import type { IgnoreReason, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
+
+  const FOR_GIT: RepoFileId[] = ["gitignore", "gitattributes"];
+  const FOR_TEAM: RepoFileId[] = ["readme", "editorconfig", "license", "contributing", "codeowners"];
+  /** Only worth a line when the repository has them. */
+  const RARE: RepoFileId[] = ["gitmodules", "lfsconfig", "mailmap", "blameIgnoreRevs"];
+  const WHAT: Partial<Record<RepoFileId, string>> = {
+    gitignore: "Missing. Files that programs make by themselves show as new.",
+    gitattributes: "Missing. Tells Git how to treat each type of file.",
+    readme: "Missing. The first thing that people read.",
+    editorconfig: "Missing. Keeps the code of everybody in the same shape.",
+    license: "None. A private project normally has none.",
+    contributing: "None. Tells new people how the team works.",
+    codeowners: "None. Names who reviews which folder.",
+  };
+  const SHOWN = 100;
+
+  let view = $state<RepoFilesView | null>(null);
+  let failed = $state<string | null>(null);
+  let creating = $state<RepoFileView | null>(null);
+  /** The file that was just created, for Undo. */
+  let created = $state<{ file: RepoFileView; text: string } | null>(null);
+  let busy = $state(false);
+  let stopDialog: HTMLDialogElement | undefined = $state();
+  /** The files that the dialog names, and no others, stop being tracked. */
+  let stopping = $state<string[]>([]);
+
+  let path = $state("");
+  let reason = $state<{ path: string; answer: IgnoreReason } | null>(null);
+  let whyError = $state<string | null>(null);
+  let rule = $state("");
+  let tried = $state<RulePreview | null>(null);
+  let ruleError = $state<string | null>(null);
+  let loads = 0;
+  let whySeq = 0;
+  let trySeq = 0;
+
+  const found = $derived(reason?.answer.rule);
+  const pick = (ids: RepoFileId[]) => ids.flatMap((id) => view?.files.filter((f) => f.id === id) ?? []);
+  const rareFound = $derived(pick(RARE).filter((f) => f.state !== "missing"));
+  const rareMissing = $derived(pick(RARE).filter((f) => f.state === "missing"));
+  const count = (n: number, what = "file") => (n === 1 ? `1 ${what}` : `${n.toLocaleString("en")} ${what}s`);
+  const text = (e: unknown) => friendlyMessage(api.toApiError(e));
+
+  $effect(() => {
+    void repo.opened;
+    untrack(() => {
+      view = null;
+      created = creating = null;
+      busy = false;
+      path = rule = "";
+      forgetWhy();
+      forgetTry();
+      closeStop();
+      if (repo.summary) void load();
+    });
+  });
+
+  async function load() {
+    const mine = ++loads;
+    failed = null;
+    try {
+      const next = await api.repoFiles();
+      if (mine === loads) view = next;
+    } catch (e) {
+      if (mine === loads && !api.isRefused(e)) failed = text(e);
+    }
+  }
+
+  function note(f: RepoFileView): string {
+    if (f.state === "missing") return WHAT[f.id] ?? "Missing.";
+    if (f.state === "utf16") return "Saved as UTF-16, so Git reads nothing in it. Save it again as UTF-8.";
+    if (f.state === "wrongName") return `Only ${f.foundName} is there, and Git does not read that name. Rename it.`;
+    if (f.state === "notAFile") return "A folder or a link has this name. Gate leaves it alone.";
+    return f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
+  }
+
+  /** A file with a wrong name should be renamed, and a licence is a choice of its own. */
+  const canCreate = (f: RepoFileView) => f.state === "missing" && f.id !== "license";
+
+  function onCreated(file: RepoFileView, written: string) {
+    creating = null;
+    created = { file, text: written };
+    forgetWhy();
+    void load();
+  }
+
+  async function undo() {
+    if (!created || busy) return;
+    const here = repo.here();
+    busy = true;
+    try {
+      await api.undoRepoFile(created.file.id, created.text);
+      if (here.isOpen()) created = null;
+    } catch (e) {
+      here.failed(e);
+    } finally {
+      if (here.isOpen()) {
+        busy = false;
+        forgetWhy();
+        void load();
+      }
+    }
+  }
+
+  function askStop() {
+    stopping = [...(view?.trackedIgnored ?? [])];
+    if (!stopDialog) return;
+    if (typeof stopDialog.showModal === "function") stopDialog.showModal();
+    else stopDialog.setAttribute("open", "");
+  }
+
+  function closeStop() {
+    if (!stopDialog?.open) return;
+    if (typeof stopDialog.close === "function") stopDialog.close();
+    else stopDialog.removeAttribute("open");
+  }
+
+  async function stop() {
+    if (busy) return;
+    const here = repo.here();
+    const paths = $state.snapshot(stopping);
+    closeStop();
+    busy = true;
+    try {
+      await api.stopTracking(paths);
+      toasts.success(here.say(`${count(paths.length)} no longer tracked. Commit to make it final.`));
+    } catch (e) {
+      here.failed(e);
+    } finally {
+      if (here.isOpen()) {
+        busy = false;
+        forgetWhy();
+        void load();
+      }
+    }
+  }
+
+  function forgetWhy() {
+    whySeq++;
+    reason = whyError = null;
+  }
+
+  function forgetTry() {
+    trySeq++;
+    tried = ruleError = null;
+  }
+
+  async function ask(e: SubmitEvent) {
+    e.preventDefault();
+    forgetWhy();
+    const mine = whySeq;
+    const wanted = path.trim().replaceAll("\\", "/");
+    if (!wanted) return;
+    try {
+      const answer = await api.whyIgnored(wanted);
+      if (mine === whySeq) reason = { path: wanted, answer };
+    } catch (err) {
+      if (mine === whySeq) whyError = text(err);
+    }
+  }
+
+  async function tryRule(e: SubmitEvent) {
+    e.preventDefault();
+    forgetTry();
+    const mine = trySeq;
+    if (!rule.trim()) return;
+    try {
+      const answer = await api.previewRules(rule);
+      if (mine === trySeq) tried = answer;
+    } catch (err) {
+      if (mine === trySeq) ruleError = text(err);
+    }
+  }
+</script>
+
+{#snippet rows(title: string, files: RepoFileView[])}
+  <section class="group">
+    <h2>{title}</h2>
+    <ul>
+      {#each files as f (f.id)}
+        <li>
+          <span class={["state", f.state !== "found" && f.id !== "license" && "look"]} aria-hidden="true">
+            <Icon name={f.state === "found" ? "check" : "alert"} size={14} />
+          </span>
+          <span class="text"><bdi class="mono" dir="ltr">{f.name}</bdi><span class="note">{note(f)}</span></span>
+          {#if canCreate(f)}
+            <button type="button" aria-label={`Create ${f.name}`} disabled={busy} onclick={() => (creating = f)}>Create…</button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/snippet}
+
+{#if !repo.summary}
+  <NoRepository icon="file" body="Open a repository to see the files that tell Git and your team how it works." />
+{:else}
+  <div class="screen">
+    <header>
+      <h1>Repository files</h1>
+      <p>The files that tell Git and your team how <bdi>{repo.summary.name}</bdi> works. Gate commits none of them by itself.</p>
+    </header>
+    {#if failed && !view}
+      <div class="failed" role="alert">
+        <span>{failed}</span>
+        <button type="button" onclick={() => void load()}>Try again</button>
+      </div>
+    {:else if !view}
+      <p class="failed note">Looking at the files…</p>
+    {:else}
+      <div class="body">
+        <div class="main">
+          {#if created}
+            <div class="alert done" role="status">
+              <span class="text">Created {created.file.name}. It is not committed.</span>
+              <button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
+              <button type="button" onclick={() => route.go("changes")}>Show in Changes</button>
+            </div>
+          {/if}
+          {#if view.trackedIgnored.length > 0}
+            <div class="alert">
+              <span class="text">
+                <b>
+                  {count(view.trackedIgnored.length)}
+                  {view.trackedIgnored.length === 1 ? "is in Git although a rule ignores it." : "are in Git although a rule ignores them."}
+                </b>
+                <span class="note">Git keeps following a file that was committed before the rule.</span>
+              </span>
+              <button type="button" disabled={busy} onclick={askStop}>Stop tracking…</button>
+            </div>
+          {/if}
+          {@render rows("Git reads these", [...pick(FOR_GIT), ...rareFound])}
+          {@render rows("For your team", pick(FOR_TEAM))}
+          {#if rareMissing.length > 0}
+            <p class="note">Not in this repository, and not needed: {rareMissing.map((f) => f.name).join(", ")}</p>
+          {/if}
+        </div>
+        <aside>
+          <form onsubmit={ask}>
+            <h2>Why is this file ignored?</h2>
+            <label for="why-path">File or folder</label>
+            <div class="line">
+              <input id="why-path" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={path} oninput={forgetWhy} />
+              <button type="submit">Ask</button>
+            </div>
+            <div class="answer" aria-live="polite">
+              {#if whyError}
+                <span class="error">{whyError}</span>
+              {:else if reason}
+                {#if !found}
+                  No rule hides it.
+                {:else if !found.ignores}
+                  Line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi> keeps it visible.
+                {:else if reason.answer.tracked}
+                  It is in Git already, so line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi> does nothing for it.
+                {:else}
+                  <span>Ignored by line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi></span>
+                {/if}
+                {#if found}<code dir="ltr">{found.pattern}</code>{/if}
+              {:else}
+                Gate names the file and the line that hide it.
+              {/if}
+            </div>
+          </form>
+          <form onsubmit={tryRule}>
+            <h2>Try a rule</h2>
+            <label for="try-rule">Rule</label>
+            <div class="line">
+              <input id="try-rule" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={rule} oninput={forgetTry} />
+              <button type="submit">Try</button>
+            </div>
+            <div class="answer" aria-live="polite">
+              {#if ruleError}
+                <span class="error">{ruleError}</span>
+              {:else if tried}
+                <b>Would hide {count(tried.hidden.length, "new file")}</b>
+                {#each tried.hidden.slice(0, 2) as p (p)}<bdi class="mono" dir="ltr">{p}</bdi>{/each}
+                {#if tried.hidden.length > 2}<span>and {(tried.hidden.length - 2).toLocaleString("en")} more</span>{/if}
+                <span>
+                  {#if tried.tracked.length === 0}
+                    No file that is already in Git matches.
+                  {:else if tried.tracked.length === 1}
+                    1 file that is already in Git matches too. The rule does nothing for it.
+                  {:else}
+                    {count(tried.tracked.length)} that are already in Git match too. The rule does nothing for them.
+                  {/if}
+                </span>
+              {:else}
+                Shows what it would hide. Nothing is written.
+              {/if}
+            </div>
+          </form>
+        </aside>
+      </div>
+    {/if}
+  </div>
+{/if}
+
+<CreateFileDialog
+  file={creating}
+  projects={view?.projects ?? []}
+  onclose={() => (creating = null)}
+  oncreated={onCreated}
+/>
+
+<dialog bind:this={stopDialog} class="stop" aria-labelledby="stop-title">
+  <h2 id="stop-title">Stop tracking {count(stopping.length)}?</h2>
+  <p>
+    {stopping.length === 1 ? "It stays on your computer." : "They stay on your computer."}
+    <b>
+      {stopping.length === 1
+        ? "For everybody else it is deleted at their next pull."
+        : "For everybody else they are deleted at their next pull."}
+    </b>
+    Older versions stay in the history.
+  </p>
+  <ul>
+    {#each stopping.slice(0, SHOWN) as p (p)}<li><bdi class="mono" dir="ltr">{p}</bdi></li>{/each}
+    {#if stopping.length > SHOWN}<li>and {(stopping.length - SHOWN).toLocaleString("en")} more</li>{/if}
+  </ul>
+  <p>This is only staged. Until you commit, Unstage takes it back.</p>
+  <div class="actions">
+    <button type="button" onclick={closeStop}>Cancel</button>
+    <button type="button" class="danger" onclick={() => void stop()}>Stop tracking</button>
+  </div>
+</dialog>
+
+<style>
+  .screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  header {
+    padding: 20px 28px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-family: var(--font-display);
+    font-size: var(--fs-xl);
+    letter-spacing: -0.02em;
+  }
+  header p {
+    margin: 0;
+    color: var(--fg-1);
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: var(--fs-md);
+    font-weight: 600;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    align-items: start;
+    gap: 24px;
+    padding: 20px 28px 40px;
+  }
+  .main,
+  aside {
+    display: grid;
+    gap: 20px;
+    min-width: 0;
+  }
+  .failed {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 20px 28px;
+  }
+  .group ul,
+  .stop ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--bg-1);
+  }
+  .group li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    border-top: 1px solid var(--line);
+  }
+  li:first-child {
+    border-top: 0;
+  }
+  .state {
+    flex: none;
+    display: grid;
+    color: var(--fg-1);
+  }
+  .state.look {
+    color: var(--warn-text);
+  }
+  .text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+    font-size: var(--fs-sm);
+  }
+  .mono {
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .note {
+    margin: 0;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+  }
+  .alert {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--warn-text);
+    border-radius: var(--r-md);
+    background: var(--bg-1);
+  }
+  .alert.done {
+    border-color: var(--line-2);
+  }
+  label {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
+  .line {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line-3);
+    border-radius: var(--r-sm);
+    background: var(--bg-0);
+    color: var(--fg-0);
+  }
+  .answer {
+    display: grid;
+    gap: 6px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+  }
+  .answer code {
+    padding: 6px 9px;
+    border-radius: var(--r-xs);
+    background: var(--bg-3);
+    color: var(--fg-0);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .error {
+    color: var(--err);
+  }
+  button {
+    flex: none;
+    padding: 6px 12px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+  }
+  button:hover:not(:disabled) {
+    background: var(--bg-4);
+    border-color: var(--line-3);
+  }
+  button:disabled {
+    color: var(--fg-2);
+    cursor: not-allowed;
+  }
+  .stop {
+    box-sizing: border-box;
+    width: min(540px, calc(100vw - 48px));
+    padding: 20px;
+    background: var(--bg-1);
+    color: var(--fg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-modal);
+  }
+  .stop::backdrop {
+    background: var(--overlay);
+  }
+  .stop p {
+    margin: 0 0 14px;
+    color: var(--fg-1);
+    line-height: 1.5;
+  }
+  .stop p b {
+    color: var(--fg-0);
+  }
+  .stop ul {
+    max-height: 200px;
+    margin-bottom: 14px;
+    overflow: auto;
+  }
+  .stop li {
+    padding: 7px 12px;
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-sm);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .danger {
+    border-color: var(--err);
+    color: var(--err);
+    font-weight: 600;
+  }
+</style>

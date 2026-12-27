@@ -28,11 +28,14 @@ import type {
   RefLabel,
   RemoteBranchView,
   RecentEntry,
+  RepoFileId,
   RepoSummary,
   StatusView,
   ToolVersions,
+  SuggestOptions,
   TypedMessage,
 } from "./types";
+import { gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
 
 export const MOCK_ROOT = "D:\\Projects\\ShafaqGame";
 export const MOCK_TOOLS_ROOT = "D:\\Projects\\ShafaqTools";
@@ -58,6 +61,8 @@ interface MockRepo {
   loose?: boolean;
   /** What a switch or pull that did not finish left. */
   unfinished?: Unfinished;
+  /** The Repository files screen; made when it is first asked for. */
+  files?: MockFiles;
 }
 
 interface MockState {
@@ -592,6 +597,10 @@ function str(args: Record<string, unknown>, key: string): string {
 
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+function repoFilesOf(r: MockRepo): MockFiles {
+  return (r.files ??= r.summary.root === MOCK_ROOT ? gameFiles() : toolsFiles());
 }
 
 function headBranch(r: MockRepo): BranchView | undefined {
@@ -1144,6 +1153,47 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       fail("invalid_input", `\`${value}\` is not a valid value for \`${key}\``);
     }
     state.settings.set(key, value);
+    return null;
+  },
+
+  repo_files() {
+    return clone(viewOf(repoFilesOf(repoOrFail())));
+  },
+
+  suggest_repo_file(args) {
+    return suggest(repoFilesOf(repoOrFail()), str(args, "id") as RepoFileId, args.options as SuggestOptions);
+  },
+
+  create_repo_file(args) {
+    const f = repoFilesOf(repoOrFail());
+    const id = str(args, "id") as RepoFileId;
+    if (f.states[id]) fail("invalid_input", "the file already exists");
+    f.states[id] = { state: "found", foundName: viewOf(f).files.find((x) => x.id === id)!.name };
+    f.texts[id] = str(args, "text");
+    return null;
+  },
+
+  undo_repo_file(args) {
+    const f = repoFilesOf(repoOrFail());
+    const id = str(args, "id") as RepoFileId;
+    if (f.texts[id] !== str(args, "text")) fail("invalid_input", "the file changed in the meantime");
+    delete f.states[id];
+    delete f.texts[id];
+    return null;
+  },
+
+  preview_rules(args) {
+    return previewOf(repoFilesOf(repoOrFail()), str(args, "text"));
+  },
+
+  why_ignored(args) {
+    return why(repoFilesOf(repoOrFail()), checkPaths([str(args, "path")])[0]);
+  },
+
+  stop_tracking(args) {
+    const f = repoFilesOf(repoOrFail());
+    const paths = checkPaths(args.paths);
+    f.tracked = f.tracked.filter((p) => !paths.includes(p));
     return null;
   },
 

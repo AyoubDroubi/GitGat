@@ -7,6 +7,11 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   CombineView,
+  IgnoreReason,
+  RepoFileId,
+  RepoFilesView,
+  RulePreview,
+  SuggestOptions,
   AffectedFile,
   ApiErrorData,
   AssetQuery,
@@ -190,6 +195,22 @@ export const setSetting = (key: SettingKey, value: string) => call<null>("set_se
 /** The commit message kept for the repository at `root`; empty when there is none. */
 export const typedMessage = (root: string) => call<TypedMessage>("typed_message", { root });
 export const keepMessage = (root: string, message: TypedMessage) => call<null>("keep_message", { root, message });
+
+// ---- repository files ------------------------------------------------------
+
+export const repoFiles = () => callRepo<RepoFilesView>("repo_files");
+/** The text for a new file. Writes nothing. */
+export const suggestRepoFile = (id: RepoFileId, options: SuggestOptions) =>
+  callRepo<string>("suggest_repo_file", { id, options });
+/** Writes a new file; refuses when there is one. Stages nothing. */
+export const createRepoFile = (id: RepoFileId, text: string) => callRepo<null>("create_repo_file", { id, text });
+/** Removes the file that was just created, only while it still says `text`. */
+export const undoRepoFile = (id: RepoFileId, text: string) => callRepo<null>("undo_repo_file", { id, text });
+/** What the rules in `text` would match. Writes nothing. */
+export const previewRules = (text: string) => callRepo<RulePreview>("preview_rules", { text });
+export const whyIgnored = (path: string) => callRepo<IgnoreReason>("why_ignored", { path });
+/** Stages the removal of files that a rule ignores; they stay on the disk. */
+export const stopTracking = (paths: string[]) => callRepo<null>("stop_tracking", { paths });
 
 /** The title of the window. A page title alone does not reach it. */
 export function setWindowTitle(title: string): void {
