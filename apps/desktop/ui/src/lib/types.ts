@@ -456,6 +456,13 @@ export interface RepoFilesView {
 
 export type LicenceId = "mit" | "apache2" | "gpl3";
 
+/** A staged file that looks as if it holds a password. */
+export interface Suspect {
+  path: string;
+  secret: "name" | "privateKey" | "token" | "password";
+  line: number | null;
+}
+
 export type IgnoreKind = "unreal" | "dotnet" | "node" | "rust" | "unity" | "empty";
 
 export interface SuggestOptions {

@@ -29,6 +29,7 @@ import type {
   RemoteBranchView,
   RecentEntry,
   RepoFileId,
+  Suspect,
   RepoSummary,
   StatusView,
   ToolVersions,
@@ -1207,6 +1208,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  staged_secrets() {
+    return repoOrFail()
+      .entries.filter((e) => e.staged === "A" && /(^|\/)\.env$/.test(e.path))
+      .map((e) => ({ path: e.path, secret: "name", line: null })) satisfies Suspect[];
+  },
+
   preview_rules(args) {
     return previewOf(repoFilesOf(repoOrFail()), str(args, "text"));
   },
@@ -1435,6 +1442,11 @@ export function holdMock(command: string): () => void {
 /** Makes the next call of `command` reject with `error` (tests). */
 export function failMock(command: string, error: { kind: string; message: string }): void {
   failures.set(command, error);
+}
+
+/** A new file appears in the folder. */
+export function mockAddFile(path: string): void {
+  state.current?.entries.push(entry(path, null, "?", false));
 }
 
 /**

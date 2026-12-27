@@ -247,7 +247,7 @@ describe("Assets screen", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-    const read = ["open_repo", "head", "get_status", "load_assets", "assets_page", "lock_rules", "file_diff"];
+    const read = ["open_repo", "head", "get_status", "load_assets", "assets_page", "lock_rules", "file_diff", "staged_secrets"];
     expect(mockCalls.map((c) => c.command).filter((c) => !read.includes(c) && !/recent|setting|branch|history/.test(c))).toEqual([]);
   });
 

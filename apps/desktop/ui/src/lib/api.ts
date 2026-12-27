@@ -13,6 +13,7 @@ import type {
   RepoFilesView,
   RulePreview,
   SuggestOptions,
+  Suspect,
   AffectedFile,
   ApiErrorData,
   AssetQuery,
@@ -218,6 +219,8 @@ export const openTerminal = () => callRepo<null>("open_terminal");
 export const addRules = (rules: string[]) => callRepo<string>("add_rules", { rules });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const undoAddRules = (added: string) => callRepo<null>("undo_add_rules", { added });
+/** Staged files that look as if they hold a password. */
+export const stagedSecrets = () => callRepo<Suspect[]>("staged_secrets");
 /** What the rules in `text` would match. Writes nothing. */
 export const previewRules = (text: string) => callRepo<RulePreview>("preview_rules", { text });
 export const whyIgnored = (path: string) => callRepo<IgnoreReason>("why_ignored", { path });

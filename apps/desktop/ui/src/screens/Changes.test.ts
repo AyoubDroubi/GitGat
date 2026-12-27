@@ -1,6 +1,6 @@
-import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, holdMock, resetMock } from "../lib/mock";
+import { MOCK_ROOT, holdMock, mockAddFile, mockEditFile, resetMock } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import Changes from "./Changes.svelte";
@@ -271,5 +271,37 @@ describe("Changes screen with no repository open", () => {
     expect(queryByRole("button", { name: /PrototypeVR/ })).toBeNull();
     await fireEvent.click(recent);
     await waitFor(() => expect(repo.summary?.name).toBe("ShafaqTools"));
+  });
+});
+
+describe("A staged file that may hold passwords", () => {
+  beforeEach(async () => {
+    resetMock();
+    changes.filter = "";
+    await repo.open(MOCK_ROOT);
+    mockAddFile(".env");
+    await changes.refresh();
+  });
+
+  it("is named before the commit, and can be taken out again", async () => {
+    const view = render(Changes);
+    expect(view.queryByText(/looks like a file with passwords/)).toBeNull();
+    await changes.stage([".env"]);
+    await waitFor(() => expect(view.getByText(/looks like a file with passwords/)).toBeTruthy());
+    const note = view.getByRole("note", { name: "Password in .env?" });
+    await fireEvent.click(within(note).getByRole("button", { name: "Unstage" }));
+    await waitFor(() => expect(view.queryByRole("note", { name: "Password in .env?" })).toBeNull());
+  });
+
+  it("is quiet after It is fine, until the staged content changes", async () => {
+    const view = render(Changes);
+    await changes.stage([".env"]);
+    const note = await waitFor(() => view.getByRole("note", { name: "Password in .env?" }));
+    await fireEvent.click(within(note).getByRole("button", { name: "It is fine" }));
+    await changes.refresh();
+    expect(view.queryByRole("note", { name: "Password in .env?" })).toBeNull();
+    mockEditFile(".env", { index: true });
+    await changes.refresh();
+    await waitFor(() => expect(view.getByRole("note", { name: "Password in .env?" })).toBeTruthy());
   });
 });

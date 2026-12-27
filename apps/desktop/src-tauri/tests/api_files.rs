@@ -220,3 +220,16 @@ fn a_licence_needs_an_owner_only_where_its_text_names_one() {
         "invalid_input"
     );
 }
+
+#[tokio::test]
+async fn a_staged_file_with_a_password_is_named_but_its_content_is_not() {
+    let (repo, state, id) = opened().await;
+    repo.write(".env", b"KEY=hunter2\n");
+    assert_eq!(files::staged_secrets(&state, id).await.unwrap(), []);
+    repo.git(&["add", "--", ".env"]);
+    let found = serde_json::to_value(files::staged_secrets(&state, id).await.unwrap()).unwrap();
+    assert_eq!(
+        found,
+        json!([{"path": ".env", "secret": "name", "line": null}])
+    );
+}

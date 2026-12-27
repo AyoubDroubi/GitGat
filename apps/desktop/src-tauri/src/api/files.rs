@@ -66,6 +66,15 @@ pub struct RepoFilesView {
     pub missing_rules: Vec<String>,
 }
 
+/// A staged file that looks as if it holds a password. Never says which.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuspectView {
+    pub path: String,
+    /// `name`, `privateKey`, `token` or `password`.
+    pub secret: &'static str,
+    pub line: Option<usize>,
+}
+
 /// What the person chose for a new file. Only `.gitignore` looks at it.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +289,20 @@ pub async fn undo_add_rules(state: &AppState, repo: u64, added: String) -> Resul
         .map_or_else(|e| e.kind.clone(), |()| "ok".into());
     journal(state, &repo, "undo_add_rules", ".gitignore".into(), outcome).await;
     result
+}
+
+/// Staged files that look as if they hold a password. A hint, never a refusal.
+pub async fn staged_secrets(state: &AppState, repo: u64) -> Result<Vec<SuspectView>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let found = repo.git.staged_secrets(&repo.cancel).await?;
+    Ok(found
+        .into_iter()
+        .map(|s| SuspectView {
+            path: s.path,
+            secret: s.secret.as_str(),
+            line: s.line,
+        })
+        .collect())
 }
 
 /// The text for a new file, for the person to read first. Writes nothing.

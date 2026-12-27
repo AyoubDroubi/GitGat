@@ -11,7 +11,7 @@ use crate::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{self, BranchView, CombineView, RemoteBranchView},
         changes::{self, LeftOut, StatusView},
-        files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions},
+        files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions, SuspectView},
         history::{self, HistoryPage},
         outside,
         repo::{self, HeadView, RecentEntry, RepoSummary},
@@ -415,6 +415,14 @@ pub async fn undo_add_rules(
 }
 
 #[tauri::command]
+pub async fn staged_secrets(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<SuspectView>, ApiError> {
+    files::staged_secrets(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn stop_tracking(
     state: State<'_, AppState>,
     repo: u64,
@@ -465,6 +473,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 50);
+        assert_eq!(seen, 51);
     }
 }

@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView } from "../types";
+import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView, Suspect } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
@@ -36,6 +36,11 @@ class ChangesStore {
   /** Stage/unstage/discard in flight. */
   busy = $state(false);
   committing = $state(false);
+  private suspected = $state<Suspect[]>([]);
+  /** Staged contents that the person said hold no password. */
+  private fine = $state<string[]>([]);
+  /** The staged contents that `suspected` is about. */
+  private searched = "";
 
   staged = $derived(
     (this.view?.entries ?? []).filter((e) => e.staged !== null && matches(e, this.filter)),
@@ -45,6 +50,9 @@ class ChangesStore {
       (e) => (e.unstaged !== null || e.conflicted) && matches(e, this.filter),
     ),
   );
+  /** Staged files that look as if they hold a password, without those the person said are fine. */
+  suspects = $derived(this.suspected.filter((s) => !this.fine.includes(this.contentOf(s.path))));
+
   /** Total staged entries, ignoring the filter (what a commit takes). */
   stagedTotal = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null).length);
   /** Files left by a switch or pull that did not finish, by path. */
@@ -110,6 +118,8 @@ class ChangesStore {
   reset(): void {
     toasts.dismissLeftFiles();
     this.view = null;
+    this.suspected = [];
+    this.searched = "";
     this.filter = "";
     this.epoch++;
     this.acceptedAt = 0;
@@ -135,7 +145,33 @@ class ChangesStore {
   accept(view: StatusView): boolean {
     if (view.generation !== repo.summary?.generation || view.root !== repo.summary.root) return false;
     this.view = view;
+    void this.searchSecrets();
     return true;
+  }
+
+  private contentOf(path: string): string {
+    return `${path}:${this.view?.entries.find((e) => e.path === path)?.indexOid}`;
+  }
+
+  /** Looks at the staged files again, only when one of them changed. A help: a failure says nothing. */
+  private async searchSecrets(): Promise<void> {
+    const staged = (this.view?.entries ?? []).filter((e) => e.staged !== null && e.staged !== "D");
+    const wanted = staged.map((e) => `${e.path}:${e.indexOid}`).join("\n");
+    if (wanted === this.searched) return;
+    this.searched = wanted;
+    this.suspected = [];
+    if (!wanted) return;
+    try {
+      const found = await api.stagedSecrets();
+      if (this.searched === wanted) this.suspected = found;
+    } catch {
+      if (this.searched === wanted) this.searched = "";
+    }
+  }
+
+  /** The person looked at the file: quiet until its staged content changes. */
+  itIsFine(path: string): void {
+    this.fine = [...this.fine, this.contentOf(path)];
   }
 
   /**

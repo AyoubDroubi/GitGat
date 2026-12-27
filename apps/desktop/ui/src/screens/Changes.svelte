@@ -480,6 +480,25 @@
                 </span>
               </div>
             {/if}
+            {#each changes.suspects.slice(0, 3) as s (s.path)}
+              <div class="commit-status no-branch" role="note" aria-label={`Password in ${s.path}?`}>
+                <Icon name="alert" size={14} />
+                <span>
+                  <bdi dir="ltr">{s.path}</bdi>
+                  {s.secret === "name"
+                    ? "looks like a file with passwords."
+                    : s.secret === "password"
+                      ? `seems to hold a password in line ${s.line}.`
+                      : `seems to hold a secret key in line ${s.line}.`}
+                  Once pushed, it must be replaced, not only deleted.
+                  <button type="button" class="inline-link" onclick={() => void changes.unstage([s.path])}>Unstage</button>
+                  <button type="button" class="inline-link" onclick={() => changes.itIsFine(s.path)}>It is fine</button>
+                </span>
+              </div>
+            {/each}
+            {#if changes.suspects.length > 3}
+              <div class="commit-status no-branch"><span>and {changes.suspects.length - 3} more files like these</span></div>
+            {/if}
             {#if hiddenStaged > 0}
               <div class="commit-status">
                 <Icon name="search" size={14} />
