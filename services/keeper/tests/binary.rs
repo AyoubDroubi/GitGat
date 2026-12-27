@@ -4,6 +4,7 @@ mod common;
 
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -37,8 +38,10 @@ const DATABASE_LIMIT: Duration = Duration::from_secs(600);
 /// A started binary. Dropping it, as a failed assertion does, kills it.
 struct Keeper {
     child: Child,
-    stdout: Option<thread::JoinHandle<Vec<u8>>>,
-    stderr: Option<thread::JoinHandle<Vec<u8>>>,
+    stdout: Option<thread::JoinHandle<()>>,
+    stderr: Option<thread::JoinHandle<()>>,
+    /// What came through both pipes so far.
+    written: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Keeper {
@@ -56,12 +59,28 @@ impl Keeper {
             .spawn()
             .expect("could not start the binary");
         // Read as it comes, so that a full pipe cannot stall the service.
-        let stdout = collect(child.stdout.take().expect("stdout is piped"));
-        let stderr = collect(child.stderr.take().expect("stderr is piped"));
+        let written = Arc::default();
+        let stdout = collect(child.stdout.take().expect("stdout is piped"), &written);
+        let stderr = collect(child.stderr.take().expect("stderr is piped"), &written);
         Keeper {
             child,
             stdout: Some(stdout),
             stderr: Some(stderr),
+            written,
+        }
+    }
+
+    fn so_far(&self) -> String {
+        String::from_utf8_lossy(&self.written.lock().unwrap()).into_owned()
+    }
+
+    /// Returns once the process has written `text`. How long it takes to get
+    /// there depends on the disk, so no fixed pause will do.
+    async fn until_written(&self, text: &str) {
+        let deadline = Instant::now() + START_LIMIT;
+        while !self.so_far().contains(text) {
+            assert!(Instant::now() < deadline, "{text} was not written");
+            sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -91,11 +110,13 @@ impl Keeper {
 
     /// For a process that has ended: its pipes are closed.
     fn output(&mut self) -> String {
-        [self.stdout.take(), self.stderr.take()]
+        for reader in [self.stdout.take(), self.stderr.take()]
             .into_iter()
             .flatten()
-            .map(|reader| String::from_utf8_lossy(&reader.join().unwrap()).into_owned())
-            .collect()
+        {
+            reader.join().unwrap();
+        }
+        self.so_far()
     }
 }
 
@@ -105,11 +126,16 @@ impl Drop for Keeper {
     }
 }
 
-fn collect(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+fn collect(
+    mut pipe: impl Read + Send + 'static,
+    written: &Arc<Mutex<Vec<u8>>>,
+) -> thread::JoinHandle<()> {
+    let written = Arc::clone(written);
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        bytes
+        let mut bytes = [0; 4096];
+        while let Ok(read @ 1..) = pipe.read(&mut bytes) {
+            written.lock().unwrap().extend_from_slice(&bytes[..read]);
+        }
     })
 }
 
@@ -345,6 +371,7 @@ async fn an_outage_neither_stops_the_start_nor_the_service() {
     };
     let (url, port) = (through.url(), free_port());
     let mut keeper = Keeper::start(&variables(&url, &port.to_string()));
+    keeper.until_written("waiting for the database").await;
     // Longer than a try, and than the pause after it.
     sleep(Duration::from_secs(8)).await;
     let ended = keeper.child.try_wait().unwrap();
@@ -390,7 +417,7 @@ async fn a_database_without_a_free_connection_is_waited_for() {
     let port = free_port();
     let url = login.url();
     let mut keeper = Keeper::start(&variables(&url, &port.to_string()));
-    sleep(Duration::from_secs(3)).await;
+    keeper.until_written("waiting for the database").await;
     assert!(keeper.child.try_wait().unwrap().is_none());
     pool.close().await;
     allow(-1).await;
