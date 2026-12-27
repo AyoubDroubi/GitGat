@@ -448,7 +448,13 @@ export interface RepoFilesView {
   projects: string[];
   /** In Git although a rule ignores them. */
   trackedIgnored: string[];
+  /** What the repository looks like: the kind to suggest first. */
+  kind: IgnoreKind;
+  /** Usual rules for this kind that an existing `.gitignore` does not have. */
+  missingRules: string[];
 }
+
+export type LicenceId = "mit" | "apache2" | "gpl3";
 
 export type IgnoreKind = "unreal" | "dotnet" | "node" | "rust" | "unity" | "empty";
 

@@ -35,7 +35,7 @@ import type {
   SuggestOptions,
   TypedMessage,
 } from "./types";
-import { gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
+import { licenceOf, gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
 
 export const MOCK_ROOT = "D:\\Projects\\ShafaqGame";
 export const MOCK_TOOLS_ROOT = "D:\\Projects\\ShafaqTools";
@@ -553,6 +553,7 @@ const NO_REPOSITORY = new Set([
   "tool_versions",
   "get_setting",
   "set_setting",
+  "licence_text",
   "typed_message",
   "keep_message",
 ]);
@@ -1186,6 +1187,25 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   open_file: () => null,
   show_in_explorer: () => null,
   open_terminal: () => null,
+
+  licence_text(args) {
+    return licenceOf(str(args, "id"), args.year as number, str(args, "holder"));
+  },
+
+  add_rules(args) {
+    const f = repoFilesOf(repoOrFail());
+    const added = (args.rules as string[]).map((r) => `${r}\n`).join("");
+    f.texts.gitignore = (f.texts.gitignore ?? "") + added;
+    return added;
+  },
+
+  undo_add_rules(args) {
+    const f = repoFilesOf(repoOrFail());
+    const added = str(args, "added");
+    if (!f.texts.gitignore?.endsWith(added)) fail("file_changed", ".gitignore was changed in the meantime, so Gate left it as it is.");
+    f.texts.gitignore = f.texts.gitignore!.slice(0, -added.length);
+    return null;
+  },
 
   preview_rules(args) {
     return previewOf(repoFilesOf(repoOrFail()), str(args, "text"));

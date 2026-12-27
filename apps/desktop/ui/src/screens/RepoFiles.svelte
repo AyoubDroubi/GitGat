@@ -1,14 +1,16 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import * as api from "../lib/api";
+  import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import LicenceDialog from "../lib/components/LicenceDialog.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import { friendlyMessage } from "../lib/messages";
   import { route } from "../lib/route.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
-  import type { IgnoreReason, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
+  import type { IgnoreReason, LicenceId, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
 
   const FOR_GIT: RepoFileId[] = ["gitignore", "gitattributes"];
   const FOR_TEAM: RepoFileId[] = ["readme", "editorconfig", "license", "contributing", "codeowners"];
@@ -32,6 +34,12 @@
   let creating = $state<RepoFileView | null>(null);
   /** The file that was just created, for Undo. */
   let created = $state<{ file: RepoFileView; text: string } | null>(null);
+  let choosing = $state(false);
+  let licence = $state<{ id: LicenceId; year: number; holder: string } | null>(null);
+  /** The rules offered in the dialog; null while it is closed. */
+  let adding = $state<string[] | null>(null);
+  /** The rules that were just added, for Undo. */
+  let added = $state<{ count: number; text: string } | null>(null);
   let busy = $state(false);
   let stopDialog: HTMLDialogElement | undefined = $state();
   /** The files that the dialog names, and no others, stop being tracked. */
@@ -58,7 +66,8 @@
     void repo.opened;
     untrack(() => {
       view = null;
-      created = creating = null;
+      created = creating = added = adding = licence = null;
+      choosing = false;
       busy = false;
       path = rule = "";
       forgetWhy();
@@ -84,29 +93,55 @@
     if (f.state === "utf16") return "Saved as UTF-16, so Git reads nothing in it. Save it again as UTF-8.";
     if (f.state === "wrongName") return `Only ${f.foundName} is there, and Git does not read that name. Rename it.`;
     if (f.state === "notAFile") return "A folder or a link has this name. Gate leaves it alone.";
+    const lacking = f.id === "gitignore" ? (view?.missingRules.length ?? 0) : 0;
+    if (lacking > 0) return `Found. ${lacking === 1 ? "1 usual rule is" : `${lacking} usual rules are`} not in it.`;
     return f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
   }
 
   const needsLook = (f: RepoFileView) =>
     f.state === "missing" ? !OPTIONAL.includes(f.id) : f.state !== "found";
 
-  /** A file with a wrong name should be renamed, and a licence is a choice of its own. */
-  const canCreate = (f: RepoFileView) => f.state === "missing" && f.id !== "license";
+  /** A file with a wrong name should be renamed first. */
+  const canCreate = (f: RepoFileView) => f.state === "missing";
+
+  /** A licence is a choice of its own, so its button does not say Create. */
+  const verb = (f: RepoFileView) => (f.id === "license" ? "Choose" : "Create");
+
+  function start(f: RepoFileView) {
+    if (f.id === "license") choosing = true;
+    else creating = f;
+  }
+
+  function onChosen(choice: NonNullable<typeof licence>) {
+    choosing = false;
+    licence = choice;
+    creating = view?.files.find((f) => f.id === "license") ?? null;
+  }
+
+  function onAdded(count: number, text: string) {
+    adding = null;
+    created = null;
+    added = { count, text };
+    forgetWhy();
+    void load();
+  }
 
   function onCreated(file: RepoFileView, written: string) {
     creating = null;
+    added = null;
     created = { file, text: written };
     forgetWhy();
     void load();
   }
 
   async function undo() {
-    if (!created || busy) return;
+    if ((!created && !added) || busy) return;
     const here = repo.here();
     busy = true;
     try {
-      await api.undoRepoFile(created.file.id, created.text);
-      if (here.isOpen()) created = null;
+      if (created) await api.undoRepoFile(created.file.id, created.text);
+      else if (added) await api.undoAddRules(added.text);
+      if (here.isOpen()) created = added = null;
     } catch (e) {
       here.failed(e);
     } finally {
@@ -200,7 +235,9 @@
           </span>
           <span class="text"><bdi class="mono" dir="ltr">{f.name}</bdi><span class="note">{note(f)}</span></span>
           {#if canCreate(f)}
-            <button type="button" aria-label={`Create ${f.name}`} disabled={busy} onclick={() => (creating = f)}>Create…</button>
+            <button type="button" aria-label={`${verb(f)} ${f.name}`} disabled={busy} onclick={() => start(f)}>{verb(f)}…</button>
+          {:else if f.id === "gitignore" && f.state === "found" && (view?.missingRules.length ?? 0) > 0}
+            <button type="button" aria-label="Add rules to .gitignore" disabled={busy} onclick={() => (adding = [...(view?.missingRules ?? [])])}>Add rules…</button>
           {/if}
         </li>
       {/each}
@@ -226,9 +263,11 @@
     {:else}
       <div class="body">
         <div class="main">
-          {#if created}
+          {#if created || added}
             <div class="alert done" role="status">
-              <span class="text">Created {created.file.name}. It is not committed.</span>
+              <span class="text">
+                {created ? `Created ${created.file.name}.` : `Added ${count(added?.count ?? 0, "rule")} to .gitignore.`} It is not committed.
+              </span>
               <button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
               <button type="button" onclick={() => route.go("changes")}>Show in Changes</button>
             </div>
@@ -315,9 +354,14 @@
 <CreateFileDialog
   file={creating}
   projects={view?.projects ?? []}
+  first={view?.kind ?? "empty"}
+  {licence}
   onclose={() => (creating = null)}
   oncreated={onCreated}
 />
+
+<LicenceDialog open={choosing} onclose={() => (choosing = false)} onchoose={onChosen} />
+<AddRulesDialog rules={adding} onclose={() => (adding = null)} onadded={onAdded} />
 
 <dialog bind:this={stopDialog} class="stop" aria-labelledby="stop-title">
   <h2 id="stop-title">Stop tracking {count(stopping.length)}?</h2>

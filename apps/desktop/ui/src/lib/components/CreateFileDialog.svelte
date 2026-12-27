@@ -3,17 +3,23 @@
   import * as api from "../api";
   import { friendlyMessage } from "../messages";
   import { repo } from "../stores/repo.svelte";
-  import type { IgnoreKind, RepoFileView, RulePreview } from "../types";
+  import type { IgnoreKind, LicenceId, RepoFileView, RulePreview } from "../types";
 
   let {
     file,
     projects,
+    first,
+    licence,
     onclose,
     oncreated,
   }: {
     /** The file to create; null while the dialog is closed. */
     file: RepoFileView | null;
     projects: string[];
+    /** The kind to suggest first. */
+    first: IgnoreKind;
+    /** What the person chose for the LICENSE. */
+    licence: { id: LicenceId; year: number; holder: string } | null;
     onclose: () => void;
     oncreated: (file: RepoFileView, text: string) => void;
   } = $props();
@@ -52,7 +58,7 @@
       if (!dialog) return;
       if (next) {
         shown = next;
-        kind = projects.length > 0 ? "unreal" : "empty";
+        kind = first;
         pluginPrograms = bakedLighting = replaceAsked = false;
         text = suggested = "";
         error = null;
@@ -91,7 +97,10 @@
     replaceAsked = false;
     const mine = ++asked;
     try {
-      const next = await api.suggestRepoFile(shown.id, { kind, pluginPrograms, bakedLighting });
+      const next =
+        shown.id === "license" && licence
+          ? await api.licenceText(licence.id, licence.year, licence.holder)
+          : await api.suggestRepoFile(shown.id, { kind, pluginPrograms, bakedLighting });
       if (mine !== asked) return;
       text = suggested = next;
     } catch (e) {

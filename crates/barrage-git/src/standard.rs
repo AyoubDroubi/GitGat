@@ -529,6 +529,84 @@ pub fn with_rules(before: &[u8], rules: &[String]) -> Result<Option<Vec<u8>>, Wr
     Ok((after != before).then_some(after))
 }
 
+/// Those of `rules` that the `.gitignore` in `before` does not have yet, also
+/// not in another spelling: `Saved/` and `Saved/*` say enough about `/Saved/`.
+/// Only a comparison of words. Git itself is asked before a rule is added.
+pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
+    let bare = |rule: &str| {
+        let rule = rule.trim_start_matches('/').replace("**", "*");
+        let rule = rule.strip_prefix("*/").unwrap_or(&rule);
+        let rule = rule.strip_suffix("/*").unwrap_or(rule);
+        rule.trim_end_matches('/').to_owned()
+    };
+    let text = String::from_utf8_lossy(before);
+    let there: Vec<(String, bool)> = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', '!']))
+        .map(|line| {
+            // Without a slash before its end, a rule counts in every folder.
+            let anywhere = line.starts_with("**/") || !line.trim_end_matches('/').contains('/');
+            (bare(line), anywhere)
+        })
+        .collect();
+    rules
+        .iter()
+        .filter(|rule| {
+            let wanted = bare(rule);
+            let last = wanted.rsplit('/').next().unwrap_or_default();
+            !there
+                .iter()
+                .any(|(line, anywhere)| *line == wanted || (*anywhere && line == last))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Adds `rules` to the end of the `.gitignore` (see [`with_rules`]). Returns
+/// exactly what was added, for [`undo_add_rules`].
+pub fn add_rules(root: &Path, rules: &[String]) -> Result<String, WriteError> {
+    let file = StandardFile::GitIgnore;
+    let before = read_plain(&root.join(file.name()))?;
+    let Some(after) = with_rules(&before, rules)? else {
+        return Ok(String::new());
+    };
+    replace(root, file, &before, &after)?;
+    Ok(String::from_utf8_lossy(&after[before.len()..]).into_owned())
+}
+
+/// Takes [`add_rules`] back, only while the file still ends with `added`.
+/// What was changed above it stays.
+pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
+    let file = StandardFile::GitIgnore;
+    let now = read_plain(&root.join(file.name()))?;
+    let before = now
+        .strip_suffix(added.as_bytes())
+        .ok_or(WriteError::Changed)?;
+    replace(root, file, &now, before)
+}
+
+/// A licence that a person can choose. Gate recommends none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Licence {
+    Mit,
+    Apache2,
+    Gpl3,
+}
+
+/// The text of a licence. Only MIT names its owner; the other two are used
+/// word for word, and their own text says where a name goes.
+pub fn licence_text(licence: Licence, year: u16, holder: &str) -> String {
+    match licence {
+        Licence::Mit => include_str!("licences/mit.txt")
+            .replace("{year}", &year.to_string())
+            .replace("{holder}", holder.trim()),
+        Licence::Apache2 => include_str!("licences/apache-2.0.txt").to_owned(),
+        Licence::Gpl3 => include_str!("licences/gpl-3.0.txt").to_owned(),
+    }
+}
+
 /// Replaces the content of a file in the root, only while it still says
 /// `before`. The new text is complete on the disk before it takes the place of
 /// the old one.
@@ -722,6 +800,62 @@ mod tests {
         let there = with_rules(b"/a/\r\n/b/", &rules(&["/a/", "/b/"])).unwrap();
         assert_eq!(there, None);
         assert_eq!(added(b"#/a/\n", &["/a/", "/a/"]), b"#/a/\n/a/\n");
+    }
+
+    #[test]
+    fn a_rule_in_another_spelling_is_not_missing() {
+        let missing = |before: &str, rule: &str| {
+            !missing_rules(before.as_bytes(), &rules(&[rule])).is_empty()
+        };
+        for there in [
+            "/Game/Saved/",
+            "Game/Saved",
+            "Game/Saved/*",
+            "Saved/",
+            "**/Saved/\r",
+        ] {
+            assert!(!missing(there, "/Game/Saved/"), "{there}");
+        }
+        // Another folder, only a comment, and the opposite.
+        for other in ["/Saved/", "Saved/*", "# /Game/Saved/", "!/Game/Saved/", ""] {
+            assert!(missing(other, "/Game/Saved/"), "{other}");
+        }
+        assert!(!missing(
+            "Plugins/*/Intermediate/*",
+            "/Plugins/**/Intermediate/"
+        ));
+        assert!(!missing("\u{feff}*.sln", "/*.sln"));
+    }
+
+    #[test]
+    fn added_rules_are_taken_back_without_what_a_person_wrote_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".gitignore");
+        fs::write(&path, "mine").unwrap();
+        let added = add_rules(dir.path(), &rules(&["/a/", "/b/"])).unwrap();
+        assert_eq!(added, "\n/a/\n/b/\n");
+        assert_eq!(fs::read(&path).unwrap(), b"mine\n/a/\n/b/\n");
+        assert_eq!(add_rules(dir.path(), &rules(&["/a/"])).unwrap(), "");
+        fs::write(&path, "first\nmine\n/a/\n/b/\n").unwrap();
+        undo_add_rules(dir.path(), &added).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first\nmine");
+        let refused = undo_add_rules(dir.path(), &added);
+        assert!(matches!(refused, Err(WriteError::Changed)));
+    }
+
+    #[test]
+    fn a_licence_is_whole_and_only_mit_names_the_owner() {
+        let mit = licence_text(Licence::Mit, 2026, " Studio \n");
+        assert!(mit.contains("\nCopyright (c) 2026 Studio\n"));
+        assert!(!mit.contains('{') && mit.ends_with("SOFTWARE.\n"));
+        let apache = licence_text(Licence::Apache2, 2026, "Studio");
+        assert!(apache.contains("Version 2.0, January 2004"));
+        assert!(apache.contains("END OF TERMS AND CONDITIONS"));
+        let gpl = licence_text(Licence::Gpl3, 2026, "Studio");
+        assert!(gpl.contains("Version 3, 29 June 2007"));
+        for text in [mit, apache, gpl] {
+            assert!(!text.contains('\r') && text.ends_with('\n'));
+        }
     }
 
     #[test]

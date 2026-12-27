@@ -168,3 +168,55 @@ async fn a_tracked_file_that_a_rule_ignores_leaves_git_and_stays_on_the_disk() {
         .unwrap();
     assert_eq!(entry.staged.as_deref(), Some("D"));
 }
+
+#[tokio::test]
+async fn rules_are_added_to_a_gitignore_and_taken_back() {
+    let (repo, state, id) = opened().await;
+    let path = repo.work.path().join(".gitignore");
+    assert_eq!(listed(&state, id).await["missingRules"], json!([]));
+    repo.write(".gitignore", b"# mine\r\nSaved/\r\n*.sln\r\n");
+    let view = listed(&state, id).await;
+    assert_eq!(view["kind"], "unreal");
+    let missing: Vec<String> = serde_json::from_value(view["missingRules"].clone()).unwrap();
+    assert!(missing.contains(&"/Game/Intermediate/".to_owned()));
+    assert!(!missing.contains(&"/Game/Saved/".to_owned()));
+    assert!(!missing.contains(&"/Game/*.sln".to_owned()));
+
+    let added = files::add_rules(&state, id, vec!["/Game/Intermediate/".into()])
+        .await
+        .unwrap();
+    assert_eq!(added, "/Game/Intermediate/\r\n");
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(now, format!("# mine\r\nSaved/\r\n*.sln\r\n{added}"));
+    files::undo_add_rules(&state, id, added.clone())
+        .await
+        .unwrap();
+    let error = files::undo_add_rules(&state, id, added).await.unwrap_err();
+    assert_eq!(error.kind, "file_changed");
+    let error = files::add_rules(&state, id, vec!["a\nb".into()]).await;
+    assert_eq!(error.unwrap_err().kind, "invalid_input");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"# mine\r\nSaved/\r\n*.sln\r\n"
+    );
+}
+
+#[test]
+fn a_licence_needs_an_owner_only_where_its_text_names_one() {
+    assert!(
+        files::licence("mit", 2026, "Studio")
+            .unwrap()
+            .contains("2026 Studio")
+    );
+    assert_eq!(
+        files::licence("mit", 2026, " ").unwrap_err().kind,
+        "invalid_input"
+    );
+    for id in ["apache2", "gpl3"] {
+        assert!(files::licence(id, 2026, "").is_ok());
+    }
+    assert_eq!(
+        files::licence("other", 2026, "x").unwrap_err().kind,
+        "invalid_input"
+    );
+}

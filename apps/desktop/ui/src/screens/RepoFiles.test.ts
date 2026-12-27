@@ -56,10 +56,56 @@ describe("Repository files", () => {
     expect(["README.md", "LICENSE", "CONTRIBUTING.md", "CODEOWNERS"].map(warns)).toEqual([false, false, false, false]);
   });
 
-  it("never offers a licence by itself", async () => {
+  it("recommends no licence, and writes one only after it was chosen and read", async () => {
     const view = await screen();
     expect(row(view, "LICENSE").getByText(/normally has none/)).toBeTruthy();
-    expect(row(view, "LICENSE").queryByRole("button")).toBeNull();
+    await fireEvent.click(row(view, "LICENSE").getByRole("button", { name: "Choose LICENSE" }));
+    const choose = within(view.container.querySelector("dialog.licence") as HTMLElement);
+    expect((choose.getByRole("radio", { name: /No licence/ }) as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(choose.getByRole("radio", { name: /^MIT/ }));
+    const go = choose.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await fireEvent.input(choose.getByLabelText("Who owns the work"), { target: { value: " My Studio " } });
+    await fireEvent.submit(go.closest("form") as HTMLFormElement);
+    const dialog = within(view.container.querySelector("dialog.create") as HTMLElement);
+    const text = dialog.getByLabelText("Text of the file") as HTMLTextAreaElement;
+    await waitFor(() => expect(text.value).toContain(`${new Date().getFullYear()} My Studio`));
+    expect(sent("create_repo_file")).toEqual([]);
+    await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(row(view, "LICENSE").getByText("Found.")).toBeTruthy());
+  });
+
+  it("leaves the repository without a licence when none is chosen", async () => {
+    const view = await screen();
+    await fireEvent.click(row(view, "LICENSE").getByRole("button", { name: "Choose LICENSE" }));
+    const choose = view.container.querySelector("dialog.licence") as HTMLDialogElement;
+    await fireEvent.submit(choose.querySelector("form") as HTMLFormElement);
+    await waitFor(() => expect(choose.hasAttribute("open")).toBe(false));
+    expect(sent("licence_text").length + sent("create_repo_file").length).toBe(0);
+  });
+
+  it("adds only the chosen rules to a .gitignore, and takes them back", async () => {
+    const { view, dialog: create, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "/mine/\n/Game/Saved/\n" } });
+    await fireEvent.click(create.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(row(view, ".gitignore").getByText(/6 usual rules are not in it/)).toBeTruthy());
+    await fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Add rules to .gitignore" }));
+    const dialog = within(view.container.querySelector("dialog.rules") as HTMLElement);
+    const box = (rule: string) => dialog.getByRole("checkbox", { name: new RegExp(rule) }) as HTMLInputElement;
+    // Leaving out the built programs has a price, so a person ticks that one.
+    expect([box("/Game/Binaries/").checked, box("/Game/Intermediate/ ").checked]).toEqual([false, true]);
+    await waitFor(() => expect(dialog.getAllByText(/Hides 1 new file/).length).toBe(2));
+    await fireEvent.click(box("/Game/.vs/"));
+    await fireEvent.submit(dialog.getByRole("button", { name: "Add 4 rules" }).closest("form") as HTMLFormElement);
+    await waitFor(() => expect(view.getByText(/Added 4 rules to .gitignore/)).toBeTruthy());
+    expect(sent("add_rules")[0].args.rules).toEqual([
+      "/Game/Intermediate/",
+      "/Game/DerivedDataCache/",
+      "/Game/Plugins/**/Intermediate/",
+      "/Game/*.sln",
+    ]);
+    await fireEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(row(view, ".gitignore").getByText(/6 usual rules/)).toBeTruthy());
   });
 
   it("shows the whole text and what it hides, and writes nothing before Create", async () => {

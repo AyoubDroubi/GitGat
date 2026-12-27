@@ -392,6 +392,29 @@ pub async fn open_terminal(state: State<'_, AppState>, repo: u64) -> Result<(), 
 }
 
 #[tauri::command]
+pub async fn licence_text(id: String, year: u16, holder: String) -> Result<String, ApiError> {
+    files::licence(&id, year, &holder)
+}
+
+#[tauri::command]
+pub async fn add_rules(
+    state: State<'_, AppState>,
+    repo: u64,
+    rules: Vec<String>,
+) -> Result<String, ApiError> {
+    files::add_rules(&state, repo, rules).await
+}
+
+#[tauri::command]
+pub async fn undo_add_rules(
+    state: State<'_, AppState>,
+    repo: u64,
+    added: String,
+) -> Result<(), ApiError> {
+    files::undo_add_rules(&state, repo, added).await
+}
+
+#[tauri::command]
 pub async fn stop_tracking(
     state: State<'_, AppState>,
     repo: u64,
@@ -423,7 +446,7 @@ mod tests {
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 8] = [
+        const NONE: [&str; 9] = [
             "open_repo",
             "recent_repos",
             "remove_recent",
@@ -432,6 +455,7 @@ mod tests {
             "set_setting",
             "typed_message",
             "keep_message",
+            "licence_text",
         ];
         let source = include_str!("commands.rs").replace("\r\n", "\n");
         let mut seen = 0;
@@ -441,6 +465,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 47);
+        assert_eq!(seen, 50);
     }
 }

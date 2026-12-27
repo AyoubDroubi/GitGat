@@ -4,7 +4,7 @@
 use barrage_core::RepoPath;
 use barrage_git::{
     OperationSlot::Worktree,
-    standard::{self, FileState, IgnoreKind, StandardFile, UnrealChoice, WriteError},
+    standard::{self, FileState, IgnoreKind, Licence, StandardFile, UnrealChoice, WriteError},
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,10 @@ pub struct RepoFilesView {
     pub projects: Vec<String>,
     /// In Git although a rule ignores them.
     pub tracked_ignored: Vec<String>,
+    /// What the repository looks like: the kind to suggest first.
+    pub kind: &'static str,
+    /// Usual rules for this kind that the `.gitignore` does not have.
+    pub missing_rules: Vec<String>,
 }
 
 /// What the person chose for a new file. Only `.gitignore` looks at it.
@@ -144,7 +148,7 @@ fn not_written(name: &str, e: &WriteError) -> ApiError {
         ),
         WriteError::Changed => (
             "file_changed",
-            format!("{name} was changed after Gate created it, so it stays."),
+            format!("{name} was changed in the meantime, so Gate left it as it is."),
         ),
         WriteError::Utf16 | WriteError::NotAFile => ("invalid_input", format!("{name}: {e}")),
         WriteError::Io(e) => ("io", format!("{name} could not be written: {e}")),
@@ -156,11 +160,12 @@ fn not_written(name: &str, e: &WriteError) -> ApiError {
 pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError> {
     let repo = state.repo(repo).await?;
     let root = repo.root.clone();
-    let (states, projects) = tokio::task::spawn_blocking(move || {
-        Ok::<_, std::io::Error>((
-            standard::standard_files(&root)?,
-            standard::unreal_projects(&root)?,
-        ))
+    let (states, projects, kind, missing_rules) = tokio::task::spawn_blocking(move || {
+        let states = standard::standard_files(&root)?;
+        let kind = IgnoreKind::guess(&root)?;
+        let missing = missing_rules(&root, &states, kind)?;
+        let projects = standard::unreal_projects(&root)?;
+        Ok::<_, std::io::Error>((states, projects, kind, missing))
     })
     .await
     .map_err(join_error)?
@@ -188,7 +193,93 @@ pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError
         files,
         projects,
         tracked_ignored: repo.git.tracked_but_ignored(&repo.cancel).await?,
+        kind: kind.as_str(),
+        missing_rules,
     })
+}
+
+/// The usual rules that an existing `.gitignore` lacks.
+fn missing_rules(
+    root: &std::path::Path,
+    states: &[(StandardFile, FileState)],
+    kind: IgnoreKind,
+) -> std::io::Result<Vec<String>> {
+    let file = StandardFile::GitIgnore;
+    let is_found = states
+        .iter()
+        .any(|(f, state)| *f == file && matches!(state, FileState::Found { .. }));
+    if !is_found {
+        return Ok(Vec::new());
+    }
+    let usual = standard::suggestion(root, file, kind, UnrealChoice::default())?;
+    let rules: Vec<String> = usual
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    let there = std::fs::read(root.join(file.name()))?;
+    Ok(standard::missing_rules(&there, &rules))
+}
+
+/// The text of a licence that the person chose.
+pub fn licence(id: &str, year: u16, holder: &str) -> Result<String, ApiError> {
+    let licence = match id {
+        "mit" => Licence::Mit,
+        "apache2" => Licence::Apache2,
+        "gpl3" => Licence::Gpl3,
+        _ => {
+            let message = format!("`{id}` is not a licence that Gate knows");
+            return Err(ApiError::invalid_input(message));
+        }
+    };
+    if licence == Licence::Mit && (holder.trim().is_empty() || holder.contains(['\n', '\r'])) {
+        return Err(ApiError::invalid_input(
+            "say who owns the work, on one line",
+        ));
+    }
+    Ok(standard::licence_text(licence, year, holder))
+}
+
+/// Adds lines to the end of the `.gitignore`. Returns what was added, for
+/// [`undo_add_rules`]. Stages nothing.
+pub async fn add_rules(
+    state: &AppState,
+    repo: u64,
+    rules: Vec<String>,
+) -> Result<String, ApiError> {
+    if rules
+        .iter()
+        .any(|rule| rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']))
+    {
+        return Err(ApiError::invalid_input("a rule is one line"));
+    }
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::add_rules(&root, &rules))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(".gitignore", &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "add_rules", ".gitignore".into(), outcome).await;
+    result
+}
+
+/// Takes [`add_rules`] back, only while the file still ends with `added`.
+pub async fn undo_add_rules(state: &AppState, repo: u64, added: String) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::undo_add_rules(&root, &added))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(".gitignore", &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    journal(state, &repo, "undo_add_rules", ".gitignore".into(), outcome).await;
+    result
 }
 
 /// The text for a new file, for the person to read first. Writes nothing.

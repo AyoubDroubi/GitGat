@@ -1,7 +1,7 @@
 // The repository files of the fixture backend, and what `barrage-git`'s
 // `standard.rs` and `ignore.rs` answer about them in the app.
 
-import type { IgnoreReason, RepoFileId, RepoFileState, RepoFilesView, RulePreview, SuggestOptions } from "./types";
+import type { IgnoreKind, IgnoreReason, RepoFileId, RepoFileState, RepoFilesView, RulePreview, SuggestOptions } from "./types";
 
 const NAMES: Record<RepoFileId, string> = {
   gitignore: ".gitignore",
@@ -82,7 +82,20 @@ export function viewOf(f: MockFiles): RepoFilesView {
     })),
     projects: f.projects,
     trackedIgnored: met(f.texts.gitignore ?? "", f.tracked),
+    kind: kindOf(f),
+    missingRules:
+      f.states.gitignore?.state === "found"
+        ? rulesOf(suggest(f, "gitignore", { kind: kindOf(f), pluginPrograms: false, bakedLighting: false }))
+            .map((r) => r.pattern)
+            .filter((p) => !rulesOf(f.texts.gitignore ?? "").some((r) => r.pattern === p))
+        : [],
   };
+}
+
+const kindOf = (f: MockFiles): IgnoreKind => (f.projects.length > 0 ? "unreal" : "empty");
+
+export function licenceOf(id: string, year: number, holder: string): string {
+  return id === "mit" ? `MIT License\n\nCopyright (c) ${year} ${holder}\n` : `The text of ${id}\n`;
 }
 
 export function suggest(f: MockFiles, id: RepoFileId, options: SuggestOptions): string {

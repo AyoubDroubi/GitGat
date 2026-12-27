@@ -8,6 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   CombineView,
   IgnoreReason,
+  LicenceId,
   RepoFileId,
   RepoFilesView,
   RulePreview,
@@ -206,11 +207,17 @@ export const suggestRepoFile = (id: RepoFileId, options: SuggestOptions) =>
 export const createRepoFile = (id: RepoFileId, text: string) => callRepo<null>("create_repo_file", { id, text });
 /** Removes the file that was just created, only while it still says `text`. */
 export const undoRepoFile = (id: RepoFileId, text: string) => callRepo<null>("undo_repo_file", { id, text });
+export const licenceText = (id: LicenceId, year: number, holder: string) =>
+  call<string>("licence_text", { id, year, holder });
 /** Opens a text file or a picture in the person's own program for it. */
 export const openFile = (path: string) => callRepo<null>("open_file", { path });
 /** A path that is gone shows the nearest folder; null is the repository. */
 export const showInExplorer = (path: string | null) => callRepo<null>("show_in_explorer", { path });
 export const openTerminal = () => callRepo<null>("open_terminal");
+/** Adds lines to the end of the `.gitignore`; returns what was added. */
+export const addRules = (rules: string[]) => callRepo<string>("add_rules", { rules });
+/** Takes `addRules` back, only while the file still ends with `added`. */
+export const undoAddRules = (added: string) => callRepo<null>("undo_add_rules", { added });
 /** What the rules in `text` would match. Writes nothing. */
 export const previewRules = (text: string) => callRepo<RulePreview>("preview_rules", { text });
 export const whyIgnored = (path: string) => callRepo<IgnoreReason>("why_ignored", { path });
