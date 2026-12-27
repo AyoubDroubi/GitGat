@@ -12,7 +12,7 @@ You need Windows 10 or 11 (64-bit) and [Git for Windows](https://git-scm.com/dow
 2. Run it. It installs for your user only and needs no administrator rights.
 3. It is not signed, so Windows may warn: choose **More info**, then **Run anyway**.
 
-To update, run the newer installer. Your repositories are never part of the installation.
+To update, close Gate and run the newer installer. When it says that an older version is installed, choose **Do not uninstall**. Your repositories are never part of the installation.
 
 ## The first five minutes
 
