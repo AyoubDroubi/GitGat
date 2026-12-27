@@ -5,6 +5,7 @@
 //! tree (job object on Windows, process group on Unix) because git spawns
 //! helpers such as `git-remote-https` and `git-lfs`.
 
+pub mod apart;
 mod redact;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod supervision;
