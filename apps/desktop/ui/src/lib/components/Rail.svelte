@@ -3,7 +3,10 @@
   import type { IconName } from "./Icon.svelte";
   import { route } from "../route.svelte";
   import type { Route } from "../route.svelte";
+  import { copyText } from "../copy";
   import { remoteHost, shortLocation } from "../format";
+  import { menuOn } from "../menu";
+  import { explorerItem, openTerminal } from "../outside";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
 
@@ -19,9 +22,26 @@
     { id: "settings", label: "Settings", icon: "settings" },
   ]);
   const host = $derived(repo.summary ? remoteHost(repo.summary.remote) : null);
+  let nav: HTMLElement | undefined = $state();
+
+  $effect(() => {
+    if (!nav) return;
+    return menuOn(nav, ".repo-card", () => {
+      const root = repo.summary?.root;
+      if (!root) return null;
+      return {
+        items: [
+          explorerItem(),
+          { label: "Open in terminal", run: () => void openTerminal() },
+          "line",
+          { label: "Copy full path", run: () => void copyText(root, "Full path copied") },
+        ],
+      };
+    });
+  });
 </script>
 
-<nav class="rail" aria-label="Main">
+<nav bind:this={nav} class="rail" aria-label="Main">
   <div class="brand">
     <span class="logo" aria-hidden="true"><Icon name="logo" size={16} /></span>
     <span class="brand-name"><span class="brand-family">barrage</span> gate</span>

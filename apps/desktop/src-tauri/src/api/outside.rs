@@ -258,6 +258,14 @@ mod tests {
         }
     }
 
+    /// The window leaves Open out of the menu of any other kind.
+    #[test]
+    fn the_window_offers_the_same_kinds() {
+        let ui = include_str!("../../../ui/src/lib/outside.ts");
+        let list = ui.split('`').nth(3).unwrap();
+        assert_eq!(list.split_whitespace().collect::<Vec<_>>(), OPENED);
+    }
+
     #[test]
     fn a_program_does_not_pass_as_a_text_file() {
         assert!(is_opened("notes.txt", PROGRAMS));

@@ -1,7 +1,8 @@
-import { render } from "@testing-library/svelte";
+import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { beforeEach, expect, it } from "vitest";
-import { MOCK_ROOT, holdMock, resetMock } from "../mock";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { closeMenu } from "../menu";
+import { MOCK_ROOT, holdMock, mockCalls, resetMock } from "../mock";
 import { repo } from "../stores/repo.svelte";
 import Rail from "./Rail.svelte";
 
@@ -41,4 +42,30 @@ it("shows where the repository is when its remote is a folder or there is none",
     expect(card(container).title).toBe(root);
     unmount();
   }
+});
+
+afterEach(() => closeMenu(false));
+
+it("the repository opens in Explorer and in a terminal from its menu", async () => {
+  const { container } = render(Rail);
+  const items = () => [...document.querySelectorAll<HTMLElement>(".ctx .ctx-item")];
+  await fireEvent.contextMenu(card(container));
+  expect(items().map((e) => e.textContent)).toEqual(["Show in Explorer", "Open in terminal", "Copy full path"]);
+  await fireEvent.click(items()[1]);
+  await fireEvent.contextMenu(card(container));
+  await fireEvent.click(items()[0]);
+  const sent = () => mockCalls.filter((c) => /terminal|explorer/.test(c.command)).map((c) => [c.command, c.args]);
+  await waitFor(() =>
+    expect(sent()).toEqual([
+      ["open_terminal", {}],
+      ["show_in_explorer", { path: null }],
+    ]),
+  );
+});
+
+it("has no menu while no repository is open", async () => {
+  repo.close();
+  const { container } = render(Rail);
+  await fireEvent.contextMenu(card(container));
+  expect(document.querySelector(".ctx")).toBeNull();
 });

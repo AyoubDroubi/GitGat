@@ -10,6 +10,7 @@
   import { copyKey, copyPath, copyText, pathItems, unrealPath } from "../lib/copy";
   import { formatBytes, splitPath } from "../lib/format";
   import { menuOn, type MenuEntry } from "../lib/menu";
+  import { explorerItem } from "../lib/outside";
   import { route } from "../lib/route.svelte";
   import { assets } from "../lib/stores/assets.svelte";
   import { changes } from "../lib/stores/changes.svelte";
@@ -132,6 +133,8 @@
         run: () => assets.toggle(level),
       },
       path && change ? { label: "Show in Changes", run: () => showInChanges(path, change) } : null,
+      "line",
+      path ? explorerItem(path) : null,
       "line",
       ...(path ? pathItems(path) : []),
       unreal ? { label: "Copy Unreal path", run: () => void copyText(unreal, "Unreal path copied") } : null,

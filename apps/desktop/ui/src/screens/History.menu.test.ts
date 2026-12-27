@@ -72,7 +72,8 @@ describe("History menus", () => {
     await fireEvent.click(await findByRole("button", { name: new RegExp(MERGE) }));
     const file = await findByRole("button", { name: /ArcherAIController.cpp/ });
     await fireEvent.contextMenu(file);
-    expect(labels()).toEqual(["Copy path", "Copy full path"]);
+    // Not Open: that would show the file of today, not of the commit.
+    expect(labels()).toEqual(["Show in Explorer", "—", "Copy path", "Copy full path"]);
     await pick("Copy full path");
     expect(writeText).toHaveBeenLastCalledWith(`${MOCK_ROOT}\\Source\\Shafaq\\ArcherAIController.cpp`);
     file.focus();

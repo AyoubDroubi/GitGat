@@ -16,6 +16,7 @@
   import { copyKey, copyPath, pathItems } from "../lib/copy";
   import { splitPath } from "../lib/format";
   import { menuOn, type MenuEntry } from "../lib/menu";
+  import { explorerItem, openItem } from "../lib/outside";
   import { leftOverStep } from "../lib/messages";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
@@ -138,13 +139,15 @@
 
   function menuOf({ side, entry }: { side: Side; entry: ChangeEntry }): MenuEntry[] {
     const { path } = entry;
+    const isGone = entry.unstaged === "D" || (entry.staged === "D" && entry.unstaged === null);
+    const place: MenuEntry[] = [!isGone && openItem(path), explorerItem(path), "line", ...pathItems(path)];
     const why = changes.gitLocked
       ? "git is locked by index.lock"
       : changes.busy
         ? "Another action is still running"
         : undefined;
     if (side === "staged") {
-      return [{ label: "Unstage", keys: "Space", why, run: () => void changes.unstage([path]) }, "line", ...pathItems(path)];
+      return [{ label: "Unstage", keys: "Space", why, run: () => void changes.unstage([path]) }, "line", ...place];
     }
     const whyNot = why ?? (entry.lockOwner ? `Locked by ${entry.lockOwner.name.split(" ")[0]}` : undefined);
     return [
@@ -156,7 +159,7 @@
         entry.unstaged !== "?" &&
         !changes.leftOver.has(path) && { label: "Discard changes…", danger: true, why, run: () => void askDiscard([path]) },
       "line",
-      ...pathItems(path),
+      ...place,
     ];
   }
 

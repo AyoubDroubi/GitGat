@@ -13,6 +13,7 @@ use crate::{
         changes::{self, LeftOut, StatusView},
         files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions},
         history::{self, HistoryPage},
+        outside,
         repo::{self, HeadView, RecentEntry, RepoSummary},
         settings::{self, LockRules, ToolVersions, TypedMessage},
     },
@@ -368,6 +369,29 @@ pub async fn why_ignored(
 }
 
 #[tauri::command]
+pub async fn open_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+) -> Result<(), ApiError> {
+    outside::open_file(&state, repo, path).await
+}
+
+#[tauri::command]
+pub async fn show_in_explorer(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: Option<String>,
+) -> Result<(), ApiError> {
+    outside::show_in_explorer(&state, repo, path).await
+}
+
+#[tauri::command]
+pub async fn open_terminal(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    outside::open_terminal(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn stop_tracking(
     state: State<'_, AppState>,
     repo: u64,
@@ -417,6 +441,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 44);
+        assert_eq!(seen, 47);
     }
 }

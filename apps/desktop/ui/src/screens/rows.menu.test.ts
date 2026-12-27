@@ -1,13 +1,14 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeMenu } from "../lib/menu";
-import { MOCK_ROOT, mockCalls, resetMock } from "../lib/mock";
+import { MOCK_ROOT, failMock, mockCalls, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { assets } from "../lib/stores/assets.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
 import { locks } from "../lib/stores/locks.svelte";
 import { repo } from "../lib/stores/repo.svelte";
+import { toasts } from "../lib/stores/toast.svelte";
 import Assets from "./Assets.svelte";
 import Branches from "./Branches.svelte";
 import Changes from "./Changes.svelte";
@@ -44,7 +45,7 @@ describe("the menu of a changed file", () => {
     const path = "Config/DefaultEngine.ini";
     await fireEvent.contextMenu(row(container, `unstaged:${path}`));
     expect(changes.selected).toEqual({ path, side: "unstaged" });
-    expect(labels()).toEqual(["Stage", "Discard changes…", "—", "Copy path", "Copy full path"]);
+    expect(labels()).toEqual(["Stage", "Discard changes…", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
     await pick("Discard changes…");
     await waitFor(() => expect(container.ownerDocument.querySelector("dialog[open]")).toBeTruthy());
     expect(mockCalls.filter((c) => c.command === "discard_paths")).toHaveLength(0);
@@ -55,7 +56,7 @@ describe("the menu of a changed file", () => {
     await pick("Stage");
     await waitFor(() => expect(getByText("Staged · 3")).toBeTruthy());
     await fireEvent.contextMenu(row(container, `staged:${path}`));
-    expect(labels()).toEqual(["Unstage", "—", "Copy path", "Copy full path"]);
+    expect(labels()).toEqual(["Unstage", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
   });
 
   it("offers no Discard for a new file, and says why a locked one can't be staged", async () => {
@@ -63,10 +64,29 @@ describe("the menu of a changed file", () => {
     await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
     const fresh = changes.unstaged.find((e) => e.unstaged === "?")!;
     await fireEvent.contextMenu(row(container, `unstaged:${fresh.path}`));
-    expect(labels()).toEqual(["Stage", "—", "Copy path", "Copy full path"]);
+    expect(fresh.path).toMatch(/\.md$/);
+    expect(labels()).toEqual(["Stage", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
     const theirs = changes.unstaged.find((e) => e.lockOwner)!;
     await fireEvent.contextMenu(row(container, `unstaged:${theirs.path}`));
+    // Gate opens text and pictures only.
+    expect(theirs.path).toMatch(/\.(uasset|umap)$/);
+    expect(labels()).not.toContain("Open");
     expect(why("Stage")).toBe(`Locked by ${theirs.lockOwner!.name.split(" ")[0]}`);
+  });
+
+  it("opens a text file and shows it in Explorer, and says so when that fails", async () => {
+    const { container, getByText } = render(Changes);
+    await waitFor(() => expect(getByText("Changes · 5")).toBeTruthy());
+    const path = "Config/DefaultEngine.ini";
+    const sent = (command: string) => mockCalls.filter((c) => c.command === command).map((c) => c.args);
+    await fireEvent.contextMenu(row(container, `unstaged:${path}`));
+    await pick("Open");
+    await waitFor(() => expect(sent("open_file")).toEqual([{ path }]));
+    failMock("show_in_explorer", { kind: "file_gone", message: "The file isn't there any more." });
+    await fireEvent.contextMenu(row(container, `unstaged:${path}`));
+    await pick("Show in Explorer");
+    await waitFor(() => expect(sent("show_in_explorer")).toEqual([{ path }]));
+    await waitFor(() => expect(toasts.items.at(-1)?.message).toBe("The file isn't there any more."));
   });
 
   it("Ctrl+C on a row copies its path", async () => {
@@ -92,7 +112,7 @@ describe("the menu of an asset", () => {
       return found!;
     });
     await fireEvent.contextMenu(plain);
-    expect(labels()).toEqual(["Copy path", "Copy full path", "Copy Unreal path"]);
+    expect(labels()).toEqual(["Show in Explorer", "—", "Copy path", "Copy full path", "Copy Unreal path"]);
     await pick("Copy Unreal path");
     expect(writeText.mock.lastCall![0]).toBe(
       `/Game/${plain.dataset.path!.replace(/^Content\//, "").replace(/\.[^.]+$/, "")}`,

@@ -3,6 +3,7 @@
   import { copyKey, copyPath, copyText, pathItems } from "../copy";
   import { exactTime, splitPath } from "../format";
   import { menuOn } from "../menu";
+  import { explorerItem } from "../outside";
   import type { CommitFile, CommitFiles, HistoryRow } from "../types";
   import Icon from "./Icon.svelte";
   import RefChip from "./RefChip.svelte";
@@ -62,7 +63,8 @@
     if (!fileListEl) return;
     return menuOn(fileListEl, "[data-file]", (row) => {
       const path = files?.files[Number(row.dataset.file)]?.path;
-      return path ? { items: pathItems(path) } : null;
+      // Not Open: that would show the file of today, not of this commit.
+      return path ? { items: [explorerItem(path), "line", ...pathItems(path)] } : null;
     });
   });
 

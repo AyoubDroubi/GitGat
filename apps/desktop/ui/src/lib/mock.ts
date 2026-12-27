@@ -1182,6 +1182,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  // The browser has no other programs to open.
+  open_file: () => null,
+  show_in_explorer: () => null,
+  open_terminal: () => null,
+
   preview_rules(args) {
     return previewOf(repoFilesOf(repoOrFail()), str(args, "text"));
   },
