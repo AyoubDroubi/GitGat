@@ -12,11 +12,13 @@ mod config;
 mod diff;
 mod error;
 mod history;
+mod ignore;
 mod kind;
 mod names;
 mod operation;
 mod porcelain;
 mod selection;
+pub mod standard;
 mod tree;
 mod unfinished;
 mod update;
@@ -31,6 +33,7 @@ pub use error::GitError;
 pub use history::{
     CommitSummary, commit_body, commit_summaries, commit_summary, head_oid, history, history_from,
 };
+pub use ignore::{IgnoreReason, IgnoreRule, RulePreview};
 pub use kind::GitErrorKind;
 pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use porcelain::parse_porcelain_v2_z;

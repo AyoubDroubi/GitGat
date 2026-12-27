@@ -1,0 +1,230 @@
+//! Ignore rules, against real git: git's own answer is the only right one.
+
+mod support;
+
+use barrage_core::RepoPath;
+use barrage_git::{
+    GitCli, GitError, IgnoreReason,
+    standard::{UnrealChoice, unreal_projects, unreal_rules},
+};
+use support::TestRepo;
+use tokio_util::sync::CancellationToken;
+
+fn path(raw: &str) -> RepoPath {
+    RepoPath::parse(raw).unwrap()
+}
+
+async fn why(cli: &GitCli, raw: &str) -> IgnoreReason {
+    cli.why_ignored(&path(raw), &CancellationToken::new())
+        .await
+        .unwrap()
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, GitError>) -> &'static str {
+    result.unwrap_err().kind().as_str()
+}
+
+/// `old.log` is in Git, and a later rule ignores it.
+async fn with_ignored_file() -> (TestRepo, GitCli) {
+    let repo = TestRepo::new();
+    repo.write("old.log", b"old\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "a log"]);
+    repo.write(".gitignore", b"*.log\n!keep.log\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "rules"]);
+    repo.git(&["push"]);
+    let cli = repo.cli().await;
+    (repo, cli)
+}
+
+#[tokio::test]
+async fn the_rule_that_decides_is_named_with_its_file_and_line() {
+    let (repo, cli) = with_ignored_file().await;
+    repo.write("Sub/.gitignore", b"# own\n/cache/\n");
+    repo.write("Sub/cache/x", b"x");
+    repo.write("new.log", b"x");
+    let new = why(&cli, "new.log").await;
+    let rule = new.rule.unwrap();
+    assert_eq!((rule.source.as_str(), rule.line), (".gitignore", 1));
+    assert!(rule.ignores() && !new.tracked);
+    let nested = why(&cli, "Sub/cache/x").await.rule.unwrap();
+    assert_eq!(
+        (nested.source.as_str(), nested.line, nested.pattern.as_str()),
+        ("Sub/.gitignore", 2, "/cache/")
+    );
+}
+
+#[tokio::test]
+async fn a_rule_that_keeps_a_file_is_not_taken_for_one_that_hides_it() {
+    let (_repo, cli) = with_ignored_file().await;
+    let rule = why(&cli, "keep.log").await.rule.unwrap();
+    assert_eq!(rule.pattern, "!keep.log");
+    assert!(!rule.ignores());
+    assert_eq!(why(&cli, "README.md").await.rule, None);
+}
+
+#[tokio::test]
+async fn a_tracked_file_is_said_to_be_tracked_although_a_rule_matches() {
+    let (_repo, cli) = with_ignored_file().await;
+    let old = why(&cli, "old.log").await;
+    assert!(old.tracked && old.rule.unwrap().ignores());
+}
+
+#[tokio::test]
+async fn trying_a_rule_shows_what_it_hides_and_writes_nothing() {
+    let (repo, cli) = with_ignored_file().await;
+    repo.write("Saved/a", b"x");
+    repo.write("Content/Saved/b", b"x");
+    let before = repo.git(&["status", "--porcelain", "--untracked-files=all"]);
+    let cancel = CancellationToken::new();
+    let anchored = cli.try_rule("/Saved/", &cancel).await.unwrap();
+    assert_eq!(anchored.hidden, ["Saved/a"]);
+    let bare = cli.try_rule("Saved/", &cancel).await.unwrap();
+    assert_eq!(bare.hidden, ["Content/Saved/b", "Saved/a"]);
+    let held = cli.try_rule("*.md", &cancel).await.unwrap();
+    assert!(held.hidden.is_empty());
+    assert_eq!(held.tracked, ["README.md"]);
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--untracked-files=all"]),
+        before
+    );
+}
+
+#[tokio::test]
+async fn trying_a_whole_text_reads_it_like_a_gitignore() {
+    let (repo, cli) = with_ignored_file().await;
+    repo.write("a.tmp", b"x");
+    repo.write("مهم.tmp", b"x");
+    let text = "# note\r\n*.tmp\r\n!مهم.tmp\r\n*.md\r\n";
+    let met = cli
+        .try_rules(text, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(met.hidden, ["a.tmp"]);
+    assert_eq!(met.tracked, ["README.md"]);
+}
+
+#[tokio::test]
+async fn a_line_that_hides_nothing_by_itself_is_not_tried() {
+    let (_repo, cli) = with_ignored_file().await;
+    for rule in ["", "  ", "# note", "!keep.log", "a\nb"] {
+        let tried = cli.try_rule(rule, &CancellationToken::new()).await;
+        assert_eq!(code(tried), "invalid_input", "{rule:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_unreal_rules_hide_what_unreal_makes_and_nothing_of_a_person() {
+    let repo = TestRepo::new();
+    let made = [
+        "My Game/Saved/Logs/a.log",
+        "My Game/Intermediate/b",
+        "My Game/Binaries/Win64/c.dll",
+        "My Game/Plugins/Tool/Intermediate/d",
+        "My Game/DerivedDataCache/e",
+        "My Game/Game.sln",
+    ];
+    let own = [
+        "My Game/Game.uproject",
+        "My Game/Content/Saved/Slot.uasset",
+        "My Game/Content/Map_BuiltData.uasset",
+        "My Game/Plugins/Tool/Binaries/Win64/Tool.dll",
+        "Saved/notes.txt",
+    ];
+    for file in made.iter().chain(&own) {
+        repo.write(file, b"x");
+    }
+    let root = repo.work.path();
+    let rules = unreal_rules(&unreal_projects(root).unwrap(), UnrealChoice::default());
+    repo.write(".gitignore", (rules.join("\n") + "\n").as_bytes());
+    let cli = repo.cli().await;
+    for file in made {
+        assert!(why(&cli, file).await.rule.is_some(), "{file} is not hidden");
+    }
+    for file in own {
+        assert_eq!(why(&cli, file).await.rule, None, "{file}");
+    }
+}
+
+#[tokio::test]
+async fn stop_tracking_keeps_the_file_here_and_unstage_takes_it_back() {
+    let (repo, cli) = with_ignored_file().await;
+    let cancel = CancellationToken::new();
+    assert_eq!(cli.tracked_but_ignored(&cancel).await.unwrap(), ["old.log"]);
+    let paths = [path("old.log")];
+    cli.stop_tracking(&paths, &cancel).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "D  old.log\n");
+    assert_eq!(
+        std::fs::read(repo.work.path().join("old.log")).unwrap(),
+        b"old\n"
+    );
+    cli.unstage(&paths, &cancel).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert_eq!(repo.git(&["ls-files", "old.log"]), "old.log\n");
+}
+
+/// What the person is told before it: a fact of git, not of this code.
+#[tokio::test]
+async fn a_pull_of_the_commit_removes_the_file_from_another_folder() {
+    let (repo, cli) = with_ignored_file().await;
+    let other = repo.clone_second();
+    assert!(other.work.path().join("old.log").exists());
+    cli.stop_tracking(&[path("old.log")], &CancellationToken::new())
+        .await
+        .unwrap();
+    repo.git(&["commit", "-m", "stop tracking"]);
+    repo.git(&["push"]);
+    other.git(&["pull"]);
+    assert!(!other.work.path().join("old.log").exists());
+    assert!(repo.work.path().join("old.log").exists());
+}
+
+#[tokio::test]
+async fn stop_tracking_refuses_a_file_that_no_rule_ignores() {
+    let (repo, cli) = with_ignored_file().await;
+    let paths = [path("old.log"), path("README.md")];
+    let refused = cli.stop_tracking(&paths, &CancellationToken::new()).await;
+    assert_eq!(code(refused), "invalid_input");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn stop_tracking_does_not_lose_a_version_that_is_only_staged() {
+    let (repo, cli) = with_ignored_file().await;
+    repo.write("old.log", b"only staged\n");
+    repo.git(&["add", "-f", "old.log"]);
+    repo.write("old.log", b"newer on the disk\n");
+    let refused = cli
+        .stop_tracking(&[path("old.log")], &CancellationToken::new())
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(repo.git(&["show", ":old.log"]), "only staged\n");
+}
+
+#[tokio::test]
+async fn stop_tracking_does_not_end_a_conflict() {
+    let (repo, cli) = with_ignored_file().await;
+    repo.git(&["checkout", "-b", "side"]);
+    repo.write("old.log", b"side\n");
+    repo.git(&["commit", "-am", "side"]);
+    repo.git(&["checkout", "main"]);
+    repo.write("old.log", b"main\n");
+    repo.git(&["commit", "-am", "main"]);
+    let merge = std::process::Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(repo.work.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home().join("gitconfig"))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let refused = cli
+        .stop_tracking(&[path("old.log")], &CancellationToken::new())
+        .await;
+    assert_eq!(code(refused), "conflicts");
+    assert!(
+        repo.git(&["status", "--porcelain"])
+            .starts_with("UU old.log")
+    );
+}

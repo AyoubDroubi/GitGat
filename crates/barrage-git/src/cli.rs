@@ -78,7 +78,7 @@ fn size_in_pointer(text: &[u8]) -> Option<u64> {
 }
 
 /// Fails if one of `changes` is in conflict.
-fn refuse_conflicts<'a>(
+pub(crate) fn refuse_conflicts<'a>(
     changes: impl Iterator<Item = &'a FileChange>,
     why: &str,
 ) -> Result<(), GitError> {
@@ -94,6 +94,15 @@ fn refuse_conflicts<'a>(
         format!("{why}: {}", name_files(&conflicts)),
         conflicts.into_iter().map(AffectedFile::named).collect(),
     ))
+}
+
+pub(crate) fn nul_separated(paths: &[RepoPath]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(path.as_str().as_bytes());
+        out.push(0);
+    }
+    out
 }
 
 /// A local branch. For a branch whose upstream is gone, `upstream` is
@@ -393,7 +402,7 @@ impl GitCli {
     /// Runs a path-taking git subcommand with the paths passed NUL-separated
     /// on stdin (avoids the ~32k Windows command-line limit). Paths are
     /// matched literally, never as globs or pathspec magic.
-    async fn run_with_paths(
+    pub(crate) async fn run_with_paths(
         &self,
         subcommand: &[&str],
         paths: &[RepoPath],
@@ -402,11 +411,7 @@ impl GitCli {
         if paths.is_empty() {
             return Ok(());
         }
-        let mut stdin = Vec::new();
-        for path in paths {
-            stdin.extend_from_slice(path.as_str().as_bytes());
-            stdin.push(0);
-        }
+        let stdin = nul_separated(paths);
         // No `--` on argv: the paths are not on argv at all. They arrive on
         // stdin, where a leading dash cannot be mistaken for an option.
         // `--literal-pathspecs` stops names like `[a].txt` from acting as globs.

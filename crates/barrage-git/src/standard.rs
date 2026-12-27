@@ -1,0 +1,705 @@
+//! The standard files of a repository (`.gitignore` and the like): what state
+//! they are in, what a new one would say, and writing them without ever
+//! replacing something a person wrote.
+//!
+//! Only exact names in the root are written. Nothing here stages or commits.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// How deep below the root an Unreal project is looked for.
+const PROJECT_DEPTH: usize = 2;
+/// Folders that never hold the project itself.
+const SKIPPED: [&str; 5] = [".git", "Saved", "Intermediate", "Binaries", "node_modules"];
+
+/// A file that Gate knows, in the root of the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandardFile {
+    GitIgnore,
+    GitAttributes,
+    EditorConfig,
+    Readme,
+    License,
+    Contributing,
+    CodeOwners,
+    GitModules,
+    LfsConfig,
+    Mailmap,
+    BlameIgnoreRevs,
+}
+
+impl StandardFile {
+    pub const ALL: [Self; 11] = [
+        Self::GitIgnore,
+        Self::GitAttributes,
+        Self::EditorConfig,
+        Self::Readme,
+        Self::License,
+        Self::Contributing,
+        Self::CodeOwners,
+        Self::GitModules,
+        Self::LfsConfig,
+        Self::Mailmap,
+        Self::BlameIgnoreRevs,
+    ];
+
+    /// The name that is created.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GitIgnore => ".gitignore",
+            Self::GitAttributes => ".gitattributes",
+            Self::EditorConfig => ".editorconfig",
+            Self::Readme => "README.md",
+            Self::License => "LICENSE",
+            Self::Contributing => "CONTRIBUTING.md",
+            Self::CodeOwners => "CODEOWNERS",
+            Self::GitModules => ".gitmodules",
+            Self::LfsConfig => ".lfsconfig",
+            Self::Mailmap => ".mailmap",
+            Self::BlameIgnoreRevs => ".git-blame-ignore-revs",
+        }
+    }
+
+    /// Whether `name` counts as this file. Git itself wants the exact name;
+    /// people write a readme or a licence in several ways.
+    fn is(self, name: &str) -> bool {
+        let stem = |wanted: &[&str]| {
+            let lower = name.to_ascii_lowercase();
+            let stem = lower.split('.').next().unwrap_or_default();
+            wanted.contains(&stem)
+        };
+        match self {
+            Self::Readme => stem(&["readme"]),
+            Self::License => stem(&["license", "licence", "copying"]),
+            Self::Contributing => stem(&["contributing"]),
+            _ => name == self.name(),
+        }
+    }
+
+    /// A name that was meant to be this file, and that Git does not read.
+    fn is_lookalike(self, name: &str) -> bool {
+        matches!(self, Self::GitIgnore | Self::GitAttributes)
+            && (name.eq_ignore_ascii_case(&format!("{}.txt", self.name()))
+                || name.eq_ignore_ascii_case(&self.name()[1..]))
+    }
+}
+
+/// What was found for one [`StandardFile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileState {
+    Missing,
+    /// `name` is how it is called on the disk.
+    Found {
+        name: String,
+    },
+    /// Git finds no rule in a UTF-16 file, and says nothing about it.
+    Utf16 {
+        name: String,
+    },
+    /// Only a file with a name that Git does not read.
+    WrongName {
+        name: String,
+    },
+    /// A folder or a link has the name. Gate leaves it alone.
+    NotAFile {
+        name: String,
+    },
+}
+
+/// The state of every known file in `root`. Read-only.
+pub fn standard_files(root: &Path) -> io::Result<Vec<(StandardFile, FileState)>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string() {
+            entries.push((name, entry.file_type()?));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    StandardFile::ALL
+        .into_iter()
+        .map(|file| {
+            let state = if let Some((name, kind)) = entries.iter().find(|(name, _)| file.is(name)) {
+                let name = name.clone();
+                if !kind.is_file() {
+                    FileState::NotAFile { name }
+                } else if is_utf16(&first_bytes(&root.join(&name))?) {
+                    FileState::Utf16 { name }
+                } else {
+                    FileState::Found { name }
+                }
+            } else if let Some((name, _)) = entries
+                .iter()
+                .find(|(name, kind)| kind.is_file() && file.is_lookalike(name))
+            {
+                FileState::WrongName { name: name.clone() }
+            } else {
+                FileState::Missing
+            };
+            Ok((file, state))
+        })
+        .collect()
+}
+
+fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    use io::Read;
+    let mut start = Vec::new();
+    fs::File::open(path)?.take(2).read_to_end(&mut start)?;
+    Ok(start)
+}
+
+fn is_utf16(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])
+}
+
+/// The folders with a `.uproject`, relative to `root` with `/`, sorted. `""` is
+/// the root itself.
+pub fn unreal_projects(root: &Path) -> io::Result<Vec<String>> {
+    projects(root, |files, _| {
+        files.iter().any(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("uproject"))
+        })
+    })
+}
+
+/// The folders of Unity projects, like [`unreal_projects`].
+pub fn unity_projects(root: &Path) -> io::Result<Vec<String>> {
+    projects(root, |_, folders| {
+        ["Assets", "ProjectSettings"]
+            .iter()
+            .all(|wanted| folders.iter().any(|name| name == wanted))
+    })
+}
+
+/// The folders whose files and folders `is_project` accepts. It does not look
+/// further inside a project.
+fn projects(
+    root: &Path,
+    is_project: impl Fn(&[String], &[String]) -> bool,
+) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    let mut open = vec![(String::new(), PROJECT_DEPTH)];
+    while let Some((relative, depth)) = open.pop() {
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        let entries = match fs::read_dir(root.join(&relative)) {
+            Ok(entries) => entries,
+            Err(e) if relative.is_empty() => return Err(e),
+            // A folder that cannot be read holds no project that Gate can see.
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let (Ok(name), Ok(kind)) = (entry.file_name().into_string(), entry.file_type()) else {
+                continue;
+            };
+            if kind.is_file() {
+                files.push(name);
+            } else if kind.is_dir() {
+                folders.push(name);
+            }
+        }
+        if is_project(&files, &folders) {
+            found.push(relative);
+        } else if depth > 0 {
+            for name in folders {
+                if SKIPPED.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                    continue;
+                }
+                let next = if relative.is_empty() {
+                    name
+                } else {
+                    format!("{relative}/{name}")
+                };
+                open.push((next, depth - 1));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `path` as one literal piece of an ignore rule.
+pub fn escaped(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if matches!(c, '\\' | '[' | ']' | '*' | '?' | '!' | '#') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    if out.ends_with(' ') {
+        out.insert(out.len() - 1, '\\');
+    }
+    out
+}
+
+/// What an Unreal project may leave out of Git on top of the usual.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnrealChoice {
+    /// The built programs of plugins. Everybody needs Visual Studio then.
+    pub plugin_programs: bool,
+    /// Baked lighting. Everybody builds it again then.
+    pub baked_lighting: bool,
+}
+
+/// The ignore rules for the Unreal projects in `folders` (see
+/// [`unreal_projects`]). Every rule starts at the real folder: a bare `Saved/`
+/// would also hide `Content/Saved`.
+pub fn unreal_rules(folders: &[String], choice: UnrealChoice) -> Vec<String> {
+    let mut rules = Vec::new();
+    for folder in folders {
+        let base = base_of(folder);
+        for part in [
+            "Saved/",
+            "Intermediate/",
+            "DerivedDataCache/",
+            "Binaries/",
+            "Plugins/**/Intermediate/",
+            ".vs/",
+            "*.sln",
+        ] {
+            rules.push(format!("{base}{part}"));
+        }
+        if choice.plugin_programs {
+            rules.push(format!("{base}Plugins/**/Binaries/"));
+        }
+        if choice.baked_lighting {
+            rules.push(format!("{base}Content/**/*_BuiltData.uasset"));
+        }
+    }
+    rules
+}
+
+/// What kind of project the ignore rules are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreKind {
+    Unreal,
+    DotNet,
+    Node,
+    Rust,
+    Unity,
+    Empty,
+}
+
+/// The text a new file starts with, for a person to read and change first.
+/// `None` for a file that Gate has no words for: a licence is a decision, and
+/// the rare ones are written by the tools that use them.
+pub fn suggestion(
+    root: &Path,
+    file: StandardFile,
+    kind: IgnoreKind,
+    choice: UnrealChoice,
+) -> io::Result<Option<String>> {
+    let text = match file {
+        StandardFile::GitIgnore => ignore_text(root, kind, choice)?,
+        StandardFile::GitAttributes => {
+            "# Git keeps text files with the same line ends for everybody\n\
+             * text=auto\n"
+                .to_owned()
+        }
+        StandardFile::EditorConfig => "root = true\n\n\
+             [*]\n\
+             charset = utf-8\n\
+             insert_final_newline = true\n\
+             trim_trailing_whitespace = true\n\n\
+             # Two spaces at the end of a line mean something there\n\
+             [*.md]\n\
+             trim_trailing_whitespace = false\n"
+            .to_owned(),
+        StandardFile::Readme => {
+            let name = root.file_name().unwrap_or_default().to_string_lossy();
+            format!("# {name}\n\nWhat it is, and how to open it.\n")
+        }
+        StandardFile::Contributing => "# Contributing\n\n\
+             1. Pull before you start.\n\
+             2. Work on a branch of your own.\n\
+             3. Say in the commit message what changed and why.\n"
+            .to_owned(),
+        // Only an example: a made-up name would ask a stranger for reviews.
+        StandardFile::CodeOwners => "# A folder and who reviews changes in it, one on each line:\n\
+             # /docs/ @name\n"
+            .to_owned(),
+        StandardFile::License
+        | StandardFile::GitModules
+        | StandardFile::LfsConfig
+        | StandardFile::Mailmap
+        | StandardFile::BlameIgnoreRevs => return Ok(None),
+    };
+    Ok(Some(text))
+}
+
+fn ignore_text(root: &Path, kind: IgnoreKind, choice: UnrealChoice) -> io::Result<String> {
+    // Without a project yet, it will most likely be in the root.
+    let or_root = |found: Vec<String>| {
+        if found.is_empty() {
+            vec![String::new()]
+        } else {
+            found
+        }
+    };
+    let (why, rules) = match kind {
+        IgnoreKind::Unreal => (
+            "Unreal and Visual Studio make these again by themselves",
+            unreal_rules(&or_root(unreal_projects(root)?), choice),
+        ),
+        IgnoreKind::Unity => (
+            "Unity and Visual Studio make these again by themselves",
+            or_root(unity_projects(root)?)
+                .iter()
+                .flat_map(|folder| {
+                    let base = base_of(folder);
+                    [
+                        "Library/",
+                        "Temp/",
+                        "Obj/",
+                        "Logs/",
+                        "UserSettings/",
+                        ".vs/",
+                        "*.csproj",
+                        "*.sln",
+                    ]
+                    .map(|part| format!("{base}{part}"))
+                })
+                .collect(),
+        ),
+        IgnoreKind::DotNet => (
+            "Builds and Visual Studio make these again by themselves",
+            ["bin/", "obj/", "TestResults/", ".vs/", "*.user"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+        IgnoreKind::Node => (
+            "npm and builds make these again; .env files often hold passwords",
+            [
+                "node_modules/",
+                "/dist/",
+                ".angular/",
+                "/coverage/",
+                "npm-debug.log*",
+                ".env",
+                ".env.*",
+                "!.env.example",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+        IgnoreKind::Rust => (
+            "Cargo makes this again by itself",
+            vec!["target/".to_owned()],
+        ),
+        IgnoreKind::Empty => ("One rule on each line", Vec::new()),
+    };
+    let mut text = format!("# {why}\n");
+    for rule in rules {
+        text.push_str(&rule);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The start of a rule about something inside `folder` (`""` is the root).
+fn base_of(folder: &str) -> String {
+    if folder.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}/", escaped(folder))
+    }
+}
+
+/// Why a file was left as it is.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error("the file already exists")]
+    Exists,
+    #[error("the file changed in the meantime")]
+    Changed,
+    #[error("the file is saved as UTF-16, which Git cannot read")]
+    Utf16,
+    #[error("it is a folder or a link, not a file")]
+    NotAFile,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Writes a new file into the root. Never replaces one, not even one that
+/// appeared a moment ago.
+pub fn create(root: &Path, file: StandardFile, text: &str) -> Result<PathBuf, WriteError> {
+    let path = root.join(file.name());
+    let mut new = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(new) => new,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(WriteError::Exists),
+        Err(e) => return Err(e.into()),
+    };
+    if let Err(e) = new.write_all(text.as_bytes()).and_then(|()| new.sync_all()) {
+        drop(new);
+        // It is the half of a file that this call made.
+        let _ = fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
+/// Takes [`create`] back, only while the file still says what was written.
+pub fn undo_create(root: &Path, file: StandardFile, text: &str) -> Result<(), WriteError> {
+    let path = root.join(file.name());
+    if read_plain(&path)? != text.as_bytes() {
+        return Err(WriteError::Changed);
+    }
+    Ok(fs::remove_file(path)?)
+}
+
+/// `before` with `rules` at its end. What a person wrote stays byte for byte;
+/// a rule that is already a line of its own is not added again. `None` when
+/// nothing is missing.
+pub fn with_rules(before: &[u8], rules: &[String]) -> Result<Option<Vec<u8>>, WriteError> {
+    if is_utf16(before) {
+        return Err(WriteError::Utf16);
+    }
+    let body = before.strip_prefix(b"\xef\xbb\xbf").unwrap_or(before);
+    let mut lines: Vec<&[u8]> = body
+        .split(|b| *b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let crlf = body.windows(2).filter(|w| w == b"\r\n").count();
+    let all = body.iter().filter(|b| **b == b'\n').count();
+    let end: &[u8] = if crlf * 2 > all { b"\r\n" } else { b"\n" };
+    let mut after = before.to_vec();
+    for rule in rules {
+        if lines.contains(&rule.as_bytes()) {
+            continue;
+        }
+        if !body.is_empty() && !after.ends_with(b"\n") {
+            after.extend_from_slice(end);
+        }
+        after.extend_from_slice(rule.as_bytes());
+        after.extend_from_slice(end);
+        lines.push(rule.as_bytes());
+    }
+    Ok((after != before).then_some(after))
+}
+
+/// Replaces the content of a file in the root, only while it still says
+/// `before`. The new text is complete on the disk before it takes the place of
+/// the old one.
+pub fn replace(
+    root: &Path,
+    file: StandardFile,
+    before: &[u8],
+    after: &[u8],
+) -> Result<(), WriteError> {
+    let path = root.join(file.name());
+    let mut new = tempfile::Builder::new()
+        .prefix(".barrage-")
+        .tempfile_in(root)?;
+    new.write_all(after)?;
+    new.as_file().sync_all()?;
+    if read_plain(&path)? != before {
+        return Err(WriteError::Changed);
+    }
+    new.persist(&path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// The content of a real file. A link could lead out of the repository.
+fn read_plain(path: &Path) -> Result<Vec<u8>, WriteError> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => Ok(fs::read(path)?),
+        Ok(_) => Err(WriteError::NotAFile),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(WriteError::Changed),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(root: &Path, file: StandardFile) -> FileState {
+        let all = standard_files(root).unwrap();
+        all.into_iter().find(|(f, _)| *f == file).unwrap().1
+    }
+
+    fn rules(rules: &[&str]) -> Vec<String> {
+        rules.iter().map(|r| (*r).to_owned()).collect()
+    }
+
+    fn added(before: &[u8], new: &[&str]) -> Vec<u8> {
+        with_rules(before, &rules(new)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn an_empty_folder_misses_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = standard_files(dir.path()).unwrap();
+        assert_eq!(all.len(), StandardFile::ALL.len());
+        assert!(all.iter().all(|(_, s)| *s == FileState::Missing));
+    }
+
+    #[test]
+    fn a_readme_counts_however_it_is_written_but_gitignore_only_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("ReadMe.txt"), "x").unwrap();
+        fs::write(dir.path().join(".gitignore.txt"), "x").unwrap();
+        assert_eq!(
+            state(dir.path(), StandardFile::Readme),
+            FileState::Found {
+                name: "ReadMe.txt".into()
+            }
+        );
+        assert_eq!(
+            state(dir.path(), StandardFile::GitIgnore),
+            FileState::WrongName {
+                name: ".gitignore.txt".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_utf16_file_and_a_folder_are_named_as_what_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".gitignore"), b"\xff\xfeS\0").unwrap();
+        fs::create_dir(dir.path().join("LICENSE")).unwrap();
+        assert_eq!(
+            state(dir.path(), StandardFile::GitIgnore),
+            FileState::Utf16 {
+                name: ".gitignore".into()
+            }
+        );
+        assert_eq!(
+            state(dir.path(), StandardFile::License),
+            FileState::NotAFile {
+                name: "LICENSE".into()
+            }
+        );
+    }
+
+    #[test]
+    fn projects_are_found_in_the_root_and_two_folders_down() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(unreal_projects(dir.path()).unwrap().is_empty());
+        for path in ["Games/لعبة", "Tools/a/b", "Saved/Old"] {
+            fs::create_dir_all(dir.path().join(path)).unwrap();
+            fs::write(dir.path().join(path).join("P.uproject"), "{}").unwrap();
+        }
+        // Three folders down is too deep, and Saved is never a project.
+        assert_eq!(unreal_projects(dir.path()).unwrap(), ["Games/لعبة"]);
+        fs::write(dir.path().join("Root.uproject"), "{}").unwrap();
+        assert_eq!(unreal_projects(dir.path()).unwrap(), [""]);
+    }
+
+    #[test]
+    fn unreal_rules_start_at_the_folder_of_the_project() {
+        let usual = unreal_rules(&rules(&["Game [1]"]), UnrealChoice::default());
+        assert_eq!(usual[0], r"/Game \[1\]/Saved/");
+        assert!(usual.iter().all(|r| r.starts_with('/')));
+        assert!(!usual.iter().any(|r| r.contains("Plugins/**/Binaries")));
+        let all = UnrealChoice {
+            plugin_programs: true,
+            baked_lighting: true,
+        };
+        let more = unreal_rules(&rules(&[""]), all);
+        assert_eq!(more[0], "/Saved/");
+        assert!(more.contains(&"/Plugins/**/Binaries/".to_owned()));
+        assert!(more.contains(&"/Content/**/*_BuiltData.uasset".to_owned()));
+    }
+
+    #[test]
+    fn a_unity_project_in_a_folder_gets_rules_that_start_there() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Client/Assets/Library")).unwrap();
+        fs::create_dir_all(dir.path().join("Client/ProjectSettings")).unwrap();
+        assert_eq!(unity_projects(dir.path()).unwrap(), ["Client"]);
+        let text = suggested(dir.path(), StandardFile::GitIgnore, IgnoreKind::Unity).unwrap();
+        assert!(text.contains("\n/Client/Library/\n"));
+    }
+
+    fn suggested(root: &Path, file: StandardFile, kind: IgnoreKind) -> Option<String> {
+        suggestion(root, file, kind, UnrealChoice::default()).unwrap()
+    }
+
+    #[test]
+    fn every_suggestion_is_whole_lines_and_a_licence_is_never_suggested() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in StandardFile::ALL {
+            if let Some(text) = suggested(dir.path(), file, IgnoreKind::Empty) {
+                assert!(text.ends_with('\n') && !text.contains('\r'), "{file:?}");
+                assert!(text.lines().all(|l| !l.starts_with(' ')), "{file:?}");
+            }
+        }
+        let licence = suggested(dir.path(), StandardFile::License, IgnoreKind::Empty);
+        assert_eq!(licence, None);
+    }
+
+    #[test]
+    fn a_name_is_escaped_so_that_it_means_itself() {
+        assert_eq!(escaped("[old] #1!"), r"\[old\] \#1\!");
+        assert_eq!(escaped("end "), "end\\ ");
+        assert_eq!(escaped("مستوى"), "مستوى");
+    }
+
+    #[test]
+    fn new_rules_go_to_the_end_with_the_line_ends_of_the_file() {
+        assert_eq!(added(b"", &["/a/"]), b"/a/\n");
+        assert_eq!(added(b"x", &["/a/"]), b"x\n/a/\n");
+        assert_eq!(added(b"x\r\ny\r\n", &["/a/"]), b"x\r\ny\r\n/a/\r\n");
+        assert_eq!(added(b"x\r\ny", &["/a/"]), b"x\r\ny\r\n/a/\r\n");
+        // Mixed: the kind that most lines have, and no old line changes.
+        assert_eq!(added(b"x\ny\nz\r\n", &["/a/"]), b"x\ny\nz\r\n/a/\n");
+        assert_eq!(added(b"\xef\xbb\xbfx\n", &["/a/"]), b"\xef\xbb\xbfx\n/a/\n");
+        // Only a byte order mark: no empty line first.
+        assert_eq!(added(b"\xef\xbb\xbf", &["/a/"]), b"\xef\xbb\xbf/a/\n");
+    }
+
+    #[test]
+    fn a_rule_that_is_there_is_not_added_again() {
+        let there = with_rules(b"/a/\r\n/b/", &rules(&["/a/", "/b/"])).unwrap();
+        assert_eq!(there, None);
+        assert_eq!(added(b"#/a/\n", &["/a/", "/a/"]), b"#/a/\n/a/\n");
+    }
+
+    #[test]
+    fn a_utf16_file_is_not_added_to() {
+        let refused = with_rules(b"\xff\xfeS\0", &rules(&["/a/"]));
+        assert!(matches!(refused, Err(WriteError::Utf16)));
+    }
+
+    #[test]
+    fn creating_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = StandardFile::GitIgnore;
+        create(dir.path(), file, "/a/\n").unwrap();
+        let again = create(dir.path(), file, "other");
+        assert!(matches!(again, Err(WriteError::Exists)));
+        assert_eq!(fs::read(dir.path().join(".gitignore")).unwrap(), b"/a/\n");
+    }
+
+    #[test]
+    fn undo_removes_only_what_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = StandardFile::Readme;
+        create(dir.path(), file, "# A\n").unwrap();
+        fs::write(dir.path().join("README.md"), "# A\nmine\n").unwrap();
+        let refused = undo_create(dir.path(), file, "# A\n");
+        assert!(matches!(refused, Err(WriteError::Changed)));
+        fs::write(dir.path().join("README.md"), "# A\n").unwrap();
+        undo_create(dir.path(), file, "# A\n").unwrap();
+        assert!(!dir.path().join("README.md").exists());
+    }
+
+    #[test]
+    fn a_file_that_changed_after_the_preview_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = StandardFile::GitIgnore;
+        let path = dir.path().join(".gitignore");
+        fs::write(&path, "newer\n").unwrap();
+        let refused = replace(dir.path(), file, b"older\n", b"older\n/a/\n");
+        assert!(matches!(refused, Err(WriteError::Changed)));
+        assert_eq!(fs::read(&path).unwrap(), b"newer\n");
+        replace(dir.path(), file, b"newer\n", b"newer\n/a/\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"newer\n/a/\n");
+        // Nothing is left beside it.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
