@@ -698,6 +698,45 @@ async fn a_pointer_with_conflict_marks_staged_elsewhere_is_never_committed() {
     cli.commit("Merge side", &cancel).await.unwrap();
 }
 
+/// The disk holds one of the versions again, but the commit takes what is staged.
+#[tokio::test]
+async fn staged_conflict_text_is_found_when_the_file_on_disk_is_fine() {
+    let repo = clash_of_pointers();
+    let (cli, cancel) = open(&repo).await;
+    let door = "Content/Door.uasset";
+    let ours = repo.git(&["show", "HEAD:Content/Door.uasset"]);
+    repo.git(&["add", door]);
+    repo.write(door, (ours.clone() + "\n").as_bytes());
+    let err = cli.commit("Merge side", &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "conflicts");
+    assert!(err.to_string().contains(door), "{err}");
+}
+
+/// With its filter git-lfs stores the conflict text as an asset, and what is
+/// staged is a whole pointer to it.
+#[tokio::test]
+async fn staged_conflict_text_is_found_behind_a_whole_pointer() {
+    let repo = clash_of_pointers();
+    let (cli, cancel) = open(&repo).await;
+    let door = "Content/Door.uasset";
+    repo.git(&["lfs", "install", "--local"]);
+    repo.write(".git/info/attributes", b"*.uasset filter=lfs -text\n");
+    repo.git(&["add", door]);
+    let staged = repo.git(&["cat-file", "blob", ":0:Content/Door.uasset"]);
+    assert_eq!(staged.matches("oid sha256:").count(), 1, "{staged}");
+    assert!(!staged.contains("<<<<<<<"), "{staged}");
+    repo.write(door, b"the asset, saved again");
+
+    let err = cli.commit("Merge side", &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "conflicts");
+    assert!(err.to_string().contains(door), "{err}");
+
+    // Staging the asset itself is the way out.
+    repo.git(&["add", door]);
+    repo.write(door, b"and changed once more");
+    cli.commit("Merge side", &cancel).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_pointer_with_both_versions_in_it_is_never_staged() {
     let repo = clash_of_pointers();

@@ -45,23 +45,36 @@ fn bad_path(e: PathError) -> GitError {
     GitError::Parse(format!("unusable path: {e}"))
 }
 
-/// Whether `path` holds LFS pointers that git merged as text: with the marks of
+const POINTER_VERSION: &[u8] = b"version https://git-lfs.github.com/spec/";
+/// Two pointers and the marks, with room for long branch names.
+const LARGEST_BROKEN_POINTER: u64 = 8 * 1024;
+
+/// Whether `text` is LFS pointers that git merged as text: with the marks of
 /// the conflict in it, or with both versions after somebody removed the marks.
-fn is_broken_pointer(path: &std::path::Path) -> bool {
-    const VERSION: &[u8] = b"version https://git-lfs.github.com/spec/";
-    // Two pointers and the marks, with room for long branch names.
-    const LARGEST: u64 = 8 * 1024;
-    let is_small = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= LARGEST);
-    let text = is_small.then(|| std::fs::read(path).ok()).flatten();
-    text.is_some_and(|text| {
-        let lines = |start: &[u8]| {
-            text.split(|b| *b == b'\n')
-                .filter(|line| line.starts_with(start))
-                .count()
-        };
-        let marked = lines(VERSION) > 0 && lines(b"<<<<<<< ") > 0;
-        marked || (text.starts_with(VERSION) && (lines(b"oid ") != 1 || lines(b"size ") != 1))
-    })
+fn is_broken_pointer(text: &[u8]) -> bool {
+    let lines = |start: &[u8]| {
+        text.split(|b| *b == b'\n')
+            .filter(|line| line.starts_with(start))
+            .count()
+    };
+    let marked = lines(POINTER_VERSION) > 0 && lines(b"<<<<<<< ") > 0;
+    marked || (text.starts_with(POINTER_VERSION) && (lines(b"oid ") != 1 || lines(b"size ") != 1))
+}
+
+fn holds_broken_pointer(path: &std::path::Path) -> bool {
+    let is_small = std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.len() <= LARGEST_BROKEN_POINTER);
+    is_small && std::fs::read(path).is_ok_and(|text| is_broken_pointer(&text))
+}
+
+/// The size of the asset that a whole pointer stands for.
+fn size_in_pointer(text: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(text).ok()?;
+    text.as_bytes()
+        .starts_with(POINTER_VERSION)
+        .then(|| text.lines().find_map(|l| l.strip_prefix("size ")))??
+        .parse()
+        .ok()
 }
 
 /// Fails if one of `changes` is in conflict.
@@ -609,11 +622,15 @@ impl GitCli {
         let mut paths: Vec<String> = changes.map(|c| c.path.as_str().to_owned()).collect();
         let root = self.root.clone();
         let broken = tokio::task::spawn_blocking(move || {
-            paths.retain(|path| is_broken_pointer(&root.join(path)));
+            paths.retain(|path| holds_broken_pointer(&root.join(path)));
             paths
         })
         .await
         .map_err(|e| GitError::Parse(format!("reading the changed files failed: {e}")))?;
+        Self::refuse_broken(&broken, way_out)
+    }
+
+    fn refuse_broken(broken: &[String], way_out: &str) -> Result<(), GitError> {
         if broken.is_empty() {
             return Ok(());
         }
@@ -628,6 +645,42 @@ impl GitCli {
         ))
     }
 
+    /// Like [`Self::refuse_broken_pointers`] for what is staged, whatever the
+    /// disk holds.
+    async fn refuse_staged_broken_pointers(
+        &self,
+        changes: impl Iterator<Item = &FileChange>,
+        way_out: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let mut broken = Vec::new();
+        for change in changes {
+            let staged = format!(":0:{}", change.path.as_str());
+            // None: the change is that the file goes away.
+            let size = self.object_size(&staged, cancel).await?;
+            if size.is_none_or(|size| size > LARGEST_BROKEN_POINTER) {
+                continue;
+            }
+            let read = |how: &'static str| self.command().args(["cat-file", how]).arg(&staged);
+            let text = self
+                .run_ok(read("-p"), "git cat-file", cancel)
+                .await?
+                .stdout;
+            let mut is_broken = is_broken_pointer(&text);
+            if size_in_pointer(&text).is_some_and(|size| size <= LARGEST_BROKEN_POINTER) {
+                // git-lfs may have taken the text of the conflict for the asset.
+                // An asset that is not here can't be looked at, and is no reason
+                // to refuse.
+                let asset = run(read("--filters"), cancel).await?;
+                is_broken |= asset.code == 0 && is_broken_pointer(&asset.stdout);
+            }
+            if is_broken {
+                broken.push(change.path.as_str().to_owned());
+            }
+        }
+        Self::refuse_broken(&broken, way_out)
+    }
+
     async fn commit_impl(
         &self,
         message: &str,
@@ -638,9 +691,14 @@ impl GitCli {
         }
         // Another program may have staged it: git sees no conflict any more.
         let changes = self.read_status(cancel).await?.changes;
-        self.refuse_broken_pointers(
-            changes.iter().filter(|c| c.staged.is_some()),
-            "`git checkout HEAD -- <file>` for yours or `git checkout MERGE_HEAD -- <file>` for the other",
+        let way_out = "`git checkout HEAD -- <file>` for yours or, in a merge, `git checkout MERGE_HEAD -- <file>` for the other";
+        let staged = || changes.iter().filter(|c| c.staged.is_some());
+        self.refuse_broken_pointers(staged(), way_out).await?;
+        // The disk tells nothing about a file that changed after it was staged.
+        self.refuse_staged_broken_pointers(
+            staged().filter(|c| c.unstaged.is_some()),
+            way_out,
+            cancel,
         )
         .await?;
         self.start_file_watcher(cancel).await?;
