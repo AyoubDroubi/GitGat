@@ -5,6 +5,7 @@ mod codes;
 mod commands;
 mod describe;
 mod doctor;
+mod files;
 mod output;
 mod skill;
 

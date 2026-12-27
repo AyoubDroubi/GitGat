@@ -283,6 +283,55 @@ pub enum IgnoreKind {
     Empty,
 }
 
+impl IgnoreKind {
+    pub const ALL: [Self; 6] = [
+        Self::Unreal,
+        Self::DotNet,
+        Self::Node,
+        Self::Rust,
+        Self::Unity,
+        Self::Empty,
+    ];
+
+    /// The name in the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreal => "unreal",
+            Self::DotNet => "dotnet",
+            Self::Node => "node",
+            Self::Rust => "rust",
+            Self::Unity => "unity",
+            Self::Empty => "empty",
+        }
+    }
+
+    /// What the repository looks like. A game engine wins: its project may well
+    /// have a `.sln` or a `package.json` beside it.
+    pub fn guess(root: &Path) -> io::Result<Self> {
+        if !unreal_projects(root)?.is_empty() {
+            return Ok(Self::Unreal);
+        }
+        if !unity_projects(root)?.is_empty() {
+            return Ok(Self::Unity);
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(root)? {
+            names.push(entry?.file_name().to_string_lossy().to_ascii_lowercase());
+        }
+        let has = |name: &str| names.iter().any(|n| n == name);
+        let ends = |end: &str| names.iter().any(|n| n.ends_with(end));
+        Ok(if [".sln", ".slnx", ".csproj"].into_iter().any(ends) {
+            Self::DotNet
+        } else if has("cargo.toml") {
+            Self::Rust
+        } else if has("package.json") {
+            Self::Node
+        } else {
+            Self::Empty
+        })
+    }
+}
+
 /// The text a new file starts with, for a person to read and change first.
 /// `None` for a file that Gate has no words for: a licence is a decision, and
 /// the rare ones are written by the tools that use them.
@@ -603,6 +652,22 @@ mod tests {
         assert_eq!(more[0], "/Saved/");
         assert!(more.contains(&"/Plugins/**/Binaries/".to_owned()));
         assert!(more.contains(&"/Content/**/*_BuiltData.uasset".to_owned()));
+    }
+
+    #[test]
+    fn the_kind_is_what_the_repository_looks_like() {
+        let dir = tempfile::tempdir().unwrap();
+        let guess = || IgnoreKind::guess(dir.path()).unwrap();
+        assert_eq!(guess(), IgnoreKind::Empty);
+        for (file, kind) in [
+            ("package.json", IgnoreKind::Node),
+            ("Cargo.toml", IgnoreKind::Rust),
+            ("Game.sln", IgnoreKind::DotNet),
+            ("Game.uproject", IgnoreKind::Unreal),
+        ] {
+            fs::write(dir.path().join(file), "").unwrap();
+            assert_eq!(guess(), kind, "{file}");
+        }
     }
 
     #[test]

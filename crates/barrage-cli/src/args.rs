@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use barrage_core::AssetKind;
+use barrage_git::standard::{IgnoreKind, StandardFile};
 use clap::{
     Args, Parser, Subcommand,
     builder::{PossibleValuesParser, TypedValueParser},
@@ -72,6 +73,22 @@ pub enum Command {
     },
     /// Show which patterns the default branch protects
     Rules,
+    /// Look at the standard files of the repository, such as `.gitignore`, or create one
+    #[command(subcommand)]
+    Files(FilesCommand),
+    /// Tell which rule hides a file or folder
+    Why {
+        /// Path from the root of the repository
+        path: String,
+    },
+    /// Show what a line of the `.gitignore` would hide, without writing it
+    TryRule {
+        /// The line, such as `/Saved/` or `*.log`
+        #[arg(allow_hyphen_values = true)]
+        rule: String,
+        #[command(flatten)]
+        list: Limit<1000>,
+    },
     /// Add changes to the next commit
     Stage(Paths),
     /// Take changes out of the next commit; the files keep their contents
@@ -139,6 +156,35 @@ pub enum BranchCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum FilesCommand {
+    /// List the standard files with their state, and the files in Git although a rule ignores them
+    List {
+        #[command(flatten)]
+        list: Limit<1000>,
+    },
+    /// Show the text for a new file. Only --write writes it. Never replaces one
+    Create {
+        /// Which file
+        #[arg(value_parser = file_parser())]
+        file: StandardFile,
+        /// What the `.gitignore` is for (default: what the repository looks like)
+        #[arg(long, value_parser = ignore_kind_parser())]
+        kind: Option<IgnoreKind>,
+        /// Unreal: also ignore the built programs of plugins. Everybody needs Visual Studio then
+        #[arg(long)]
+        ignore_plugin_programs: bool,
+        /// Unreal: also ignore baked lighting. Everybody builds it again then
+        #[arg(long)]
+        ignore_baked_lighting: bool,
+        /// Write the file. It is not staged and not committed
+        #[arg(long)]
+        write: bool,
+        #[command(flatten)]
+        list: Limit<100>,
+    },
+}
+
 /// `--limit`, with a default per command.
 #[derive(Debug, Args)]
 pub struct Limit<const DEFAULT: usize> {
@@ -188,6 +234,34 @@ fn kind_parser() -> impl TypedValueParser<Value = AssetKind> {
     })
 }
 
+/// The files that Barrage has a text for. A licence is a person's decision.
+const CREATED: [StandardFile; 6] = [
+    StandardFile::GitIgnore,
+    StandardFile::GitAttributes,
+    StandardFile::EditorConfig,
+    StandardFile::Readme,
+    StandardFile::Contributing,
+    StandardFile::CodeOwners,
+];
+
+fn file_parser() -> impl TypedValueParser<Value = StandardFile> {
+    PossibleValuesParser::new(CREATED.map(StandardFile::name)).try_map(|name| {
+        CREATED
+            .into_iter()
+            .find(|f| f.name() == name)
+            .ok_or("unknown file")
+    })
+}
+
+fn ignore_kind_parser() -> impl TypedValueParser<Value = IgnoreKind> {
+    PossibleValuesParser::new(IgnoreKind::ALL.map(IgnoreKind::as_str)).try_map(|name| {
+        IgnoreKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == name)
+            .ok_or("unknown kind")
+    })
+}
+
 /// What a command may touch; decides which operation slots it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,11 +278,10 @@ impl Access {
     /// name that is not a command, which a test rules out for every real one.
     pub fn of(name: &str) -> Option<Access> {
         Some(match name {
-            "status" | "assets" | "diff" | "log" | "branches" | "rules" | "describe" => {
-                Access::ReadOnly
-            }
+            "status" | "assets" | "diff" | "log" | "branches" | "rules" | "describe"
+            | "files list" | "why" | "try-rule" => Access::ReadOnly,
             "stage" | "unstage" | "commit" | "switch" | "branch create" | "branch delete"
-            | "skill" => Access::Local,
+            | "files create" | "skill" => Access::Local,
             "fetch" | "pull" | "push" | "doctor" => Access::Network,
             _ => return None,
         })

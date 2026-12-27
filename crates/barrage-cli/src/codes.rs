@@ -24,6 +24,7 @@ pub enum Code {
     NoCommits,
     NoRemote,
     LeftOverStaged,
+    AlreadyExists,
     RemoteTimeout,
     Io,
     Internal,
@@ -43,6 +44,7 @@ impl Code {
                 Code::NoCommits,
                 Code::NoRemote,
                 Code::LeftOverStaged,
+                Code::AlreadyExists,
                 Code::RemoteTimeout,
                 Code::Io,
                 Code::Internal,
@@ -57,6 +59,7 @@ impl Code {
             Code::NoCommits => "no_commits",
             Code::NoRemote => "no_remote",
             Code::LeftOverStaged => "left_over_staged",
+            Code::AlreadyExists => "already_exists",
             Code::RemoteTimeout => "remote_timeout",
             Code::Io => "io",
             Code::Internal => "internal",
@@ -69,6 +72,7 @@ impl Code {
             Code::Usage | Code::Git(InvalidInput | InvalidRefName) => USAGE,
             Code::Busy
             | Code::LeftOverStaged
+            | Code::AlreadyExists
             | Code::Git(
                 DirtyWorktree
                 | WouldOverwrite
@@ -101,6 +105,9 @@ impl Code {
             Code::NoRemote => "Add a remote named origin to the repository.",
             Code::LeftOverStaged => {
                 "Take each of `files` out with `barrage unstage <file>`, then commit your own work. Only a person may decide to commit them, with --with-left-over."
+            }
+            Code::AlreadyExists => {
+                "Barrage never replaces a file. Read the one that is there and add only the lines that are missing."
             }
             Code::RemoteTimeout => "The remote did not finish in time. Try again later.",
             Code::Io => "Check that the file exists and can be read or written.",

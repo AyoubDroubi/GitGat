@@ -773,6 +773,110 @@ fn describe_lists_what_exists_and_nothing_else() {
     assert_eq!(serde_json::from_slice::<Value>(&plain.stdout).unwrap(), d);
 }
 
+// ---- repository files ---------------------------------------------------
+
+#[test]
+fn a_new_gitignore_is_shown_first_and_written_only_with_write() {
+    let repo = TestRepo::new();
+    repo.write("Game/Game.uproject", b"{}");
+    repo.write("Game/Saved/Log.txt", b"log");
+    let file = repo.work.path().join(".gitignore");
+    let found = |name: &str| {
+        let list = ok(&repo, &["files", "list"]);
+        assert_eq!(strings(&list["unrealProjects"]), ["Game"]);
+        let files = list["files"].as_array().unwrap();
+        files.iter().find(|f| f["name"] == name).unwrap()["state"].clone()
+    };
+    assert_eq!(found(".gitignore"), "missing");
+
+    let shown = ok(&repo, &["files", "create", ".gitignore"]);
+    assert_eq!(
+        (&shown["kind"], &shown["written"]),
+        (&"unreal".into(), &false.into())
+    );
+    assert_eq!(
+        strings(&shown["hides"]["hidden"]["paths"]),
+        ["Game/Saved/Log.txt"]
+    );
+    assert!(!file.exists());
+
+    let written = ok(&repo, &["files", "create", ".gitignore", "--write"]);
+    assert_eq!(written["text"], shown["text"]);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        shown["text"].as_str().unwrap()
+    );
+    assert_eq!(found(".gitignore"), "found");
+    let status = ok(&repo, &["status"]);
+    let of = |path: &str| {
+        status["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+    };
+    assert!(of(".gitignore").unwrap()["staged"].is_null());
+    assert!(of("Game/Saved/Log.txt").is_none());
+
+    // Neither shown nor written over one that is there.
+    std::fs::write(&file, "mine\n").unwrap();
+    for args in [
+        &["files", "create", ".gitignore"][..],
+        &["files", "create", ".gitignore", "--write"],
+    ] {
+        fails(&repo, args, 3, "already_exists");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_licence_is_not_among_the_files_to_create() {
+    let repo = TestRepo::new();
+    fails(
+        &repo,
+        &["files", "create", "LICENSE", "--write"],
+        2,
+        "usage",
+    );
+    let shown = ok(&repo, &["files", "create", ".gitattributes"]);
+    assert!(shown["kind"].is_null() && shown["hides"].is_null());
+}
+
+#[test]
+fn rules_are_explained_and_tried_without_writing() {
+    let repo = TestRepo::new();
+    repo.write("kept.log", b"1");
+    repo.git(&["add", "kept.log"]);
+    repo.git(&["commit", "-m", "log"]);
+    repo.write("new.log", b"2");
+
+    let tried = ok(&repo, &["try-rule", "*.log"]);
+    assert_eq!(strings(&tried["hidden"]["paths"]), ["new.log"]);
+    assert_eq!(strings(&tried["tracked"]["paths"]), ["kept.log"]);
+    assert_eq!(
+        text(&repo, &["try-rule", "/nothing/"]).trim(),
+        "`/nothing/` meets no file"
+    );
+    fails(&repo, &["try-rule", "!*.log"], 2, "invalid_input");
+    assert!(ok(&repo, &["why", "new.log"])["rule"].is_null());
+
+    repo.write(".gitignore", b"# logs\n*.log\n");
+    let why = ok(&repo, &["why", "new.log"]);
+    assert_eq!(why["tracked"], false);
+    let rule = &why["rule"];
+    assert_eq!(
+        (&rule["source"], &rule["line"]),
+        (&".gitignore".into(), &2.into())
+    );
+    assert_eq!(
+        (&rule["pattern"], &rule["ignores"]),
+        (&"*.log".into(), &true.into())
+    );
+    assert_eq!(ok(&repo, &["why", "kept.log"])["tracked"], true);
+    let list = ok(&repo, &["files", "list"]);
+    assert_eq!(strings(&list["trackedIgnored"]["paths"]), ["kept.log"]);
+}
+
 // ---- being killed -------------------------------------------------------
 
 /// Installs a `pre-commit` hook. Forward slashes also on Windows: it is `sh`.

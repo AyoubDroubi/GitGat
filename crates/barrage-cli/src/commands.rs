@@ -10,6 +10,7 @@ use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
     AffectedFile, Branch, CommitFile, DiffKind, FileDiff, FileState, GitCli, GitError,
     GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Unfinished,
+    standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use chrono::DateTime;
@@ -17,15 +18,16 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    args::{BranchCommand, Cli, Command, Message, Paths},
+    args::{BranchCommand, Cli, Command, FilesCommand, Message, Paths},
     codes::{Code, Failure},
     describe::describe,
     doctor::doctor,
+    files,
     output::{Reply, clean, note, reply},
     skill::skill,
 };
 
-type Answer = Result<Box<dyn Reply>, Failure>;
+pub type Answer = Result<Box<dyn Reply>, Failure>;
 
 /// Characters of the abbreviated commit id in text output.
 const SHORT_ID: usize = 7;
@@ -47,6 +49,29 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
             branches(&open(&[]).await?, remote, list.count()).await
         }
         Command::Rules => rules(&open(&[]).await?).await,
+        Command::Files(FilesCommand::List { list }) => {
+            files::list(&open(&[]).await?, list.count()).await
+        }
+        Command::Files(FilesCommand::Create {
+            file,
+            kind,
+            ignore_plugin_programs,
+            ignore_baked_lighting,
+            write,
+            list,
+        }) => {
+            // Only looking leaves no trace.
+            let slots: &'static [OperationSlot] = if write { &[Worktree] } else { &[] };
+            let choice = UnrealChoice {
+                plugin_programs: ignore_plugin_programs,
+                baked_lighting: ignore_baked_lighting,
+            };
+            files::create(&open(slots).await?, file, kind, choice, write, list.count()).await
+        }
+        Command::Why { path } => files::why(&open(&[]).await?, &path).await,
+        Command::TryRule { rule, list } => {
+            files::try_rule(&open(&[]).await?, &rule, list.count()).await
+        }
         Command::Stage(paths) => stage(&open(&[Worktree]).await?, paths).await,
         Command::Unstage(paths) => unstage(&open(&[Worktree]).await?, paths).await,
         Command::Commit {
@@ -73,9 +98,9 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
 }
 
 /// An open repository with the slots the command needs.
-struct Repo<'a> {
-    git: GitCli,
-    cancel: &'a CancellationToken,
+pub struct Repo<'a> {
+    pub git: GitCli,
+    pub cancel: &'a CancellationToken,
     _slots: Vec<OperationGuard>,
 }
 
@@ -155,7 +180,9 @@ impl<'a> Repo<'a> {
 }
 
 /// Runs `f` where it may block. A panic in it stays a panic.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
+pub async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Failure> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| match e.try_into_panic() {
@@ -168,7 +195,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// `", 5 of 9 shown"` when a list was cut.
-fn cut_note(shown: usize, total: usize) -> String {
+pub fn cut_note(shown: usize, total: usize) -> String {
     if shown < total {
         format!("\n{shown} of {total} shown; use --limit 0 for all")
     } else {
@@ -176,7 +203,7 @@ fn cut_note(shown: usize, total: usize) -> String {
     }
 }
 
-fn parse_path(raw: &str) -> Result<RepoPath, Failure> {
+pub fn parse_path(raw: &str) -> Result<RepoPath, Failure> {
     RepoPath::parse(raw).map_err(|e| {
         Failure::new(
             Code::Git(GitErrorKind::InvalidInput),
