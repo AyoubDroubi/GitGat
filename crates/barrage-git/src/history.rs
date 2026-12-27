@@ -105,6 +105,17 @@ pub fn commit_summary(root: &Path, id: &str) -> Result<CommitSummary, GitError> 
     summary_of(&repo, id)
 }
 
+/// The message of a commit after its first line, without the empty lines
+/// around it (lossy UTF-8; display only). Empty when there is none.
+pub fn commit_body(root: &Path, id: &str) -> Result<String, GitError> {
+    let repo = open(root)?;
+    let oid = gix::ObjectId::from_hex(id.as_bytes()).map_err(gix_err)?;
+    let commit = repo.find_commit(oid).map_err(gix_err)?;
+    let message = String::from_utf8_lossy(commit.message_raw_sloppy()).replace("\r\n", "\n");
+    let body = message.split_once('\n').map_or("", |(_, body)| body);
+    Ok(body.trim_start_matches('\n').trim_end().to_owned())
+}
+
 /// Several commits by id, in the order given, with the repository opened
 /// once (branch tips). Fails like [`commit_summary`] on the first bad id.
 pub fn commit_summaries(root: &Path, ids: &[String]) -> Result<Vec<CommitSummary>, GitError> {

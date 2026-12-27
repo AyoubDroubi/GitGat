@@ -1,7 +1,7 @@
-import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { historyPage } from "../lib/api";
-import { MOCK_ROOT, holdMock, resetMock } from "../lib/mock";
+import { MOCK_ROOT, failMock, holdMock, resetMock } from "../lib/mock";
 import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
@@ -256,5 +256,62 @@ describe("History labels", () => {
     await waitFor(() => expect(row.querySelector(".more-refs")?.textContent).toBe("+2"));
     expect(row.querySelectorAll(".chip")).toHaveLength(2);
     expect(row.querySelector<HTMLElement>(".more-refs")!.title).toBe("three, four");
+  });
+});
+
+describe("The description of a commit", () => {
+  beforeEach(async () => {
+    resetMock();
+    history.reset();
+    await repo.open(MOCK_ROOT);
+    await repo.refreshHead();
+  });
+
+  /** Opens the details of a commit and gives its description, when it has one. */
+  async function openCommit(view: { container: HTMLElement }, index: number) {
+    await waitFor(() => expect(within(view.container).getByText(MERGE)).toBeTruthy());
+    history.select(index);
+    await history.filesReady();
+    return () => view.container.querySelector<HTMLElement>(".commit-text");
+  }
+
+  it("is shown as it was written, and nothing when there is none", async () => {
+    const view = render(History);
+    const text = await openCommit(view, 0);
+    await waitFor(() => expect(text()?.textContent).toContain("stairs now.\n\n- warm light"));
+    expect(text()!.getAttribute("dir")).toBe("auto");
+    expect(view.queryByRole("button", { name: "Show all" })).toBeNull();
+    await openCommit(view, 2);
+    await waitFor(() => expect(text()).toBeNull());
+  });
+
+  it("a long one is cut until somebody asks for all of it", async () => {
+    const view = render(History);
+    const text = await openCommit(view, 1);
+    const more = await waitFor(() => view.getByRole("button", { name: "Show all" }));
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(text()!.classList.contains("cut")).toBe(true);
+    await fireEvent.click(more);
+    expect(text()!.classList.contains("cut")).toBe(false);
+    await fireEvent.click(view.getByRole("button", { name: "Show less" }));
+    expect(text()!.classList.contains("cut")).toBe(true);
+  });
+
+  it("never belongs to the commit chosen before", async () => {
+    const view = render(History);
+    const release = holdMock("commit_description");
+    const text = await openCommit(view, 0);
+    history.select(2);
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(text()).toBeNull();
+  });
+
+  it("says so when it can't be read", async () => {
+    const view = render(History);
+    await waitFor(() => expect(view.getByText(MERGE)).toBeTruthy());
+    failMock("commit_description", { kind: "gix", message: "object not found" });
+    history.select(0);
+    await waitFor(() => expect(view.getByText("The description could not be read.")).toBeTruthy());
   });
 });

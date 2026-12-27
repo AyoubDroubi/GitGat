@@ -836,6 +836,13 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
 
   commit_file_diff(args) {
+  commit_description(args) {
+    const r = repoOrFail();
+    const id = str(args, "id");
+    if (!/^[0-9a-f]{40}$/i.test(id)) fail("invalid_input", `\`${id}\` is not a commit id`);
+    return descriptions[r.history.find((c) => c.id === id)?.summary ?? ""] ?? "";
+  },
+
     const r = repoOrFail();
     const id = str(args, "id");
     const path = str(args, "path");
@@ -1288,6 +1295,12 @@ export function holdMock(command: string): () => void {
 }
 
 /** Makes the next call of `command` reject with `error` (tests). */
+/** Descriptions of made-up commits by their title; the others have none. */
+const descriptions: Record<string, string> = {
+  "feat(level): hero door and lighting pass": "The door opens towards the stairs now.\n\n- warm light over the door\n- fewer shadows on the wall",
+  "Merge PR 142: Archer AI patrol routes": Array.from({ length: 12 }, (_, i) => `Route ${i + 1} walked in the editor`).join("\n"),
+};
+
 export function failMock(command: string, error: { kind: string; message: string }): void {
   failures.set(command, error);
 }

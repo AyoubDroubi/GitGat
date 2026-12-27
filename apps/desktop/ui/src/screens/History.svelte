@@ -282,6 +282,8 @@
     container-type: inline-size;
     flex: 1;
     min-width: 0;
+            description={history.description}
+            descriptionFailed={history.descriptionFailed}
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--line);

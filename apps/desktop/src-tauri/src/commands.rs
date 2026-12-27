@@ -241,6 +241,15 @@ pub async fn load_assets(state: State<'_, AppState>, repo: u64) -> Result<Assets
 
 #[tauri::command]
 pub async fn assets_page(
+#[tauri::command]
+pub async fn commit_description(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<String, ApiError> {
+    history::description(&state, repo, &id).await
+}
+
     state: State<'_, AppState>,
     repo: u64,
     query: AssetQuery,
@@ -308,7 +317,7 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 34);
+        assert_eq!(seen, 35);
     }
 }
 #[tauri::command]

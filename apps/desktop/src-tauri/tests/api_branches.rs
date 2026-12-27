@@ -1101,6 +1101,23 @@ async fn an_outside_commit_or_switch_changes_the_tips_signature() {
     let b = sig(&history::page(&state, state.current_generation(), 0, 10)
         .await
         .unwrap());
+#[tokio::test]
+async fn the_description_of_a_commit() {
+    let (repo, state) = opened().await;
+    repo.git(&["commit", "--allow-empty", "-m", "title\n\nfirst\nsecond"]);
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let generation = state.current_generation();
+    assert_eq!(
+        history::description(&state, generation, &id).await.unwrap(),
+        "first\nsecond"
+    );
+    assert!(
+        history::description(&state, generation, "HEAD")
+            .await
+            .is_err()
+    );
+}
+
     assert_ne!(a, b, "an outside commit moves a tip");
 
     // Same commit, another branch checked out: only HEAD moves.

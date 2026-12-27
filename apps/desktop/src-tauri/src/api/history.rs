@@ -339,6 +339,17 @@ pub async fn files(state: &AppState, repo: u64, id: &str) -> Result<CommitFiles,
     Ok(repo.git.commit_files(id, &repo.cancel).await?)
 }
 
+/// The message of commit `id` after its first line; empty when there is none.
+pub async fn description(state: &AppState, repo: u64, id: &str) -> Result<String, ApiError> {
+    let repo = state.repo(repo).await?;
+    let (root, id) = (repo.root.clone(), id.to_owned());
+    Ok(
+        tokio::task::spawn_blocking(move || barrage_git::commit_body(&root, &id))
+            .await
+            .map_err(join_error)??,
+    )
+}
+
 /// Diff of `path` in commit `id`, capped at 5,000 lines unless `full`.
 pub async fn file_diff(
     state: &AppState,

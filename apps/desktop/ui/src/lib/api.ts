@@ -164,6 +164,8 @@ export const commitFileDiff = (id: string, path: string, full = false) =>
 
 // ---- assets ----------------------------------------------------------------
 
+/** The message of commit `id` after its first line; empty when there is none. */
+export const commitDescription = (id: string) => callRepo<string>("commit_description", { id });
 /** Brings the list of protected files up to date: slow the first time (a large repository), then quick. */
 export const loadAssets = () => callRepo<AssetsSummary>("load_assets");
 /** Rows `offset..offset + limit` (at most 500) of the filtered list; `facets` adds the filter counts. */

@@ -36,6 +36,9 @@ class HistoryStore {
   files = $state.raw<CommitFiles | null>(null);
   filesLoading = $state(false);
   filesError = $state<string | null>(null);
+  /** Message of the selected commit after its first line; empty while it is read. */
+  description = $state("");
+  descriptionFailed = $state(false);
   /** Path of the file whose diff is open. */
   selectedFile = $state<string | null>(null);
   fileDiff = $state.raw<FileDiff | null>(null);
@@ -290,6 +293,8 @@ class HistoryStore {
     this.files = null;
     this.filesLoading = false;
     this.filesError = null;
+    this.description = "";
+    this.descriptionFailed = false;
     this.closeFile();
   }
 
@@ -302,6 +307,7 @@ class HistoryStore {
     this.filesFor = id;
     const seq = this.filesSeq;
     this.filesLoading = true;
+    void this.loadDescription(id, seq);
     this.filesPromise = (async () => {
       try {
         const files = await api.commitFiles(id);
@@ -314,6 +320,15 @@ class HistoryStore {
         if (seq === this.filesSeq) this.filesLoading = false;
       }
     })();
+  }
+
+  private async loadDescription(id: string, seq: number): Promise<void> {
+    try {
+      const text = await api.commitDescription(id);
+      if (seq === this.filesSeq) this.description = text;
+    } catch (e) {
+      if (seq === this.filesSeq && !isRefused(e)) this.descriptionFailed = true;
+    }
   }
 
   private async loadFileDiff(full: boolean): Promise<void> {

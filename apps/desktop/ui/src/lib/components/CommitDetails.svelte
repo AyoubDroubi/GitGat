@@ -10,6 +10,8 @@
   let {
     row,
     files = null,
+    description = "",
+    descriptionFailed = false,
     filesLoading = false,
     filesError = null,
     selectedFile = null,
@@ -20,6 +22,9 @@
   }: {
     row: HistoryRow;
     /** Files of `row` (null while loading). */
+    /** The message after its first line. */
+    description?: string;
+    descriptionFailed?: boolean;
     files?: CommitFiles | null;
     filesLoading?: boolean;
     filesError?: string | null;
@@ -87,6 +92,21 @@
     title?.focus();
   }
 
+  /** Lines of a description before it is cut (`-webkit-line-clamp` below). */
+  const CUT_LINES = 9;
+  let textEl: HTMLParagraphElement | undefined = $state();
+  let expanded = $state(false);
+  /** Long lines wrap, so only the drawn text knows whether some of it is hidden. */
+  let overflows = $state(false);
+  const isLong = $derived(overflows || description.split("\n").length > CUT_LINES);
+
+  $effect(() => {
+    void description;
+    expanded = false;
+    overflows = false;
+    void tick().then(() => (overflows = !!textEl && textEl.scrollHeight > textEl.clientHeight + 1));
+  });
+
   /** Moves the focus to the row of a file, when it is listed. */
   export async function focusFile(path: string): Promise<void> {
     const at = files?.files.findIndex((f) => f.path === path) ?? -1;
@@ -121,6 +141,16 @@
   <div class="hash">
     <code class="full">{row.id}</code>
     <button type="button" class="icon-btn" aria-label="Copy full commit hash" title="Copy" onclick={() => void copy()}>
+  {#if description}
+    <p class={["commit-text", !expanded && "cut"]} dir="auto" bind:this={textEl}>{description}</p>
+    {#if isLong}
+      <button type="button" class="commit-more" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+        {expanded ? "Show less" : "Show all"}
+      </button>
+    {/if}
+  {:else if descriptionFailed}
+    <span class="muted">The description could not be read.</span>
+  {/if}
       <Icon name={copied ? "check" : "copy"} size={14} />
     </button>
   </div>
@@ -213,6 +243,33 @@
     height: 28px;
     border-radius: 50%;
     background: var(--bg-3);
+  .commit-text {
+    margin: 0;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .commit-text.cut {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 9;
+    line-clamp: 9;
+    overflow: hidden;
+  }
+  .commit-more {
+    align-self: flex-start;
+    margin-top: -4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--volt-text);
+    font: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
     color: var(--fg-1);
     display: grid;
     place-items: center;

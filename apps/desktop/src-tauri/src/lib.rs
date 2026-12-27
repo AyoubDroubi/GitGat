@@ -54,6 +54,7 @@ pub fn run() {
             commands::commit_files,
             commands::commit_file_diff,
             commands::load_assets,
+            commands::commit_description,
             commands::assets_page,
             commands::lock_rules,
             commands::tool_versions,

@@ -1,7 +1,7 @@
 mod support;
 
 use barrage_core::graph::{CommitNode, layout};
-use barrage_git::{GitError, commit_summary, history};
+use barrage_git::{GitError, commit_body, commit_summary, history};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
@@ -234,6 +234,34 @@ fn head_oid_resolves_without_walking_and_is_none_when_unborn() {
         .output()
         .unwrap();
     assert_eq!(barrage_git::head_oid(empty.path()).unwrap(), None);
+}
+
+#[test]
+fn commit_body_is_the_message_after_its_first_line() {
+    let repo = TestRepo::new();
+    let body_of = |message: &str| {
+        repo.git(&[
+            "commit",
+            "--allow-empty",
+            "--cleanup=verbatim",
+            "-m",
+            message,
+        ]);
+        let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        commit_body(repo.work.path(), &id).unwrap()
+    };
+    assert_eq!(body_of("only a title"), "");
+    assert_eq!(
+        body_of("title\n\n\nfirst\n\n  - second\n\n"),
+        "first\n\n  - second"
+    );
+    // Written on Windows, and without the empty line that git asks for.
+    assert_eq!(body_of("title\r\nfirst\r\nsecond\r\n"), "first\nsecond");
+
+    assert!(matches!(
+        commit_body(repo.work.path(), "not-hex"),
+        Err(GitError::Gix(_))
+    ));
 }
 
 #[test]
