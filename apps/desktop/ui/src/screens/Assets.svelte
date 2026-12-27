@@ -148,7 +148,7 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    if ((e.ctrlKey || e.metaKey) && ["k", "f"].includes(e.key.toLowerCase())) {
       e.preventDefault();
       filterInput?.focus();
       filterInput?.select();

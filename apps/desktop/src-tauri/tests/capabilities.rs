@@ -5,8 +5,9 @@
 //! (`tauri_build::Attributes::app_manifest`), which this app does not
 //! (tauri 2.13 `webview/mod.rs`: plugin commands, an app ACL manifest or a
 //! remote origin trigger the check). Plugin commands do: the UI calls
-//! `listen`/`unlisten` (`plugin:event|…`, see `api.ts::onRepoChanged`) and the
-//! dialog plugin's `open` (`api.ts::pickFolder`), nothing else.
+//! `listen`/`unlisten` (`plugin:event|…`, see `api.ts::onRepoChanged`), the
+//! title of the window (`api.ts::setWindowTitle`) and the dialog plugin's
+//! `open` (`api.ts::pickFolder`), nothing else.
 
 use std::path::Path;
 
@@ -17,9 +18,10 @@ fn read(rel: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
 }
 
-const USED: [&str; 3] = [
+const USED: [&str; 4] = [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-set-title",
     "dialog:allow-open",
 ];
 
@@ -34,6 +36,18 @@ fn the_default_capability_grants_only_what_the_ui_uses() {
         .collect();
     assert_eq!(granted, USED);
     assert_eq!(caps["windows"], serde_json::json!(["main"]));
+}
+
+/// F5 must not reload the page and lose what somebody typed, and the window
+/// must fit a 1920 x 1080 screen at 150%: 1280 x 672 beside the taskbar.
+#[test]
+fn the_window_is_no_web_page_and_fits_a_small_screen() {
+    let config = read("tauri.conf.json");
+    let window = &config["app"]["windows"][0];
+    assert_eq!(window["browserAcceleratorKeys"], false);
+    assert_eq!(window["preventOverflow"], true);
+    assert_eq!(window["minWidth"], 1000);
+    assert_eq!(window["minHeight"], 560);
 }
 
 #[test]

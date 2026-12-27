@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AffectedFile,
   ApiErrorData,
@@ -177,6 +178,14 @@ export const toolVersions = () => call<ToolVersions>("tool_versions");
 export const applyLargeRepoSettings = () => callRepo<null>("apply_large_repo_settings");
 export const getSetting = (key: SettingKey) => call<string | null>("get_setting", { key });
 export const setSetting = (key: SettingKey, value: string) => call<null>("set_setting", { key, value });
+
+/** The title of the window. A page title alone does not reach it. */
+export function setWindowTitle(title: string): void {
+  document.title = title;
+  if (isMock()) return;
+  // Only decoration: a failure is not worth a message.
+  void getCurrentWindow().setTitle(title).catch(() => {});
+}
 
 // ---- events and dialogs ----------------------------------------------------
 

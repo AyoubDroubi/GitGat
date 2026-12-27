@@ -15,8 +15,10 @@
         "title": "Barrage Gate",
         "width": 1440,
         "height": 900,
-        "minWidth": 1100,
-        "minHeight": 700,
+        "minWidth": 1000,
+        "minHeight": 560,
+        "preventOverflow": true,
+        "browserAcceleratorKeys": false,
         "backgroundColor": "#07080D"
       }
     ],

@@ -123,6 +123,12 @@
     color: var(--fg-2);
   }
   .commit {
+  /* A short window needs the height for the list. */
+  @media (max-height: 760px) {
+    textarea:not(:focus) {
+      height: calc(1lh + 20px);
+    }
+  }
     background: var(--grad-volt) border-box;
     border: 0;
     border-radius: var(--r-sm);

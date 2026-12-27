@@ -17,6 +17,28 @@
   let { runtimeMissing = api.runtimeMissing() }: { runtimeMissing?: boolean } = $props();
 
   onMount(() => {
+  /** The browser's own menu (Back, Refresh, Print) stays only where text can be edited or copied. */
+  function onContextMenu(e: MouseEvent) {
+    const inText = e.target instanceof Element && e.target.closest("input, textarea");
+    if (!inText && !window.getSelection()?.toString()) e.preventDefault();
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== "F5") return;
+    e.preventDefault();
+    if (repo.summary) changes.scheduleRefresh();
+  }
+
+  /** Tells two windows apart, also in the taskbar and Alt+Tab. */
+  const title = $derived(
+    [repo.summary?.name, repo.summary?.branch ?? repo.summary?.detachedAt?.slice(0, 7), "Barrage Gate"]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  $effect(() => {
+    if (!runtimeMissing) api.setWindowTitle(title);
+  });
+
     if (runtimeMissing) return;
     const stopExternal = watchExternalChanges();
     void changes.startWatching();
@@ -39,6 +61,8 @@
 </script>
 
 {#if runtimeMissing}
+<svelte:window oncontextmenu={onContextMenu} onkeydown={onKeydown} />
+
   <div class="missing" role="alert">
     <div class="missing-card">
       <h1>Barrage Gate must run as the desktop app</h1>
