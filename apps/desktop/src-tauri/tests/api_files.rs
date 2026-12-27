@@ -1,0 +1,170 @@
+#[path = "../../../../crates/barrage-git/tests/support/mod.rs"]
+mod support;
+
+use std::{ffi::OsString, path::Path};
+
+use barrage_gate_lib::{
+    AppState,
+    api::{changes, files, repo},
+};
+use barrage_store::Store;
+use serde_json::{Value, json};
+use support::TestRepo;
+
+fn hermetic_env(home: &Path) -> Vec<(OsString, OsString)> {
+    vec![
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), home.join("gitconfig").into()),
+        ("HOME".into(), home.into()),
+        ("USERPROFILE".into(), home.into()),
+        ("XDG_CONFIG_HOME".into(), home.into()),
+    ]
+}
+
+/// A repository with an Unreal project in `Game`, whose log was committed.
+async fn opened() -> (TestRepo, AppState, u64) {
+    let repo = TestRepo::new();
+    repo.write("Game/Shafaq.uproject", b"{}");
+    repo.write("Game/Saved/old.log", b"old");
+    repo.git(&["add", "--", "Game"]);
+    repo.git(&["commit", "-m", "game"]);
+    repo.write("Game/Saved/new.log", b"new");
+    let state =
+        AppState::new(Store::open_in_memory().unwrap()).with_git_env(hermetic_env(repo.home()));
+    repo::open(&state, repo.work.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let id = state.current_generation();
+    (repo, state, id)
+}
+
+/// As the UI sends them.
+fn options(kind: &str) -> files::SuggestOptions {
+    serde_json::from_value(json!({"kind": kind, "pluginPrograms": false, "bakedLighting": false}))
+        .unwrap()
+}
+
+fn state_of(view: &Value, id: &str) -> Value {
+    let files = view["files"].as_array().unwrap();
+    files.iter().find(|f| f["id"] == id).unwrap().clone()
+}
+
+async fn listed(state: &AppState, id: u64) -> Value {
+    serde_json::to_value(files::list(state, id).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_new_gitignore_goes_from_the_suggestion_to_the_disk_and_back() {
+    let (repo, state, id) = opened().await;
+    let before = listed(&state, id).await;
+    assert_eq!(
+        state_of(&before, "gitignore"),
+        json!({"id": "gitignore", "name": ".gitignore", "state": "missing", "foundName": null})
+    );
+    assert_eq!(state_of(&before, "readme")["state"], "found");
+    assert_eq!(before["projects"], json!(["Game"]));
+    assert_eq!(before["trackedIgnored"], json!([]));
+
+    let text = files::suggest(&state, id, "gitignore", options("unreal"))
+        .await
+        .unwrap();
+    assert!(text.contains("\n/Game/Saved/\n"));
+    let preview = files::preview(&state, id, &text).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&preview).unwrap(),
+        json!({
+            "hidden": {"total": 1, "paths": ["Game/Saved/new.log"]},
+            "tracked": {"total": 1, "paths": ["Game/Saved/old.log"]},
+        })
+    );
+    let on_disk = repo.work.path().join(".gitignore");
+    assert!(!on_disk.exists(), "a preview writes nothing");
+
+    files::create(&state, id, "gitignore", text.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), text);
+    let after = listed(&state, id).await;
+    assert_eq!(state_of(&after, "gitignore")["state"], "found");
+    assert_eq!(after["trackedIgnored"], json!(["Game/Saved/old.log"]));
+    let status = changes::status(&state, id).await.unwrap();
+    assert!(status.entries.iter().all(|e| e.staged.is_none()));
+
+    files::undo(&state, id, "gitignore", text).await.unwrap();
+    assert!(!on_disk.exists());
+}
+
+#[tokio::test]
+async fn a_file_of_a_person_is_neither_replaced_nor_removed() {
+    let (repo, state, id) = opened().await;
+    repo.write(".gitignore", b"mine\n");
+    let error = files::create(&state, id, "gitignore", "other\n".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "file_exists");
+    let error = files::undo(&state, id, "gitignore", "other\n".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "file_changed");
+    let kept = std::fs::read(repo.work.path().join(".gitignore")).unwrap();
+    assert_eq!(kept, b"mine\n");
+}
+
+#[tokio::test]
+async fn every_kind_of_the_ui_is_known_and_a_licence_gets_no_text() {
+    let (_repo, state, id) = opened().await;
+    for kind in ["unreal", "dotnet", "node", "rust", "unity", "empty"] {
+        let text = files::suggest(&state, id, "gitignore", options(kind)).await;
+        assert!(text.unwrap().starts_with("# "), "{kind}");
+    }
+    let error = files::suggest(&state, id, "license", options("empty"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "invalid_input");
+}
+
+#[tokio::test]
+async fn a_long_preview_says_how_many_but_names_only_the_first() {
+    let (repo, state, id) = opened().await;
+    for n in 0..120 {
+        repo.write(&format!("many/{n}.tmp"), b"x");
+    }
+    let preview = files::preview(&state, id, "*.tmp\n").await.unwrap();
+    assert_eq!(preview.hidden.total, 120);
+    assert_eq!(preview.hidden.paths.len(), 100);
+}
+
+#[tokio::test]
+async fn a_tracked_file_that_a_rule_ignores_leaves_git_and_stays_on_the_disk() {
+    let (repo, state, id) = opened().await;
+    repo.write(".gitignore", b"# made again\n/Game/Saved/\n");
+    let reason = files::why(&state, id, "Game/Saved/old.log").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&reason).unwrap(),
+        json!({
+            "rule": {"source": ".gitignore", "line": 2, "pattern": "/Game/Saved/", "ignores": true},
+            "tracked": true,
+        })
+    );
+    // A folder, as people write it.
+    let folder = files::why(&state, id, "Game/Saved/").await.unwrap();
+    assert_eq!(folder.rule.unwrap().line, 2);
+
+    let error = files::stop_tracking(&state, id, vec!["README.md".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "invalid_input");
+
+    files::stop_tracking(&state, id, vec!["Game/Saved/old.log".into()])
+        .await
+        .unwrap();
+    assert!(repo.work.path().join("Game/Saved/old.log").exists());
+    assert_eq!(listed(&state, id).await["trackedIgnored"], json!([]));
+    let status = changes::status(&state, id).await.unwrap();
+    let entry = status
+        .entries
+        .iter()
+        .find(|e| e.path == "Game/Saved/old.log")
+        .unwrap();
+    assert_eq!(entry.staged.as_deref(), Some("D"));
+}

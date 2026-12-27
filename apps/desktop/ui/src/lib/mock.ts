@@ -1167,7 +1167,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   create_repo_file(args) {
     const f = repoFilesOf(repoOrFail());
     const id = str(args, "id") as RepoFileId;
-    if (f.states[id]) fail("invalid_input", "the file already exists");
+    if (f.states[id]) fail("file_exists", `${viewOf(f).files.find((x) => x.id === id)!.name} is there already. Gate did not change it.`);
     f.states[id] = { state: "found", foundName: viewOf(f).files.find((x) => x.id === id)!.name };
     f.texts[id] = str(args, "text");
     return null;
@@ -1176,7 +1176,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   undo_repo_file(args) {
     const f = repoFilesOf(repoOrFail());
     const id = str(args, "id") as RepoFileId;
-    if (f.texts[id] !== str(args, "text")) fail("invalid_input", "the file changed in the meantime");
+    if (f.texts[id] !== str(args, "text")) fail("file_changed", `${viewOf(f).files.find((x) => x.id === id)!.name} was changed after Gate created it, so it stays.`);
     delete f.states[id];
     delete f.texts[id];
     return null;

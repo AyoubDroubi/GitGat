@@ -49,6 +49,13 @@ describe("Repository files", () => {
     expect(row(view, ".gitattributes").getByText(/\.gitattributes\.txt/)).toBeTruthy();
   });
 
+  it("warns only about a missing file that most repositories need", async () => {
+    const view = await screen();
+    const warns = (name: string) => row(view, name).getByText(name).closest("li")!.querySelector(".state.look") !== null;
+    expect([".gitignore", ".editorconfig"].map(warns)).toEqual([true, true]);
+    expect(["README.md", "LICENSE", "CONTRIBUTING.md", "CODEOWNERS"].map(warns)).toEqual([false, false, false, false]);
+  });
+
   it("never offers a licence by itself", async () => {
     const view = await screen();
     expect(row(view, "LICENSE").getByText(/normally has none/)).toBeTruthy();

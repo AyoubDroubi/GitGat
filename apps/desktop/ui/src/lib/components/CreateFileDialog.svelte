@@ -28,7 +28,6 @@
   ];
   /** After the last key, so that git is not asked for every letter. */
   const PREVIEW_MS = import.meta.env.MODE === "test" ? 0 : 400;
-  const SHOWN = 100;
 
   let dialog: HTMLDialogElement | undefined = $state();
   /** What the dialog shows: stays while it closes. */
@@ -170,17 +169,17 @@
     {#if isIgnore}
       <div class="count" aria-live="polite">
         {#if preview}
-          Hides {files(preview.hidden.length, "new ")}.
-          {#if preview.tracked.length > 0}
-            {files(preview.tracked.length, "")} already in Git {preview.tracked.length === 1 ? "matches" : "match"} too and
-            {preview.tracked.length === 1 ? "stays" : "stay"} there.
+          Hides {files(preview.hidden.total, "new ")}.
+          {#if preview.tracked.total > 0}
+            {files(preview.tracked.total, "")} already in Git {preview.tracked.total === 1 ? "matches" : "match"} too and
+            {preview.tracked.total === 1 ? "stays" : "stay"} there.
           {/if}
-          {#if preview.hidden.length > 0}
+          {#if preview.hidden.total > 0}
             <details>
               <summary>Show</summary>
               <ul>
-                {#each preview.hidden.slice(0, SHOWN) as path (path)}<li><bdi class="mono" dir="ltr">{path}</bdi></li>{/each}
-                {#if preview.hidden.length > SHOWN}<li>and {(preview.hidden.length - SHOWN).toLocaleString("en")} more</li>{/if}
+                {#each preview.hidden.paths as path (path)}<li><bdi class="mono" dir="ltr">{path}</bdi></li>{/each}
+                {#if preview.hidden.total > preview.hidden.paths.length}<li>and {(preview.hidden.total - preview.hidden.paths.length).toLocaleString("en")} more</li>{/if}
               </ul>
             </details>
           {/if}

@@ -458,12 +458,18 @@ export interface SuggestOptions {
   bakedLighting: boolean;
 }
 
+/** At most the first 100 paths, and how many there are in all. */
+export interface Met {
+  total: number;
+  paths: string[];
+}
+
 /** What rules would match before they are written. */
 export interface RulePreview {
   /** Not in Git: they would be hidden. */
-  hidden: string[];
+  hidden: Met;
   /** In Git: the rules do nothing for them. */
-  tracked: string[];
+  tracked: Met;
 }
 
 export interface IgnoreReason {

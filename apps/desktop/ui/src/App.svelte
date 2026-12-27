@@ -9,6 +9,7 @@
   import { repo } from "./lib/stores/repo.svelte";
   import { watchExternalChanges } from "./lib/stores/sync.svelte";
   import Assets from "./screens/Assets.svelte";
+  import RepoFiles from "./screens/RepoFiles.svelte";
   import Branches from "./screens/Branches.svelte";
   import Changes from "./screens/Changes.svelte";
   import History from "./screens/History.svelte";
@@ -85,6 +86,8 @@
       <Branches />
     {:else if route.current === "assets"}
       <Assets />
+    {:else if route.current === "files"}
+      <RepoFiles />
     {:else if route.current === "repositories"}
       <Repositories />
     {:else}

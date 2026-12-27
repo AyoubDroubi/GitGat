@@ -1,0 +1,302 @@
+//! Repository files: `.gitignore` and the other standard files, and what the
+//! ignore rules do. Nothing here commits; only [`stop_tracking`] stages.
+
+use barrage_core::RepoPath;
+use barrage_git::{
+    OperationSlot::Worktree,
+    standard::{self, FileState, IgnoreKind, StandardFile, UnrealChoice, WriteError},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    api::{changes::journal, repo::join_error},
+    error::ApiError,
+    state::AppState,
+};
+
+/// How many paths of a preview cross to the UI. The rules of an Unreal project
+/// can meet a hundred thousand files, and the preview runs while typing.
+const PREVIEW_PATHS: usize = 100;
+
+/// The names of the files between the app and its UI.
+const IDS: [(StandardFile, &str); 11] = [
+    (StandardFile::GitIgnore, "gitignore"),
+    (StandardFile::GitAttributes, "gitattributes"),
+    (StandardFile::EditorConfig, "editorconfig"),
+    (StandardFile::Readme, "readme"),
+    (StandardFile::License, "license"),
+    (StandardFile::Contributing, "contributing"),
+    (StandardFile::CodeOwners, "codeowners"),
+    (StandardFile::GitModules, "gitmodules"),
+    (StandardFile::LfsConfig, "lfsconfig"),
+    (StandardFile::Mailmap, "mailmap"),
+    (StandardFile::BlameIgnoreRevs, "blameIgnoreRevs"),
+];
+
+fn file_of(id: &str) -> Result<StandardFile, ApiError> {
+    IDS.iter()
+        .find(|(_, known)| *known == id)
+        .map(|(file, _)| *file)
+        .ok_or_else(|| ApiError::invalid_input(format!("`{id}` is not a file that Gate creates")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoFileView {
+    pub id: &'static str,
+    /// The name that is created.
+    pub name: &'static str,
+    /// `missing`, `found`, `utf16`, `wrongName` or `notAFile`.
+    pub state: &'static str,
+    /// How it is called on the disk.
+    pub found_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoFilesView {
+    pub files: Vec<RepoFileView>,
+    /// Folders with an Unreal project; `""` is the root.
+    pub projects: Vec<String>,
+    /// In Git although a rule ignores them.
+    pub tracked_ignored: Vec<String>,
+}
+
+/// What the person chose for a new file. Only `.gitignore` looks at it.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestOptions {
+    pub kind: Kind,
+    pub plugin_programs: bool,
+    pub baked_lighting: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Unreal,
+    Dotnet,
+    Node,
+    Rust,
+    Unity,
+    Empty,
+}
+
+impl From<Kind> for IgnoreKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Unreal => Self::Unreal,
+            Kind::Dotnet => Self::DotNet,
+            Kind::Node => Self::Node,
+            Kind::Rust => Self::Rust,
+            Kind::Unity => Self::Unity,
+            Kind::Empty => Self::Empty,
+        }
+    }
+}
+
+/// The first paths and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Met {
+    pub total: usize,
+    pub paths: Vec<String>,
+}
+
+impl From<Vec<String>> for Met {
+    fn from(mut paths: Vec<String>) -> Self {
+        let total = paths.len();
+        paths.truncate(PREVIEW_PATHS);
+        Self { total, paths }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PreviewView {
+    /// Not in Git: they would be hidden.
+    pub hidden: Met,
+    /// In Git: the rules do nothing for them.
+    pub tracked: Met,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleView {
+    pub source: String,
+    pub line: u32,
+    pub pattern: String,
+    pub ignores: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReasonView {
+    pub rule: Option<RuleView>,
+    pub tracked: bool,
+}
+
+fn unreadable(e: &std::io::Error) -> ApiError {
+    ApiError::new("io", format!("The repository could not be read: {e}"))
+}
+
+fn not_written(name: &str, e: &WriteError) -> ApiError {
+    let (kind, message) = match e {
+        WriteError::Exists => (
+            "file_exists",
+            format!("{name} is there already. Gate did not change it."),
+        ),
+        WriteError::Changed => (
+            "file_changed",
+            format!("{name} was changed after Gate created it, so it stays."),
+        ),
+        WriteError::Utf16 | WriteError::NotAFile => ("invalid_input", format!("{name}: {e}")),
+        WriteError::Io(e) => ("io", format!("{name} could not be written: {e}")),
+    };
+    ApiError::new(kind, message)
+}
+
+/// Which standard files the repository has. Read-only.
+pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError> {
+    let repo = state.repo(repo).await?;
+    let root = repo.root.clone();
+    let (states, projects) = tokio::task::spawn_blocking(move || {
+        Ok::<_, std::io::Error>((
+            standard::standard_files(&root)?,
+            standard::unreal_projects(&root)?,
+        ))
+    })
+    .await
+    .map_err(join_error)?
+    .map_err(|e| unreadable(&e))?;
+    let files = states
+        .into_iter()
+        .filter_map(|(file, state)| {
+            let id = IDS.iter().find(|(known, _)| *known == file)?.1;
+            let (state, found_name) = match state {
+                FileState::Missing => ("missing", None),
+                FileState::Found { name } => ("found", Some(name)),
+                FileState::Utf16 { name } => ("utf16", Some(name)),
+                FileState::WrongName { name } => ("wrongName", Some(name)),
+                FileState::NotAFile { name } => ("notAFile", Some(name)),
+            };
+            Some(RepoFileView {
+                id,
+                name: file.name(),
+                state,
+                found_name,
+            })
+        })
+        .collect();
+    Ok(RepoFilesView {
+        files,
+        projects,
+        tracked_ignored: repo.git.tracked_but_ignored(&repo.cancel).await?,
+    })
+}
+
+/// The text for a new file, for the person to read first. Writes nothing.
+pub async fn suggest(
+    state: &AppState,
+    repo: u64,
+    id: &str,
+    options: SuggestOptions,
+) -> Result<String, ApiError> {
+    let file = file_of(id)?;
+    let root = state.repo(repo).await?.root;
+    let choice = UnrealChoice {
+        plugin_programs: options.plugin_programs,
+        baked_lighting: options.baked_lighting,
+    };
+    tokio::task::spawn_blocking(move || {
+        standard::suggestion(&root, file, options.kind.into(), choice)
+    })
+    .await
+    .map_err(join_error)?
+    .map_err(|e| unreadable(&e))?
+    .ok_or_else(|| {
+        ApiError::invalid_input(format!("Gate has no text to suggest for {}", file.name()))
+    })
+}
+
+/// Writes a new file. Refuses when there is one. Stages nothing.
+pub async fn create(state: &AppState, repo: u64, id: &str, text: String) -> Result<(), ApiError> {
+    let file = file_of(id)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::create(&root, file, &text))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(file.name(), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "create_file", file.name().into(), outcome).await;
+    result.map(|_| ())
+}
+
+/// Removes the file that [`create`] wrote, only while it still says `text`.
+pub async fn undo(state: &AppState, repo: u64, id: &str, text: String) -> Result<(), ApiError> {
+    let file = file_of(id)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::undo_create(&root, file, &text))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(file.name(), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    journal(
+        state,
+        &repo,
+        "undo_create_file",
+        file.name().into(),
+        outcome,
+    )
+    .await;
+    result
+}
+
+/// What the rules in `text` would meet as the `.gitignore`. Writes nothing.
+pub async fn preview(state: &AppState, repo: u64, text: &str) -> Result<PreviewView, ApiError> {
+    let repo = state.repo(repo).await?;
+    let met = repo.git.try_rules(text, &repo.cancel).await?;
+    Ok(PreviewView {
+        hidden: met.hidden.into(),
+        tracked: met.tracked.into(),
+    })
+}
+
+/// Which rule decides about a file or folder. Read-only.
+pub async fn why(state: &AppState, repo: u64, path: &str) -> Result<ReasonView, ApiError> {
+    let repo = state.repo(repo).await?;
+    let path = RepoPath::parse(path)?;
+    let reason = repo.git.why_ignored(&path, &repo.cancel).await?;
+    Ok(ReasonView {
+        rule: reason.rule.map(|rule| RuleView {
+            ignores: rule.ignores(),
+            source: rule.source,
+            line: rule.line,
+            pattern: rule.pattern,
+        }),
+        tracked: reason.tracked,
+    })
+}
+
+/// Stages the removal of files that a rule ignores. They stay on the disk.
+pub async fn stop_tracking(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
+    let paths = paths
+        .iter()
+        .map(|p| RepoPath::parse(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = repo.git.stop_tracking(&paths, &repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e.kind().as_str().to_owned(),
+    };
+    let detail = format!("{} file(s)", paths.len());
+    journal(state, &repo, "stop_tracking", detail, outcome).await;
+    Ok(result?)
+}

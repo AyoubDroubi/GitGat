@@ -49,6 +49,7 @@ impl ApiError {
             "commit" => "A commit is in progress".to_owned(),
             "index" => "Files are being staged or unstaged".to_owned(),
             "discard" => "Changes are being discarded".to_owned(),
+            "repository_file" => "A repository file is being written".to_owned(),
             "branch" => "A branch is being created or deleted".to_owned(),
             "large_repo_settings" => "Repository settings are being changed".to_owned(),
             other => format!("{other} is already in progress"),

@@ -23,6 +23,8 @@
     contributing: "None. Tells new people how the team works.",
     codeowners: "None. Names who reviews which folder.",
   };
+  /** Many repositories do well without these. */
+  const OPTIONAL: RepoFileId[] = ["license", "contributing", "codeowners"];
   const SHOWN = 100;
 
   let view = $state<RepoFilesView | null>(null);
@@ -84,6 +86,9 @@
     if (f.state === "notAFile") return "A folder or a link has this name. Gate leaves it alone.";
     return f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
   }
+
+  const needsLook = (f: RepoFileView) =>
+    f.state === "missing" ? !OPTIONAL.includes(f.id) : f.state !== "found";
 
   /** A file with a wrong name should be renamed, and a licence is a choice of its own. */
   const canCreate = (f: RepoFileView) => f.state === "missing" && f.id !== "license";
@@ -190,8 +195,8 @@
     <ul>
       {#each files as f (f.id)}
         <li>
-          <span class={["state", f.state !== "found" && f.id !== "license" && "look"]} aria-hidden="true">
-            <Icon name={f.state === "found" ? "check" : "alert"} size={14} />
+          <span class={["state", needsLook(f) && "look"]} aria-hidden="true">
+            <Icon name={f.state === "found" ? "check" : needsLook(f) ? "alert" : "file"} size={14} />
           </span>
           <span class="text"><bdi class="mono" dir="ltr">{f.name}</bdi><span class="note">{note(f)}</span></span>
           {#if canCreate(f)}
@@ -284,16 +289,16 @@
               {#if ruleError}
                 <span class="error">{ruleError}</span>
               {:else if tried}
-                <b>Would hide {count(tried.hidden.length, "new file")}</b>
-                {#each tried.hidden.slice(0, 2) as p (p)}<bdi class="mono" dir="ltr">{p}</bdi>{/each}
-                {#if tried.hidden.length > 2}<span>and {(tried.hidden.length - 2).toLocaleString("en")} more</span>{/if}
+                <b>Would hide {count(tried.hidden.total, "new file")}</b>
+                {#each tried.hidden.paths.slice(0, 2) as p (p)}<bdi class="mono" dir="ltr">{p}</bdi>{/each}
+                {#if tried.hidden.total > 2}<span>and {(tried.hidden.total - 2).toLocaleString("en")} more</span>{/if}
                 <span>
-                  {#if tried.tracked.length === 0}
+                  {#if tried.tracked.total === 0}
                     No file that is already in Git matches.
-                  {:else if tried.tracked.length === 1}
+                  {:else if tried.tracked.total === 1}
                     1 file that is already in Git matches too. The rule does nothing for it.
                   {:else}
-                    {count(tried.tracked.length)} that are already in Git match too. The rule does nothing for them.
+                    {count(tried.tracked.total)} that are already in Git match too. The rule does nothing for them.
                   {/if}
                 </span>
               {:else}

@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod branches;
 pub mod changes;
+pub mod files;
 pub mod history;
 pub mod outside;
 pub mod repo;

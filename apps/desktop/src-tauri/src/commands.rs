@@ -11,6 +11,7 @@ use crate::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{self, BranchView, CombineView, RemoteBranchView},
         changes::{self, LeftOut, StatusView},
+        files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions},
         history::{self, HistoryPage},
         repo::{self, HeadView, RecentEntry, RepoSummary},
         settings::{self, LockRules, ToolVersions, TypedMessage},
@@ -314,6 +315,68 @@ pub async fn set_setting(
 }
 
 #[tauri::command]
+pub async fn repo_files(state: State<'_, AppState>, repo: u64) -> Result<RepoFilesView, ApiError> {
+    files::list(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn suggest_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    options: SuggestOptions,
+) -> Result<String, ApiError> {
+    files::suggest(&state, repo, &id, options).await
+}
+
+#[tauri::command]
+pub async fn create_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    text: String,
+) -> Result<(), ApiError> {
+    files::create(&state, repo, &id, text).await
+}
+
+#[tauri::command]
+pub async fn undo_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    text: String,
+) -> Result<(), ApiError> {
+    files::undo(&state, repo, &id, text).await
+}
+
+#[tauri::command]
+pub async fn preview_rules(
+    state: State<'_, AppState>,
+    repo: u64,
+    text: String,
+) -> Result<PreviewView, ApiError> {
+    files::preview(&state, repo, &text).await
+}
+
+#[tauri::command]
+pub async fn why_ignored(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+) -> Result<ReasonView, ApiError> {
+    files::why(&state, repo, &path).await
+}
+
+#[tauri::command]
+pub async fn stop_tracking(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<(), ApiError> {
+    files::stop_tracking(&state, repo, paths).await
+}
+
+#[tauri::command]
 pub async fn typed_message(
     state: State<'_, AppState>,
     root: String,
@@ -354,6 +417,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 37);
+        assert_eq!(seen, 44);
     }
 }

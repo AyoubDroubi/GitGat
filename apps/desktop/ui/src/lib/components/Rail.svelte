@@ -14,6 +14,7 @@
     { id: "history", label: "History", icon: "history" },
     { id: "branches", label: "Branches", icon: "branches" },
     { id: "assets", label: "Assets", icon: "assets" },
+    { id: "files", label: "Repository files", icon: "file" },
     { id: "repositories", label: "Repositories", icon: "pulls" },
     { id: "settings", label: "Settings", icon: "settings" },
   ]);

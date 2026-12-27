@@ -63,6 +63,13 @@ pub fn run() {
             commands::apply_large_repo_settings,
             commands::get_setting,
             commands::set_setting,
+            commands::repo_files,
+            commands::suggest_repo_file,
+            commands::create_repo_file,
+            commands::undo_repo_file,
+            commands::preview_rules,
+            commands::why_ignored,
+            commands::stop_tracking,
             commands::typed_message,
             commands::keep_message,
         ])

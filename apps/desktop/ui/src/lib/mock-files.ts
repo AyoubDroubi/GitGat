@@ -103,7 +103,8 @@ export function suggest(f: MockFiles, id: RepoFileId, options: SuggestOptions): 
 }
 
 export function previewOf(f: MockFiles, text: string): RulePreview {
-  return { hidden: met(text, f.untracked), tracked: met(text, f.tracked) };
+  const first = (paths: string[]) => ({ total: paths.length, paths: paths.slice(0, 100) });
+  return { hidden: first(met(text, f.untracked)), tracked: first(met(text, f.tracked)) };
 }
 
 export function why(f: MockFiles, path: string): IgnoreReason {
