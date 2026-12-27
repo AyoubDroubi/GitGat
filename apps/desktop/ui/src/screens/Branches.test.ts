@@ -39,6 +39,7 @@ describe("Branches screen", () => {
     expect(within(rowOf(container, "main")).getByLabelText("2 behind")).toBeTruthy();
     expect(within(rowOf(container, "spike/lumen-settings")).getByRole("button", { name: "Publish" })).toBeTruthy();
     expect(getByText("Safe by default")).toBeTruthy();
+    expect(getByText(/combines them only when you say so/)).toBeTruthy();
     // Remote branches without a local copy, with Check out.
     const remote = rowOf(container, "origin/feature/archer-ai");
     expect(within(remote).getByRole("button", { name: "Check out" })).toBeTruthy();

@@ -89,6 +89,8 @@ async fn commands_for_the_repository_before_do_not_touch_the_open_one() {
     refused(branches::delete(&state, old, "other").await);
     refused(branches::fetch(&state, old).await);
     refused(branches::pull(&state, old).await);
+    refused(branches::combine_preview(&state, old).await);
+    refused(branches::combine(&state, old, "", "").await);
     refused(branches::push(&state, old, "main", false).await);
     refused(branches::cancel_network(&state, old).await);
     refused(branches::detect_default_branch(&state, old).await);

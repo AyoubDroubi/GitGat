@@ -246,7 +246,7 @@
         <div class="card">
           <h2 class="card-label">Safe by default</h2>
           <ul class="rules">
-            <li><Icon name="check" size={14} /><span>Pull only fast-forwards. Diverged history stops and explains, never merges for you.</span></li>
+            <li><Icon name="check" size={14} /><span>Pull only fast-forwards. When both sides have commits, Gate combines them only when you say so.</span></li>
             <li><Icon name="check" size={14} /><span>No force push anywhere in the app.</span></li>
             <li><Icon name="check" size={14} /><span>Delete only removes fully merged branches.</span></li>
             <li><Icon name="check" size={14} /><span>Switching is blocked while you have uncommitted changes to tracked files.</span></li>

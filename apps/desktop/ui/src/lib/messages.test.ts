@@ -154,9 +154,9 @@ describe("messages about commits on both sides", () => {
   const say = (kind: string) => friendlyMessage({ kind, message: "git's own text" });
 
   it("names a way that exists", () => {
-    // Gate has no merge, so it must not send anybody to one inside Gate.
+    // Shown when the Combine dialog has nothing to show.
     expect(say("diverged")).toBe(
-      "You and the server both have new commits, and Gate can't join them. Run `git pull --no-rebase` in a terminal, in this folder.",
+      "You and the server both have new commits, and Gate could not look at how to join them. Run `git pull --no-rebase` in a terminal, in this folder.",
     );
     expect(say("rejected_non_fast_forward")).toBe("The server has new commits. Pull first, then push again.");
     expect(say("not_fully_merged")).toBe(

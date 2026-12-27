@@ -6,6 +6,7 @@
 mod attrs;
 mod blobs;
 mod cli;
+mod combine;
 mod commit;
 mod config;
 mod diff;
@@ -22,6 +23,7 @@ mod update;
 
 pub use blobs::{BlobRead, read_blobs};
 pub use cli::{Branch, GitCli, RefEntry};
+pub use combine::{ChangedOnBoth, Combine};
 pub use commit::{CommitFile, CommitFiles, MAX_COMMIT_FILES};
 pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};

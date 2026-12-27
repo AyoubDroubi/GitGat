@@ -196,6 +196,92 @@ pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {
     Ok(result?)
 }
 
+/// What a combine will do, for the person to look at first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombineView {
+    pub branch: String,
+    pub upstream: String,
+    /// The two commits this is about; `combine` wants them back.
+    pub ours: String,
+    pub theirs: String,
+    pub ours_count: usize,
+    pub theirs_count: usize,
+    pub commits: Vec<IncomingCommit>,
+    pub files: Vec<String>,
+    pub both: Vec<ChangedOnBothView>,
+    pub in_the_way: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingCommit {
+    pub id: String,
+    pub summary: String,
+    pub author_name: String,
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedOnBothView {
+    pub path: String,
+    pub author_name: String,
+    pub time: i64,
+}
+
+/// Changes nothing.
+pub async fn combine_preview(state: &AppState, repo: u64) -> Result<CombineView, ApiError> {
+    let repo = state.repo(repo).await?;
+    let c = repo.git.combine_preview(&repo.cancel).await?;
+    Ok(CombineView {
+        branch: c.branch,
+        upstream: c.upstream,
+        ours: c.ours,
+        theirs: c.theirs,
+        ours_count: c.ours_count,
+        theirs_count: c.theirs_count,
+        commits: c
+            .commits
+            .into_iter()
+            .map(|c| IncomingCommit {
+                id: c.id,
+                summary: c.summary,
+                author_name: c.author_name,
+                time: c.time,
+            })
+            .collect(),
+        files: c.files,
+        both: c
+            .both
+            .into_iter()
+            .map(|f| ChangedOnBothView {
+                path: f.path,
+                author_name: f.author_name,
+                time: f.time,
+            })
+            .collect(),
+        in_the_way: c.in_the_way,
+    })
+}
+
+/// Joins the branch with its upstream in one commit, if both are still at the
+/// commits that were shown. Pushes nothing. Takes the network as well: the
+/// files that come can be with LFS on the server.
+pub async fn combine(
+    state: &AppState,
+    repo: u64,
+    ours: &str,
+    theirs: &str,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let _worktree = state.begin_as(Worktree, "combine", &repo.git)?;
+    let result = repo.git.combine(ours, theirs, &repo.cancel).await;
+    record(state, &repo, "combine", "", &result).await;
+    result?;
+    Ok(())
+}
+
 /// Pushes `branch` to `origin` (never forced); `set_upstream` adds `-u`. A
 /// cancel is reported as `cancelled`.
 pub async fn push(

@@ -371,7 +371,7 @@ impl GitCli {
     /// cancellation or the end of the supervisor anywhere inside it becomes [`GitError::Interrupted`],
     /// reporting whether git left `index.lock` behind (killed git never
     /// removes it, and every later index write then fails).
-    async fn interruptible<T>(
+    pub(crate) async fn interruptible<T>(
         &self,
         operation: &'static str,
         work: impl Future<Output = Result<T, GitError>>,

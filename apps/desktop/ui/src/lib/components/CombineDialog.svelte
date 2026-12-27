@@ -1,0 +1,304 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { exactTime, historyDate } from "../format";
+  import { route } from "../route.svelte";
+  import { changes } from "../stores/changes.svelte";
+  import { sync } from "../stores/sync.svelte";
+  import { toasts } from "../stores/toast.svelte";
+  import type { CombineView } from "../types";
+
+  /** Rows shown before "and N more". */
+  const SHOWN_COMMITS = 3;
+  const SHOWN_FILES = 2;
+  /** More than this is not drawn at once. */
+  const MOST = 200;
+
+  let dialog: HTMLDialogElement | undefined = $state();
+  let first: HTMLButtonElement | undefined = $state();
+  /** What the dialog shows: stays while it closes. */
+  let plan = $state<CombineView | null>(null);
+  let allCommits = $state(false);
+  let allFiles = $state(false);
+
+  const count = (n: number, one: string, many = `${one}s`) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+  const stops = $derived((plan?.both.length ?? 0) > 0);
+  const dirty = $derived(!stops && (plan?.inTheWay.length ?? 0) > 0);
+  const commits = $derived(plan?.commits.slice(0, allCommits ? MOST : SHOWN_COMMITS) ?? []);
+  const files = $derived(plan?.files.slice(0, allFiles ? MOST : SHOWN_FILES) ?? []);
+  const command = $derived(`git merge ${plan?.upstream ?? ""}`);
+  const authors = $derived([...new Set(plan?.both.map((f) => f.authorName).filter(Boolean))]);
+
+  $effect(() => {
+    const next = sync.plan;
+    untrack(() => {
+      if (!dialog) return;
+      if (next) {
+        plan = next;
+        allCommits = false;
+        allFiles = false;
+        if (dialog.open) return;
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "");
+        first?.focus();
+      } else if (dialog.open) {
+        if (typeof dialog.close === "function") dialog.close();
+        else dialog.removeAttribute("open");
+      }
+    });
+  });
+
+  /** Closing never stops a combine that is at work: Cancel does. */
+  function close() {
+    if (!sync.combining) sync.plan = null;
+  }
+
+  function showFile() {
+    const path = plan?.inTheWay[0];
+    const entry = changes.view?.entries.find((e) => e.path === path);
+    close();
+    changes.filter = "";
+    if (entry) changes.select({ path: entry.path, side: entry.unstaged === null && !entry.conflicted ? "staged" : "unstaged" });
+    route.go("changes");
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      toasts.success("Copied");
+    } catch {
+      toasts.error({ message: "The command could not be copied. Select it and press Ctrl C." });
+    }
+  }
+</script>
+
+<dialog
+  bind:this={dialog}
+  class="combine"
+  aria-labelledby="combine-title"
+  aria-busy={sync.combining}
+  oncancel={(e) => {
+    if (sync.combining) e.preventDefault();
+  }}
+  onclose={close}
+>
+  {#if plan && stops}
+    <h2 id="combine-title">Gate can't combine these</h2>
+    <p>
+      {plan.both.length === 1 ? "One file was" : `${plan.both.length} files were`} changed by you and on the server. Gate
+      did not change anything.
+    </p>
+    <h3>Changed on both sides</h3>
+    <ul>
+      {#each plan.both.slice(0, MOST) as f (f.path)}
+        <li>
+          <bdi class="mono" dir="ltr">{f.path}</bdi>
+          {#if f.authorName}
+            <span title={exactTime(f.time)}>you, and <bdi>{f.authorName}</bdi> · {historyDate(f.time)}</span>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    <p>
+      A map or an asset can't be joined line by line: one of the two has to be done again.
+      {#if authors.length > 0 && authors.length <= 3}Talk to <bdi>{authors.join(", ")}</bdi> first.{/if}
+      To go on in a terminal, in this folder:
+    </p>
+    <pre class="mono">{command}</pre>
+    <div class="actions">
+      <button type="button" bind:this={first} onclick={close}>Close</button>
+      <button type="button" onclick={() => void copy()}>Copy command</button>
+    </div>
+  {:else if plan && dirty}
+    <h2 id="combine-title">Commit {plan.inTheWay.length === 1 ? "one file" : `${plan.inTheWay.length} files`} first</h2>
+    <p>
+      The server also changed {plan.inTheWay.length === 1 ? "a file" : "files"} that you have open changes in. Gate did not
+      change anything.
+    </p>
+    <h3>In the way</h3>
+    <ul>
+      {#each plan.inTheWay.slice(0, MOST) as path (path)}
+        <li><bdi class="mono" dir="ltr">{path}</bdi><span>not committed</span></li>
+      {/each}
+    </ul>
+    <div class="actions">
+      <button type="button" bind:this={first} onclick={close}>Close</button>
+      <button type="button" onclick={showFile}>Show {plan.inTheWay.length === 1 ? "the file" : "the first file"}</button>
+    </div>
+  {:else if plan}
+    <h2 id="combine-title">You and the server both have new commits</h2>
+    <p>
+      Combine makes one new commit that joins the two. Your {count(plan.oursCount, "commit")} and the {plan.theirsCount} from
+      the server stay as they are. Nothing is pushed.
+    </p>
+    <h3>{count(plan.theirsCount, "commit")} {plan.theirsCount === 1 ? "comes" : "come"} from the server</h3>
+    <ul>
+      {#each commits as c (c.id)}
+        <li>
+          <bdi class="mono">{c.summary}</bdi>
+          <span title={exactTime(c.time)}><bdi>{c.authorName}</bdi> · {historyDate(c.time)}</span>
+        </li>
+      {/each}
+      {#if plan.theirsCount > commits.length}
+        <li>
+          {#if !allCommits}
+            <button type="button" class="more" onclick={() => (allCommits = true)}>and {plan.theirsCount - commits.length} more</button>
+          {:else}
+            <span>and {plan.theirsCount - commits.length} older ones</span>
+          {/if}
+        </li>
+      {/if}
+    </ul>
+    {#if plan.files.length > 0}
+      <h3>{plan.files.length === 1 ? "1 file changes" : `${plan.files.length} files change`}</h3>
+      <ul>
+        {#each files as path (path)}
+          <li><bdi class="mono" dir="ltr">{path}</bdi></li>
+        {/each}
+        {#if plan.files.length > files.length}
+          <li>
+            {#if !allFiles}
+              <button type="button" class="more" onclick={() => (allFiles = true)}>and {plan.files.length - files.length} more</button>
+            {:else}
+              <span>and {plan.files.length - files.length} more</span>
+            {/if}
+          </li>
+        {/if}
+      </ul>
+      <p class="fine">None of them is a file that you changed.</p>
+    {:else}
+      <p class="fine">No file in the folder changes.</p>
+    {/if}
+    <div class="actions">
+      <button
+        type="button"
+        bind:this={first}
+        disabled={sync.cancelling}
+        onclick={() => (sync.combining ? void sync.cancel() : close())}
+      >
+        Cancel
+      </button>
+      <button type="button" class="go" disabled={sync.combining} onclick={() => void sync.combine()}>
+        {sync.combining ? "Combining…" : "Combine"}
+      </button>
+    </div>
+  {/if}
+</dialog>
+
+<style>
+  .combine {
+    box-sizing: border-box;
+    width: min(540px, calc(100vw - 48px));
+    padding: 20px;
+    background: var(--bg-1);
+    color: var(--fg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-modal);
+  }
+  .combine::backdrop {
+    background: var(--overlay);
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
+  }
+  p {
+    margin: 0 0 14px;
+    color: var(--fg-1);
+    line-height: 1.5;
+  }
+  h3 {
+    margin: 0 0 4px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
+  ul {
+    list-style: none;
+    margin: 0 0 14px;
+    padding: 2px 12px;
+    max-height: 200px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--bg-0);
+  }
+  li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 7px 0;
+    border-top: 1px solid var(--line);
+  }
+  li:first-child {
+    border-top: 0;
+  }
+  li > .mono {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+  }
+  li > span {
+    flex: none;
+    max-width: 45%;
+    overflow-wrap: anywhere;
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
+  }
+  .fine {
+    font-size: var(--fs-sm);
+  }
+  pre {
+    margin: 0 0 16px;
+    padding: 8px 12px;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--bg-0);
+    font-size: var(--fs-sm);
+    user-select: text;
+  }
+  .more {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--volt-text);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .actions button {
+    padding: 6px 12px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+  }
+  .actions button:hover:not(:disabled) {
+    background: var(--bg-4);
+    border-color: var(--line-3);
+  }
+  .actions button:disabled {
+    color: var(--fg-2);
+    cursor: not-allowed;
+  }
+  .actions .go,
+  .actions .go:hover:not(:disabled) {
+    background: var(--grad-volt);
+    border-color: transparent;
+    color: var(--volt-ink);
+    font-weight: 600;
+  }
+  .actions .go:disabled {
+    background: var(--bg-2);
+  }
+</style>

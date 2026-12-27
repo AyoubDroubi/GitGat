@@ -4,6 +4,7 @@ import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
+import type { CombineView } from "../types";
 import { toasts } from "./toast.svelte";
 
 export type SyncOp = "fetch" | "pull" | "push";
@@ -47,9 +48,14 @@ class SyncStore {
   /** "Detect default branch" is running (holds the backend's network slot). */
   detecting = $state(false);
 
+  /** Both sides have new commits: what a combine will do, for the dialog. */
+  plan = $state<CombineView | null>(null);
+  combining = $state(false);
+
   /** What a sync button has to wait for, in words; null when nothing runs. */
   get waiting(): string | null {
     if (this.running) return `Wait until the ${this.running} is done`;
+    if (this.combining) return "Wait until the combine is done";
     if (this.detecting) return "Wait until the default branch is detected";
     // A branch switch rewrites the working tree: no sync may start meanwhile.
     if (branches.switching) return "Wait until the branch switch is done";
@@ -62,6 +68,8 @@ class SyncStore {
       this.cancelling = false;
       this.detecting = false;
       this.lastFetched = null;
+      this.plan = null;
+      this.combining = false;
     });
   }
 
@@ -71,7 +79,7 @@ class SyncStore {
    * and publishes it (`setUpstream`) when it has no upstream yet.
    */
   async run(op: SyncOp, branch?: string, setUpstream?: boolean): Promise<boolean> {
-    if (this.running || this.detecting || !repo.summary) return false;
+    if (this.running || this.combining || this.detecting || !repo.summary) return false;
     const target = branch ?? repo.head?.name;
     if (op === "push" && !target) return false;
     const upstream = setUpstream ?? (op === "push" && branch === undefined && (!repo.head?.upstream || repo.head.gone));
@@ -92,7 +100,7 @@ class SyncStore {
       const err = toApiError(e);
       if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
       else if (err.kind === "interrupted") toasts.info(here.say(err.message));
-      else here.failed(err);
+      else if (err.kind !== "diverged" || !here.isOpen() || !(await this.preview())) here.failed(err);
     } finally {
       if (here.isOpen()) {
         this.running = null;
@@ -110,7 +118,7 @@ class SyncStore {
    * On success the default branch is shown and lockability re-read.
    */
   async detectDefaultBranch(): Promise<boolean> {
-    if (this.running || this.detecting || !repo.summary) return false;
+    if (this.running || this.combining || this.detecting || !repo.summary) return false;
     const here = repo.here();
     this.detecting = true;
     try {
@@ -127,9 +135,50 @@ class SyncStore {
     }
   }
 
+  /** Reads what a combine will do and shows it. False when it can't be told. */
+  private async preview(): Promise<boolean> {
+    const here = repo.here();
+    try {
+      const plan = await api.combinePreview();
+      if (here.isOpen()) this.plan = plan;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Does what the open plan says, and nothing else. */
+  async combine(): Promise<boolean> {
+    const plan = this.plan;
+    if (!plan || this.running || this.combining || this.detecting || !repo.summary) return false;
+    const here = repo.here();
+    this.combining = true;
+    this.cancelling = false;
+    let ok = false;
+    try {
+      await api.combine(plan.ours, plan.theirs);
+      ok = true;
+      const n = plan.theirsCount;
+      toasts.success(here.say(`Combined with ${n === 1 ? "1 commit" : `${n} commits`} from the server. Not pushed yet.`));
+    } catch (e) {
+      const err = toApiError(e);
+      if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say(err.message));
+      else here.failed(err);
+    } finally {
+      if (here.isOpen()) {
+        this.combining = false;
+        this.cancelling = false;
+        this.plan = null;
+      }
+      // Also after a failure: a file held open can stop it half way.
+      await refreshAfterGitChange();
+    }
+    return ok;
+  }
+
   /** Stops the running network operation (harmless when none runs). */
   async cancel(): Promise<void> {
-    if (!this.running) return;
+    if (!this.running && !this.combining) return;
     this.cancelling = true;
     try {
       await api.cancelNetwork();

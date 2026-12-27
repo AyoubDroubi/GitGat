@@ -47,25 +47,27 @@ pub fn run() {
             commands::delete_branch,
             commands::fetch,
             commands::pull,
+            commands::combine_preview,
+            commands::combine,
             commands::push,
             commands::cancel_network,
             commands::detect_default_branch,
             commands::history_page,
             commands::commit_files,
+            commands::commit_description,
             commands::commit_file_diff,
             commands::load_assets,
-            commands::commit_description,
             commands::assets_page,
             commands::lock_rules,
             commands::tool_versions,
             commands::apply_large_repo_settings,
             commands::get_setting,
             commands::set_setting,
+            commands::typed_message,
+            commands::keep_message,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");
-            commands::typed_message,
-            commands::keep_message,
 }
 
 /// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or

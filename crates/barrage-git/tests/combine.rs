@@ -1,0 +1,263 @@
+//! Combine: a branch and its upstream that both have new commits. Nothing may
+//! change before somebody saw what will, and a combine that cannot be done
+//! leaves everything as it was.
+
+mod support;
+
+use barrage_git::{Combine, GitCli, GitError};
+use support::TestRepo;
+use tokio_util::sync::CancellationToken;
+
+fn code<T: std::fmt::Debug>(result: Result<T, GitError>) -> &'static str {
+    result.unwrap_err().kind().as_str()
+}
+
+/// `main` with one commit here that writes `mine`, and one on the server that
+/// writes `theirs`. Both know `base.txt` and `gone.txt`.
+async fn diverged(mine: &str, theirs: &str) -> (TestRepo, GitCli) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.write("gone.txt", b"base\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["push"]);
+    let other = repo.clone_second();
+    other.write(theirs, b"theirs\n");
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-m", "from the server"]);
+    other.git(&["push", "origin", "main"]);
+    repo.write(mine, b"mine\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "from here"]);
+    let cli = repo.cli().await;
+    cli.fetch(&CancellationToken::new()).await.unwrap();
+    (repo, cli)
+}
+
+/// Everything a combine could change.
+fn picture(repo: &TestRepo) -> [String; 4] {
+    [
+        repo.git(&["for-each-ref"]),
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["status", "--porcelain", "--untracked-files=all"]),
+        repo.git(&["ls-files", "-s"]),
+    ]
+}
+
+async fn look(cli: &GitCli) -> Combine {
+    cli.combine_preview(&CancellationToken::new())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_preview_says_what_will_happen_and_changes_nothing() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    let before = picture(&repo);
+    let plan = look(&cli).await;
+    assert_eq!(picture(&repo), before);
+    assert_eq!(
+        (plan.branch.as_str(), plan.upstream.as_str()),
+        ("main", "origin/main")
+    );
+    assert_eq!((plan.ours_count, plan.theirs_count), (1, 1));
+    assert_eq!(plan.commits[0].summary, "from the server");
+    assert_eq!(plan.files, ["theirs.txt"]);
+    assert!(plan.both.is_empty() && plan.in_the_way.is_empty());
+}
+
+#[tokio::test]
+async fn a_combine_joins_both_in_one_commit_and_pushes_nothing() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    let cancel = CancellationToken::new();
+    let plan = look(&cli).await;
+    // Work that is not in the way stays as it is.
+    repo.write("base.txt", b"open work\n");
+    repo.write("note.txt", b"new\n");
+    let id = cli
+        .combine(&plan.ours, &plan.theirs, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), id);
+    let parents = repo.git(&["log", "-1", "--format=%P"]);
+    assert_eq!(parents.trim(), format!("{} {}", plan.ours, plan.theirs));
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s"]).trim(),
+        "Merge remote-tracking branch 'origin/main' into main"
+    );
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        " M base.txt\n?? note.txt\n"
+    );
+    for (file, text) in [("mine.txt", "mine\n"), ("theirs.txt", "theirs\n")] {
+        assert_eq!(repo.git(&["show", &format!("HEAD:{file}")]), text);
+        assert!(repo.work.path().join(file).exists());
+    }
+    assert_eq!(
+        repo.git(&["rev-parse", "origin/main"]).trim(),
+        plan.theirs,
+        "nothing is pushed"
+    );
+}
+
+#[tokio::test]
+async fn a_file_changed_on_both_sides_stops_it() {
+    let (repo, cli) = diverged("base.txt", "base.txt").await;
+    let plan = look(&cli).await;
+    assert_eq!(plan.both.len(), 1);
+    assert_eq!(plan.both[0].path, "base.txt");
+    assert_eq!(plan.both[0].author_name, "Barrage Test B");
+    assert!(plan.both[0].time > 0);
+    let before = picture(&repo);
+    let result = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await;
+    assert_eq!(code(result), "conflicts");
+    assert_eq!(picture(&repo), before);
+    assert!(!repo.work.path().join(".git/MERGE_HEAD").exists());
+}
+
+#[tokio::test]
+async fn the_same_change_on_both_sides_is_no_conflict() {
+    let (repo, cli) = diverged("mine.txt", "same.txt").await;
+    repo.write("same.txt", b"theirs\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "the same"]);
+    let plan = look(&cli).await;
+    assert!(plan.both.is_empty(), "{:?}", plan.both);
+    assert!(plan.files.is_empty(), "{:?}", plan.files);
+    cli.combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+/// A file here and a folder of that name there: no file is changed twice, but
+/// git cannot have both.
+#[tokio::test]
+async fn a_file_where_the_server_has_a_folder_stops_it() {
+    let (repo, cli) = diverged("thing", "thing/inside.txt").await;
+    let before = picture(&repo);
+    let plan = look(&cli).await;
+    assert!(!plan.both.is_empty());
+    let result = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await;
+    assert_eq!(code(result), "conflicts");
+    assert_eq!(picture(&repo), before);
+}
+
+#[tokio::test]
+async fn open_changes_in_a_file_that_comes_stop_it() {
+    for staged in [false, true] {
+        let (repo, cli) = diverged("mine.txt", "base.txt").await;
+        repo.write("base.txt", b"open work\n");
+        if staged {
+            repo.git(&["add", "base.txt"]);
+        }
+        let plan = look(&cli).await;
+        assert_eq!(plan.in_the_way, ["base.txt"]);
+        let before = picture(&repo);
+        let result = cli
+            .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+            .await;
+        assert_eq!(code(result), "would_overwrite");
+        assert_eq!(picture(&repo), before);
+        assert_eq!(
+            std::fs::read(repo.work.path().join("base.txt")).unwrap(),
+            b"open work\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ignored_file_in_the_way_is_not_overwritten() {
+    let (repo, cli) = diverged(".gitignore", "local.ini").await;
+    repo.write(".gitignore", b"*.ini\n");
+    repo.git(&["commit", "-am", "ignore"]);
+    repo.write("local.ini", b"mine\n");
+    let plan = look(&cli).await;
+    let before = picture(&repo);
+    let result = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await;
+    assert_eq!(code(result), "would_overwrite");
+    assert_eq!(picture(&repo), before);
+    assert_eq!(
+        std::fs::read(repo.work.path().join("local.ini")).unwrap(),
+        b"mine\n"
+    );
+}
+
+/// What was agreed to is what was shown.
+#[tokio::test]
+async fn it_does_nothing_when_a_side_moved_since_it_was_shown() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    let plan = look(&cli).await;
+    repo.commit_at("one more", 1_700_000_000);
+    let before = picture(&repo);
+    let result = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await;
+    assert_eq!(code(result), "invalid_input");
+    assert_eq!(picture(&repo), before);
+}
+
+#[tokio::test]
+async fn there_is_nothing_to_combine_when_one_side_is_ahead() {
+    let repo = TestRepo::new();
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    assert_eq!(code(cli.combine_preview(&cancel).await), "invalid_input");
+    repo.commit_at("mine", 1_700_000_000);
+    assert_eq!(code(cli.combine_preview(&cancel).await), "invalid_input");
+    repo.git(&["branch", "--unset-upstream"]);
+    assert_eq!(code(cli.combine_preview(&cancel).await), "no_upstream");
+    repo.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(code(cli.combine_preview(&cancel).await), "detached_head");
+}
+
+/// Without a name git makes no commit; that must show before a file changes.
+#[tokio::test]
+async fn an_unknown_identity_stops_it_before_anything_changed() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    repo.git(&["config", "--unset", "user.name"]);
+    repo.git(&["config", "--unset", "user.email"]);
+    repo.git(&["config", "user.useConfigOnly", "true"]);
+    let plan = look(&cli).await;
+    let before = picture(&repo);
+    let result = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await;
+    assert_eq!(code(result), "identity_unknown");
+    assert_eq!(picture(&repo), before);
+}
+
+/// A program that holds a file open: told like after a pull, with the files.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_is_open_elsewhere_is_named() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (repo, cli) = diverged("mine.txt", "base.txt").await;
+    let plan = look(&cli).await;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(repo.work.path().join("base.txt"))
+        .unwrap();
+    let error = cli
+        .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await
+        .unwrap_err();
+    drop(held);
+    assert_eq!(error.kind().as_str(), "files_in_use", "{error}");
+    assert!(error.to_string().contains("`base.txt`"), "{error}");
+    assert!(error.to_string().contains("did not move"), "{error}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), plan.ours);
+    // Closed: it goes through.
+    let plan = look(&cli).await;
+    cli.combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}

@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  CombineView,
   AffectedFile,
   ApiErrorData,
   AssetQuery,
@@ -24,8 +25,8 @@ import type {
   SettingKey,
   StatusView,
   ToolVersions,
-} from "./types";
   TypedMessage,
+} from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
 export class ApiError extends Error implements ApiErrorData {
@@ -147,6 +148,10 @@ export const deleteBranch = (name: string) => callRepo<null>("delete_branch", { 
 /** `fetch` command (named so it does not shadow the global `fetch`). */
 export const fetchRemote = () => callRepo<null>("fetch");
 export const pull = () => callRepo<null>("pull");
+/** What a combine will do; changes nothing. */
+export const combinePreview = () => callRepo<CombineView>("combine_preview");
+/** Joins the two commits of a preview. Pushes nothing. */
+export const combine = (ours: string, theirs: string) => callRepo<null>("combine", { ours, theirs });
 export const push = (branch: string, setUpstream = false) =>
   callRepo<null>("push", { branch, setUpstream });
 export const cancelNetwork = () => callRepo<null>("cancel_network");
@@ -159,13 +164,13 @@ export const historyPage = (skip: number, limit: number) =>
   callRepo<HistoryPage>("history_page", { skip, limit });
 /** Files commit `id` changed against its first parent. */
 export const commitFiles = (id: string) => callRepo<CommitFiles>("commit_files", { id });
+/** The message of commit `id` after its first line; empty when there is none. */
+export const commitDescription = (id: string) => callRepo<string>("commit_description", { id });
 export const commitFileDiff = (id: string, path: string, full = false) =>
   callRepo<FileDiff>("commit_file_diff", { id, path, full });
 
 // ---- assets ----------------------------------------------------------------
 
-/** The message of commit `id` after its first line; empty when there is none. */
-export const commitDescription = (id: string) => callRepo<string>("commit_description", { id });
 /** Brings the list of protected files up to date: slow the first time (a large repository), then quick. */
 export const loadAssets = () => callRepo<AssetsSummary>("load_assets");
 /** Rows `offset..offset + limit` (at most 500) of the filtered list; `facets` adds the filter counts. */
@@ -182,6 +187,10 @@ export const applyLargeRepoSettings = () => callRepo<null>("apply_large_repo_set
 export const getSetting = (key: SettingKey) => call<string | null>("get_setting", { key });
 export const setSetting = (key: SettingKey, value: string) => call<null>("set_setting", { key, value });
 
+/** The commit message kept for the repository at `root`; empty when there is none. */
+export const typedMessage = (root: string) => call<TypedMessage>("typed_message", { root });
+export const keepMessage = (root: string, message: TypedMessage) => call<null>("keep_message", { root, message });
+
 /** The title of the window. A page title alone does not reach it. */
 export function setWindowTitle(title: string): void {
   document.title = title;
@@ -189,10 +198,6 @@ export function setWindowTitle(title: string): void {
   // Only decoration: a failure is not worth a message.
   void getCurrentWindow().setTitle(title).catch(() => {});
 }
-/** The commit message kept for the repository at `root`; empty when there is none. */
-export const typedMessage = (root: string) => call<TypedMessage>("typed_message", { root });
-export const keepMessage = (root: string, message: TypedMessage) => call<null>("keep_message", { root, message });
-
 
 // ---- events and dialogs ----------------------------------------------------
 

@@ -140,11 +140,12 @@ describe("SyncButtons messages and worktree operations", () => {
       kind: "diverged",
       message: "hint: git rebase … fatal: Not possible to fast-forward, aborting.",
     });
+    failMock("combine_preview", { kind: "gix", message: "object not found" });
     const { getByRole } = render(SyncButtons);
     await fireEvent.click(getByRole("button", { name: "Pull" }));
     await waitFor(() =>
       expect(toasts.items.map((t) => t.message)).toContain(
-        "You and the server both have new commits, and Gate can't join them. Run `git pull --no-rebase` in a terminal, in this folder.",
+        "You and the server both have new commits, and Gate could not look at how to join them. Run `git pull --no-rebase` in a terminal, in this folder.",
       ),
     );
     expect(toasts.items.some((t) => /hint:|git rebase/.test(t.message))).toBe(false);

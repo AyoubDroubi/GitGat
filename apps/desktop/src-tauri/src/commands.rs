@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
-        branches::{self, BranchView, RemoteBranchView},
+        branches::{self, BranchView, CombineView, RemoteBranchView},
         changes::{self, LeftOut, StatusView},
         history::{self, HistoryPage},
         repo::{self, HeadView, RecentEntry, RepoSummary},
@@ -182,6 +182,24 @@ pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError>
 }
 
 #[tauri::command]
+pub async fn combine_preview(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<CombineView, ApiError> {
+    branches::combine_preview(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn combine(
+    state: State<'_, AppState>,
+    repo: u64,
+    ours: String,
+    theirs: String,
+) -> Result<(), ApiError> {
+    branches::combine(&state, repo, &ours, &theirs).await
+}
+
+#[tauri::command]
 pub async fn push(
     state: State<'_, AppState>,
     repo: u64,
@@ -224,6 +242,15 @@ pub async fn commit_files(
 }
 
 #[tauri::command]
+pub async fn commit_description(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<String, ApiError> {
+    history::description(&state, repo, &id).await
+}
+
+#[tauri::command]
 pub async fn commit_file_diff(
     state: State<'_, AppState>,
     repo: u64,
@@ -241,15 +268,6 @@ pub async fn load_assets(state: State<'_, AppState>, repo: u64) -> Result<Assets
 
 #[tauri::command]
 pub async fn assets_page(
-#[tauri::command]
-pub async fn commit_description(
-    state: State<'_, AppState>,
-    repo: u64,
-    id: String,
-) -> Result<String, ApiError> {
-    history::description(&state, repo, &id).await
-}
-
     state: State<'_, AppState>,
     repo: u64,
     query: AssetQuery,
@@ -295,31 +313,6 @@ pub async fn set_setting(
     settings::set_setting(&state, &key, &value).await
 }
 
-#[cfg(test)]
-mod tests {
-    /// Every command says which repository it is meant for, except those that
-    /// have nothing to do with the open one.
-    #[test]
-    fn commands_name_their_repository() {
-        const NONE: [&str; 8] = [
-            "open_repo",
-            "recent_repos",
-            "remove_recent",
-            "tool_versions",
-            "get_setting",
-            "set_setting",
-        ];
-        let source = include_str!("commands.rs").replace("\r\n", "\n");
-        let mut seen = 0;
-        for command in source.split("\n#[tauri::command]\npub async fn ").skip(1) {
-            let (head, _) = command.split_once(" {\n").unwrap();
-            let name = head.split('(').next().unwrap();
-            assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
-            seen += 1;
-        }
-        assert_eq!(seen, 35);
-    }
-}
 #[tauri::command]
 pub async fn typed_message(
     state: State<'_, AppState>,
@@ -337,5 +330,30 @@ pub async fn keep_message(
     settings::keep_message(&state, &root, message).await
 }
 
+#[cfg(test)]
+mod tests {
+    /// Every command says which repository it is meant for, except those that
+    /// have nothing to do with the open one.
+    #[test]
+    fn commands_name_their_repository() {
+        const NONE: [&str; 8] = [
+            "open_repo",
+            "recent_repos",
+            "remove_recent",
+            "tool_versions",
+            "get_setting",
+            "set_setting",
             "typed_message",
             "keep_message",
+        ];
+        let source = include_str!("commands.rs").replace("\r\n", "\n");
+        let mut seen = 0;
+        for command in source.split("\n#[tauri::command]\npub async fn ").skip(1) {
+            let (head, _) = command.split_once(" {\n").unwrap();
+            let name = head.split('(').next().unwrap();
+            assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
+            seen += 1;
+        }
+        assert_eq!(seen, 37);
+    }
+}

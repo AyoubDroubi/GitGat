@@ -1,0 +1,124 @@
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MOCK_ROOT, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../mock";
+import type { MockGitCase } from "../mock";
+import { route } from "../route.svelte";
+import { changes } from "../stores/changes.svelte";
+import { repo } from "../stores/repo.svelte";
+import { sync } from "../stores/sync.svelte";
+import { toasts } from "../stores/toast.svelte";
+import CombineDialog from "./CombineDialog.svelte";
+
+const called = (command: string) => mockCalls.filter((c) => c.command === command);
+const messages = () => toasts.items.map((t) => t.message);
+
+/** Opens the repository in `which` and pulls: both sides have new commits. */
+async function pulled(which: MockGitCase) {
+  resetMock();
+  toasts.clear();
+  mockGitCase(which);
+  await repo.open(MOCK_ROOT);
+  await repo.refreshHead();
+  await changes.refresh();
+  const { container } = render(CombineDialog);
+  const dialog = container.querySelector("dialog")!;
+  await sync.run("pull");
+  await waitFor(() => expect(dialog.open).toBe(true));
+  return { dialog, view: within(dialog) };
+}
+
+describe("Combine", () => {
+  beforeEach(() => route.go("history"));
+  afterEach(() => mockGitCase(null));
+
+  it("shows what will happen before anything is changed", async () => {
+    const { view } = await pulled("diverged");
+    expect(view.getByRole("heading", { name: "You and the server both have new commits" })).toBeTruthy();
+    expect(view.getByText(/Your 2 commits and the 3 from the server stay as they are\. Nothing is pushed\./)).toBeTruthy();
+    expect(view.getByText("3 commits come from the server")).toBeTruthy();
+    expect(view.getByText("fix(ai): archer keeps its distance")).toBeTruthy();
+    expect(view.getByText("5 files change")).toBeTruthy();
+    expect(view.getByText("None of them is a file that you changed.")).toBeTruthy();
+    expect(called("combine")).toHaveLength(0);
+    // The dialog is the answer: no error beside it.
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("lists all files when asked", async () => {
+    const { view } = await pulled("diverged");
+    expect(view.queryByText("Content/Maps/L_Spawn.umap")).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "and 3 more" }));
+    expect(view.getByText("Content/Maps/L_Spawn.umap")).toBeTruthy();
+  });
+
+  it("changes nothing on Cancel", async () => {
+    const { dialog, view } = await pulled("diverged");
+    await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+    expect(called("combine")).toHaveLength(0);
+  });
+
+  it("combines exactly what was shown, and says it is not pushed", async () => {
+    const { dialog, view } = await pulled("diverged");
+    await fireEvent.click(view.getByRole("button", { name: "Combine" }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+    expect(called("combine")[0].args).toMatchObject({ ours: "a".repeat(40), theirs: "b".repeat(40) });
+    expect(messages()).toContain("Combined with 3 commits from the server. Not pushed yet.");
+    await waitFor(() => expect(repo.head).toMatchObject({ ahead: 3, behind: 0 }));
+    expect(called("push")).toHaveLength(0);
+  });
+
+  it("starts only once, and other syncs wait", async () => {
+    const { dialog, view } = await pulled("diverged");
+    const release = holdMock("combine");
+    const button = view.getByRole("button", { name: "Combine" });
+    await fireEvent.click(button);
+    await fireEvent.click(button);
+    expect(sync.waiting).toBe("Wait until the combine is done");
+    expect(await sync.run("fetch")).toBe(false);
+    release();
+    await waitFor(() => expect(dialog.open).toBe(false));
+    expect(called("combine")).toHaveLength(1);
+    expect(sync.waiting).toBeNull();
+  });
+
+  it("does not offer it when a file was changed on both sides", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { view } = await pulled("diverged-both");
+    expect(view.getByRole("heading", { name: "Gate can't combine these" })).toBeTruthy();
+    expect(view.getByText("One file was changed by you and on the server. Gate did not change anything.")).toBeTruthy();
+    const row = view.getByText("Content/Maps/L_HeroLevel.umap").closest("li")!;
+    expect(row.textContent).toContain("you, and Omar Saleh");
+    expect(view.queryByRole("button", { name: "Combine" })).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^git merge origin\//));
+    vi.unstubAllGlobals();
+  });
+
+  it("asks to commit first when open changes are in the way, and shows them", async () => {
+    const { dialog, view } = await pulled("diverged-dirty");
+    expect(view.getByRole("heading", { name: "Commit one file first" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Combine" })).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "Show the file" }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+    expect(route.current).toBe("changes");
+    expect(changes.selected?.path).toBe(changes.view!.entries[0].path);
+  });
+
+  it("tells why when it fails, and closes", async () => {
+    const { dialog, view } = await pulled("diverged");
+    failMock("combine", { kind: "invalid_input", message: "there are newer commits than the ones shown; look at them first" });
+    await fireEvent.click(view.getByRole("button", { name: "Combine" }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+    expect(messages().join()).toContain("newer commits than the ones shown");
+    expect(messages().join()).not.toContain("Combined with");
+  });
+
+  it("is gone when another repository is opened", async () => {
+    const { dialog } = await pulled("diverged");
+    mockGitCase(null);
+    await repo.open(MOCK_ROOT);
+    await waitFor(() => expect(dialog.open).toBe(false));
+  });
+});

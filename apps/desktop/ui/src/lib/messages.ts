@@ -9,7 +9,7 @@ export const KIND_MESSAGE: Record<string, string> = {
   rejected_non_fast_forward: "The server has new commits. Pull first, then push again.",
   not_fully_merged: "This branch has commits that are not merged yet, so Gate keeps it: deleting it could lose them.",
   diverged:
-    "You and the server both have new commits, and Gate can't join them. Run `git pull --no-rebase` in a terminal, in this folder.",
+    "You and the server both have new commits, and Gate could not look at how to join them. Run `git pull --no-rebase` in a terminal, in this folder.",
   detached_head: "No branch is checked out, so there is nothing to pull into. Switch to a branch first.",
 };
 

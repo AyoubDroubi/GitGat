@@ -8,6 +8,7 @@ import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
+  CombineView,
   AssetQuery,
   AssetsPage,
   AssetsSummary,
@@ -30,8 +31,8 @@ import type {
   RepoSummary,
   StatusView,
   ToolVersions,
-} from "./types";
   TypedMessage,
+} from "./types";
 
 export const MOCK_ROOT = "D:\\Projects\\ShafaqGame";
 export const MOCK_TOOLS_ROOT = "D:\\Projects\\ShafaqTools";
@@ -66,9 +67,9 @@ interface MockState {
   generation: number;
   /** `get_setting` / `set_setting` store. */
   settings: Map<string, string>;
-  tools: ToolVersions;
   /** `typed_message` / `keep_message` store, by root. */
   messages: Map<string, TypedMessage>;
+  tools: ToolVersions;
 }
 
 function entry(
@@ -402,8 +403,8 @@ function fixture(): MockState {
     current: null,
     generation: 0,
     settings: new Map(),
-    tools: { git: "2.47.1.windows.1", gitLfs: "3.5.1" },
     messages: new Map(),
+    tools: { git: "2.47.1.windows.1", gitLfs: "3.5.1" },
   };
 }
 
@@ -547,9 +548,9 @@ const NO_REPOSITORY = new Set([
   "tool_versions",
   "get_setting",
   "set_setting",
-]);
   "typed_message",
   "keep_message",
+]);
 
 /** The last identity given out: like in the backend, never one twice. */
 let lastGeneration = 0;
@@ -835,7 +836,6 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return { files: clone(filesOf(r, id)), truncated: false } satisfies CommitFiles;
   },
 
-  commit_file_diff(args) {
   commit_description(args) {
     const r = repoOrFail();
     const id = str(args, "id");
@@ -843,6 +843,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return descriptions[r.history.find((c) => c.id === id)?.summary ?? ""] ?? "";
   },
 
+  commit_file_diff(args) {
     const r = repoOrFail();
     const id = str(args, "id");
     const path = str(args, "path");
@@ -946,6 +947,9 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const head = headBranch(r);
     if (!head) fail("detached_head", "HEAD is detached: no branch is checked out");
     const which = currentGitCase();
+    if (which?.startsWith("diverged") && head.behind > 0) {
+      fail("diverged", "Your branch and the remote have both changed. Fast-forward isn't possible.");
+    }
     if (which === "no-upstream") fail("no_upstream", `\`${head.name}\` has no upstream to pull from`);
     if (which === "pull-in-use" && head.behind > 0) {
       const left = leftOverOf(r);
@@ -968,6 +972,53 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         );
       }
     }
+    head.behind = 0;
+    return null;
+  },
+
+  combine_preview() {
+    const r = repoOrFail();
+    const head = headBranch(r);
+    if (!head) fail("detached_head", "HEAD is detached: no branch is checked out");
+    if (!head.upstream) fail("no_upstream", `\`${head.name}\` has no upstream to combine with`);
+    if (head.ahead === 0 || head.behind === 0) fail("invalid_input", "nothing to combine");
+    const which = currentGitCase();
+    const day = 86_400;
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      branch: head.name,
+      upstream: head.upstream,
+      ours: "a".repeat(40),
+      theirs: "b".repeat(40),
+      oursCount: head.ahead,
+      theirsCount: head.behind,
+      commits: [
+        { id: "1".repeat(40), summary: "fix(ai): archer keeps its distance", authorName: "Sara Haddad", time: now - day },
+        { id: "2".repeat(40), summary: "feat(audio): footsteps on stone", authorName: "Omar Saleh", time: now - 2 * day },
+        { id: "3".repeat(40), summary: "chore(level): move the spawn point", authorName: "Sara Haddad", time: now - 2 * day },
+      ].slice(0, head.behind),
+      files:
+        which === "diverged-both"
+          ? []
+          : [
+              "Content/Blueprints/AI/BP_Archer.uasset",
+              "Content/Audio/SC_StepsStone.uasset",
+              "Content/Audio/SC_StepsWood.uasset",
+              "Content/Maps/L_Spawn.umap",
+              r.entries[0]?.path ?? "Config/DefaultEngine.ini",
+            ],
+      both:
+        which === "diverged-both"
+          ? [{ path: "Content/Maps/L_HeroLevel.umap", authorName: "Omar Saleh", time: now - 2 * day }]
+          : [],
+      inTheWay: which === "diverged-dirty" && r.entries[0] ? [r.entries[0].path] : [],
+    } satisfies CombineView;
+  },
+
+  combine() {
+    const r = repoOrFail();
+    const head = headBranch(r)!;
+    head.ahead += 1;
     head.behind = 0;
     return null;
   },
@@ -1095,6 +1146,15 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     state.settings.set(key, value);
     return null;
   },
+
+  typed_message(args) {
+    return clone(state.messages.get(str(args, "root")) ?? { summary: "", description: "" }) satisfies TypedMessage;
+  },
+
+  keep_message(args) {
+    state.messages.set(str(args, "root"), clone(args!.message as TypedMessage));
+    return null;
+  },
 };
 
 /**
@@ -1134,6 +1194,9 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
  * - `unsupported`: ShafaqTools has SHA-256 ids and does not open.
  */
 export type MockGitCase =
+  | "diverged"
+  | "diverged-both"
+  | "diverged-dirty"
   | "detached"
   | "detached-commits"
   | "new"
@@ -1153,15 +1216,6 @@ let pullStopped = false;
 export function mockGitCase(which: MockGitCase | null): void {
   gitCase = which;
 }
-
-  typed_message(args) {
-    return clone(state.messages.get(str(args, "root")) ?? { summary: "", description: "" }) satisfies TypedMessage;
-  },
-
-  keep_message(args) {
-    state.messages.set(str(args, "root"), clone(args!.message as TypedMessage));
-    return null;
-  },
 
 function currentGitCase(): MockGitCase | null {
   return gitCase ?? (urlParam("git") as MockGitCase | null);
@@ -1201,6 +1255,9 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
     leaveBranch(null);
     r.summary.branch = "main";
     r.branches = [];
+  } else if (which?.startsWith("diverged")) {
+    const head = headBranch(r);
+    if (head) head.behind = 3;
   } else if (which === "conflicts") {
     const conflict = { conflicted: true, headOid: null, indexOid: null };
     r.entries.push(
@@ -1238,6 +1295,12 @@ function urlParam(name: string): string | null {
 const DELAY_MS = import.meta.env.MODE === "test" ? 0 : 40;
 
 /** Every call the mock got, in order (tests inspect and clear it). `repo`: which open it is meant for. */
+/** Descriptions of made-up commits by their title; the others have none. */
+const descriptions: Record<string, string> = {
+  "feat(level): hero door and lighting pass": "The door opens towards the stairs now.\n\n- warm light over the door\n- fewer shadows on the wall",
+  "Merge PR 142: Archer AI patrol routes": Array.from({ length: 12 }, (_, i) => `Route ${i + 1} walked in the editor`).join("\n"),
+};
+
 export const mockCalls: { command: string; args: Record<string, unknown>; repo?: number }[] = [];
 
 const holds = new Map<string, Promise<void>>();
@@ -1295,12 +1358,6 @@ export function holdMock(command: string): () => void {
 }
 
 /** Makes the next call of `command` reject with `error` (tests). */
-/** Descriptions of made-up commits by their title; the others have none. */
-const descriptions: Record<string, string> = {
-  "feat(level): hero door and lighting pass": "The door opens towards the stairs now.\n\n- warm light over the door\n- fewer shadows on the wall",
-  "Merge PR 142: Archer AI patrol routes": Array.from({ length: 12 }, (_, i) => `Route ${i + 1} walked in the editor`).join("\n"),
-};
-
 export function failMock(command: string, error: { kind: string; message: string }): void {
   failures.set(command, error);
 }

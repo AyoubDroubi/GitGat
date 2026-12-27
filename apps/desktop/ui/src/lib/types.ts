@@ -229,6 +229,25 @@ export interface CommitFiles {
   truncated: boolean;
 }
 
+/** What a combine will do (`combine_preview`). Nothing has changed yet. */
+export interface CombineView {
+  branch: string;
+  upstream: string;
+  /** The two commits this is about; `combine` wants them back. */
+  ours: string;
+  theirs: string;
+  oursCount: number;
+  theirsCount: number;
+  /** The newest commits that come, at most 50. */
+  commits: { id: string; summary: string; authorName: string; time: number }[];
+  /** Files that change in the folder. */
+  files: string[];
+  /** Changed on both sides: Gate does not combine then. */
+  both: { path: string; authorName: string; time: number }[];
+  /** Files with open changes that would have to change as well. */
+  inTheWay: string[];
+}
+
 export interface HistoryPage {
   rows: HistoryRow[];
   hasMore: boolean;

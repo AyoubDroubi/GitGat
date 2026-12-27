@@ -205,7 +205,7 @@ impl Record {
         let fields: Vec<&str> = text.split('\0').collect();
         let [
             HEADER,
-            operation @ ("switch" | "pull"),
+            operation @ ("switch" | "pull" | "combine"),
             from,
             to,
             files @ ..,
@@ -629,6 +629,7 @@ mod tests {
             Record::parse(text.as_bytes()).is_some()
         };
         assert!(parse(&["switch", &a, &a]));
+        assert!(parse(&["combine", &a, &a]));
         assert!(parse(&["pull", "", "", "p", &a, "-", &a]));
         for bad in ["--output=pwned", "-x", "HEAD", "-", "abc"] {
             assert!(!parse(&["switch", bad, &a]), "{bad}");

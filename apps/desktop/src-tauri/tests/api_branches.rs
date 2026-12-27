@@ -285,6 +285,33 @@ async fn diverged_pull_is_refused_not_merged() {
 }
 
 #[tokio::test]
+async fn a_combine_does_what_was_shown() {
+    let (repo, state) = opened().await;
+    let other = repo.clone_second();
+    other.write("theirs.txt", b"hi\n");
+    other.git(&["add", "--", "theirs.txt"]);
+    other.git(&["commit", "-m", "theirs"]);
+    other.git(&["push", "origin", "main"]);
+    repo.commit_at("mine", 1_700_000_500);
+    let id = state.current_generation();
+    branches::fetch(&state, id).await.unwrap();
+    let plan = branches::combine_preview(&state, id).await.unwrap();
+    assert_eq!(plan.files, ["theirs.txt"]);
+    let shown = serde_json::to_value(&plan).unwrap();
+    assert_eq!(shown["theirsCount"], 1);
+    assert_eq!(shown["inTheWay"], serde_json::json!([]));
+    assert_eq!(shown["commits"][0]["summary"], "theirs");
+    assert!(!repo.work.path().join("theirs.txt").exists());
+    branches::combine(&state, id, &plan.ours, &plan.theirs)
+        .await
+        .unwrap();
+    assert!(repo.work.path().join("theirs.txt").exists());
+    let list = branches::list(&state, id).await.unwrap();
+    let main = list.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!((main.ahead, main.behind), (2, 0));
+}
+
+#[tokio::test]
 async fn branch_operations_are_journaled() {
     let (_repo, state) = opened().await;
     let before = state.journal_len().unwrap();
@@ -1074,6 +1101,23 @@ async fn commit_files_and_their_diffs() {
     assert_eq!(bad.kind, "invalid_input");
 }
 
+#[tokio::test]
+async fn the_description_of_a_commit() {
+    let (repo, state) = opened().await;
+    repo.git(&["commit", "--allow-empty", "-m", "title\n\nfirst\nsecond"]);
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let generation = state.current_generation();
+    assert_eq!(
+        history::description(&state, generation, &id).await.unwrap(),
+        "first\nsecond"
+    );
+    assert!(
+        history::description(&state, generation, "HEAD")
+            .await
+            .is_err()
+    );
+}
+
 /// A commit or switch made outside the app (git CLI) changes the tips
 /// signature, so the UI refetches history from the top instead of appending
 /// pages at a stale offset; the branch list sees the new head.
@@ -1101,23 +1145,6 @@ async fn an_outside_commit_or_switch_changes_the_tips_signature() {
     let b = sig(&history::page(&state, state.current_generation(), 0, 10)
         .await
         .unwrap());
-#[tokio::test]
-async fn the_description_of_a_commit() {
-    let (repo, state) = opened().await;
-    repo.git(&["commit", "--allow-empty", "-m", "title\n\nfirst\nsecond"]);
-    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
-    let generation = state.current_generation();
-    assert_eq!(
-        history::description(&state, generation, &id).await.unwrap(),
-        "first\nsecond"
-    );
-    assert!(
-        history::description(&state, generation, "HEAD")
-            .await
-            .is_err()
-    );
-}
-
     assert_ne!(a, b, "an outside commit moves a tip");
 
     // Same commit, another branch checked out: only HEAD moves.

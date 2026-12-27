@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
+  import CombineDialog from "./lib/components/CombineDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
   import { route } from "./lib/route.svelte";
@@ -16,7 +17,6 @@
 
   let { runtimeMissing = api.runtimeMissing() }: { runtimeMissing?: boolean } = $props();
 
-  onMount(() => {
   /** The browser's own menu (Back, Refresh, Print) stays only where text can be edited or copied. */
   function onContextMenu(e: MouseEvent) {
     const inText = e.target instanceof Element && e.target.closest("input, textarea");
@@ -39,6 +39,7 @@
     if (!runtimeMissing) api.setWindowTitle(title);
   });
 
+  onMount(() => {
     if (runtimeMissing) return;
     const stopExternal = watchExternalChanges();
     void changes.startWatching();
@@ -60,9 +61,9 @@
   });
 </script>
 
-{#if runtimeMissing}
 <svelte:window oncontextmenu={onContextMenu} onkeydown={onKeydown} />
 
+{#if runtimeMissing}
   <div class="missing" role="alert">
     <div class="missing-card">
       <h1>Barrage Gate must run as the desktop app</h1>
@@ -91,6 +92,7 @@
     {/if}
   </main>
 </div>
+<CombineDialog />
 <Toast />
 {/if}
 

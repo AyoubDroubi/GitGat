@@ -100,7 +100,7 @@ pub(crate) fn left_by_earlier(operation: &str, files: Vec<AffectedFile>) -> GitE
 
 /// A command that replaces checked-out files by those of another commit.
 pub(crate) struct Update<'a> {
-    /// `switch` or `pull`; git's own name for it is `git <operation>`.
+    /// `switch`, `pull` or `combine`; git's own name for it is `git <operation>`.
     pub(crate) operation: &'static str,
     /// The branch that is checked out when it is done.
     pub(crate) branch: &'a str,
@@ -192,10 +192,12 @@ impl GitCli {
         let arrived = self.has_arrived(update, cancel).await?;
         let branch = update.branch;
         let state = match (arrived, update.operation) {
-            (true, "pull") => format!("`{branch}` is up to date now, but not every file here is."),
+            (true, "pull" | "combine") => {
+                format!("`{branch}` is up to date now, but not every file here is.")
+            }
             (true, _) => format!("`{branch}` is checked out now, but not every file is in place."),
-            (false, "pull") => format!(
-                "the pull stopped half way: `{branch}` did not move, but the folder is partly updated."
+            (false, operation @ ("pull" | "combine")) => format!(
+                "the {operation} stopped half way: `{branch}` did not move, but the folder is partly updated."
             ),
             (false, operation) => format!(
                 "the {operation} to `{branch}` stopped half way: the branch before is still checked out, but the folder is partly updated."
@@ -390,6 +392,21 @@ impl GitCli {
             }
         };
         self.start_file_watcher(cancel).await?;
+        let before = self.ready_for_update(cancel).await?;
+        if self.commit_of("HEAD", cancel).await?.is_none() {
+            self.refuse_ignored_in_the_way(target, &before, cancel)
+                .await?;
+        }
+        self.fast_forward("pull", branch, target, &before, cancel)
+            .await
+    }
+
+    /// The status before files are replaced. Fails while the rest of an earlier
+    /// operation is there that git would take for its own result.
+    pub(crate) async fn ready_for_update(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FileChange>, GitError> {
         let before = self.status(cancel).await?;
         let (record, left) = self.settle(&before, cancel).await?;
         // git takes a staged leftover for its own result, whatever the disk
@@ -421,15 +438,23 @@ impl GitCli {
                 None => {}
             }
         }
-        if self.commit_of("HEAD", cancel).await?.is_none() {
-            self.refuse_ignored_in_the_way(target, &before, cancel)
-                .await?;
-        }
+        Ok(before)
+    }
+
+    /// Moves `branch`, which is checked out, on to `target`.
+    pub(crate) async fn fast_forward(
+        &self,
+        operation: &'static str,
+        branch: &str,
+        target: &str,
+        before: &[FileChange],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         let update = Update {
-            operation: "pull",
+            operation,
             branch,
             to: Some(target),
-            before: &before,
+            before,
         };
         let merge = self
             .writing_command()
@@ -441,7 +466,7 @@ impl GitCli {
             ])
             .arg(target)
             // Hooks and the reflog see what a `git pull` shows them.
-            .env("GIT_REFLOG_ACTION", "pull --ff-only")
+            .env("GIT_REFLOG_ACTION", format!("{operation} --ff-only"))
             .timeout(LONG_OPERATION_TIMEOUT);
         self.update_files(&update, merge, cancel).await
     }
