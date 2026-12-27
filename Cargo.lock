@@ -208,6 +208,7 @@ dependencies = [
  "dunce",
  "ignore",
  "notify",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",

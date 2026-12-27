@@ -20,6 +20,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub enum StoreError {
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("file error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("path is not valid UTF-8: {0}")]
     NonUtf8Path(PathBuf),
     #[error("database schema version {found} is newer than supported version {supported}")]
@@ -70,6 +72,13 @@ pub struct TypedMessage {
     pub description: String,
 }
 
+/// Where the state of the database at `path` is kept before a migration away
+/// from schema `version`. A version of Barrage Gate that uses this schema can
+/// open it in place of `path`.
+pub fn backup_path(path: &Path, version: i64) -> PathBuf {
+    path.with_extension(format!("v{version}.db"))
+}
+
 /// The local metadata store.
 pub struct Store {
     conn: Connection,
@@ -89,23 +98,28 @@ fn utf8(path: &Path) -> Result<&str, StoreError> {
 }
 
 impl Store {
-    /// Open (creating if needed) the database at `path` and migrate it.
+    /// Open (creating if needed) the database at `path` and migrate it. Before
+    /// a migration its old state is copied to [`backup_path`].
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, Some(path))
     }
 
     /// Open a private in-memory database (tests, ephemeral use).
     pub fn open_in_memory() -> Result<Store, StoreError> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(mut conn: Connection) -> Result<Store, StoreError> {
+    fn init(mut conn: Connection, path: Option<&Path>) -> Result<Store, StoreError> {
         // Another program may be migrating, and a slow disk can take seconds.
         conn.busy_timeout(Duration::from_secs(30))?;
         // `journal_mode` returns the mode granted; never fail on a refusal.
         let journal_mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        if let Some(path) = path {
+            // Only a help for a way back: without it the app still starts.
+            let _ = migrations::back_up(&conn, path);
+        }
         migrations::run(&mut conn)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         Ok(Store { conn, journal_mode })

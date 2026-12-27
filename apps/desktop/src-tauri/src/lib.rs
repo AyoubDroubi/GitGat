@@ -7,9 +7,9 @@ pub mod state;
 pub mod watch;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use barrage_store::Store;
+use barrage_store::{Store, StoreError};
 use tauri::Manager;
 
 pub use state::AppState;
@@ -23,9 +23,12 @@ pub use state::AppState;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            app.manage(open_store(app)?);
-            Ok(())
+        .setup(|app| match open_store(app) {
+            Ok(state) => {
+                app.manage(state);
+                Ok(())
+            }
+            Err(e) => cannot_start(app, &e.to_string()),
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_repo,
@@ -82,8 +85,41 @@ pub fn run() {
 fn open_store(app: &tauri::App) -> Result<AppState, Box<dyn Error>> {
     let dir = store_dir(app.path().app_local_data_dir()?, cfg!(debug_assertions));
     std::fs::create_dir_all(&dir)?;
-    let store = Store::open(&dir.join("barrage-gate.db"))?;
+    let file = dir.join("barrage-gate.db");
+    let store = Store::open(&file).map_err(|e| not_opened(&file, &e))?;
     Ok(AppState::new(store))
+}
+
+/// Says why the data of the app could not be opened, and what helps.
+fn not_opened(file: &Path, e: &StoreError) -> String {
+    let file = file.display();
+    match e {
+        StoreError::SchemaTooNew { .. } => format!(
+            "A newer version of Barrage Gate has changed its recent repositories and settings, \
+             and this version cannot read them.\n\n\
+             Install the newest version. Your repositories are not affected.\n\n{file}"
+        ),
+        _ => format!(
+            "Barrage Gate could not open its recent repositories and settings: {e}\n\n\
+             Try again. If it stays, move the files whose names start with barrage-gate.db to \
+             another folder: Gate then starts without them. \
+             Your repositories are not affected.\n\n{file}"
+        ),
+    }
+}
+
+/// Without a message the program would end without a word: a release build has
+/// no console.
+fn cannot_start(app: &tauri::App, why: &str) -> ! {
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Barrage Gate cannot start")
+        .set_description(why)
+        .show();
+    std::process::exit(1)
 }
 
 /// A development build has a store of its own. It may be ahead of the installed
@@ -99,6 +135,24 @@ fn store_dir(app_data: PathBuf, development: bool) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_that_cannot_be_opened_is_named_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("barrage-gate.db");
+        std::fs::write(&file, b"this is not a database, and it is long enough").unwrap();
+        let error = Store::open(&file).err().unwrap();
+        let text = not_opened(&file, &error);
+        assert!(text.contains("not a database"), "{text}");
+        assert!(text.contains(&file.display().to_string()), "{text}");
+
+        let newer = StoreError::SchemaTooNew {
+            found: 9,
+            supported: 3,
+        };
+        let text = not_opened(&file, &newer);
+        assert!(text.contains("Install the newest version"), "{text}");
+    }
 
     #[test]
     fn a_development_build_leaves_the_store_of_the_installed_app_alone() {

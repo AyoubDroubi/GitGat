@@ -93,6 +93,7 @@ impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> Self {
         let kind = match e {
             StoreError::Sqlite(_) => "sqlite",
+            StoreError::Io(_) => "io",
             StoreError::NonUtf8Path(_) => "non_utf8_path",
             StoreError::SchemaTooNew { .. } => "schema_too_new",
         };

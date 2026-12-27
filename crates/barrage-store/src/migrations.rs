@@ -3,6 +3,9 @@
 //! Each entry in `MIGRATIONS` upgrades the schema by one version. The store
 //! holds Barrage Gate-only metadata: no tokens, no secrets, no shadow of Git state.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use rusqlite::{Connection, TransactionBehavior};
 
 pub(crate) const MIGRATIONS: &[&str] = &[
@@ -95,6 +98,34 @@ pub fn run(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn version(conn: &Connection) -> Result<i64, StoreError> {
+/// Copies the database to [`crate::backup_path`] when a migration is due. A copy
+/// made by SQLite, because most of the data can still be in the `-wal` file.
+pub fn back_up(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+    let found = version(conn)?;
+    if found == 0 || found >= MIGRATIONS.len() as i64 {
+        return Ok(());
+    }
+    // Written under a name of its own, so half a copy never looks like one, and
+    // nobody who opens the database at the same time takes it away.
+    static COPIES: AtomicU32 = AtomicU32::new(0);
+    let copy_number = COPIES.fetch_add(1, Ordering::Relaxed);
+    let part = path.with_extension(format!("{}-{copy_number}.part", std::process::id()));
+    let _ = std::fs::remove_file(&part);
+    let copied = copy(conn, &part, found, &crate::backup_path(path, found));
+    let _ = std::fs::remove_file(&part);
+    copied
+}
+
+fn copy(conn: &Connection, part: &Path, found: i64, target: &Path) -> Result<(), StoreError> {
+    conn.execute("VACUUM INTO ?1", [crate::utf8(part)?])?;
+    // Another program may have migrated in the meantime.
+    let is_old = version(&Connection::open(part)?)? == found;
+    if is_old {
+        std::fs::rename(part, target)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn version(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }

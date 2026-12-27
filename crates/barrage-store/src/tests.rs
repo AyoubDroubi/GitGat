@@ -229,6 +229,52 @@ fn a_database_of_0_1_1_keeps_recents_and_settings() {
 }
 
 #[test]
+fn the_old_state_is_kept_before_a_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    // Open while the copy is made, so its rows are still in the -wal file.
+    database_of_0_1_1(&db);
+    let other = Connection::open(&db).unwrap();
+    other
+        .execute("INSERT INTO settings VALUES ('late', 'x')", [])
+        .unwrap();
+    drop(Store::open(&db).unwrap());
+
+    let old = Connection::open(backup_path(&db, 1)).unwrap();
+    assert_eq!(migrations::version(&old).unwrap(), 1);
+    let settings: i64 = old
+        .query_row("SELECT count(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(settings, 2);
+    // The table of 0.1.1, which the migration replaces.
+    old.query_row("SELECT owner_name FROM lock_cache", [], |_| Ok(()))
+        .unwrap();
+}
+
+#[test]
+fn nothing_is_copied_without_a_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    drop(Store::open(&db).unwrap());
+    drop(Store::open(&db).unwrap());
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["g.db"]);
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_does_not_stop_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    database_of_0_1_1(&db);
+    std::fs::create_dir(backup_path(&db, 1)).unwrap();
+    std::fs::write(backup_path(&db, 1).join("x"), b"").unwrap();
+    assert_eq!(version(&Store::open(&db).unwrap()), 3);
+}
+
+#[test]
 fn two_programs_can_open_an_old_database_at_once() {
     let dir = tempfile::tempdir().unwrap();
     for round in 0..10 {
@@ -245,6 +291,8 @@ fn two_programs_can_open_an_old_database_at_once() {
                 assert_eq!(store.join().unwrap().unwrap(), 3);
             }
         });
+        let old = Connection::open(backup_path(&db, 1)).unwrap();
+        assert_eq!(migrations::version(&old).unwrap(), 1);
     }
 }
 
