@@ -13,7 +13,7 @@ use crate::{
         changes::{self, LeftOut, StatusView},
         history::{self, HistoryPage},
         repo::{self, HeadView, RecentEntry, RepoSummary},
-        settings::{self, LockRules, ToolVersions},
+        settings::{self, LockRules, ToolVersions, TypedMessage},
     },
     error::ApiError,
     state::AppState,
@@ -292,7 +292,7 @@ mod tests {
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 6] = [
+        const NONE: [&str; 8] = [
             "open_repo",
             "recent_repos",
             "remove_recent",
@@ -308,6 +308,25 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 32);
+        assert_eq!(seen, 34);
     }
 }
+#[tauri::command]
+pub async fn typed_message(
+    state: State<'_, AppState>,
+    root: String,
+) -> Result<TypedMessage, ApiError> {
+    settings::typed_message(&state, &root).await
+}
+
+#[tauri::command]
+pub async fn keep_message(
+    state: State<'_, AppState>,
+    root: String,
+    message: TypedMessage,
+) -> Result<(), ApiError> {
+    settings::keep_message(&state, &root, message).await
+}
+
+            "typed_message",
+            "keep_message",

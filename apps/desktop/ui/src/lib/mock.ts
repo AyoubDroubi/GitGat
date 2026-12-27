@@ -31,6 +31,7 @@ import type {
   StatusView,
   ToolVersions,
 } from "./types";
+  TypedMessage,
 
 export const MOCK_ROOT = "D:\\Projects\\ShafaqGame";
 export const MOCK_TOOLS_ROOT = "D:\\Projects\\ShafaqTools";
@@ -66,6 +67,8 @@ interface MockState {
   /** `get_setting` / `set_setting` store. */
   settings: Map<string, string>;
   tools: ToolVersions;
+  /** `typed_message` / `keep_message` store, by root. */
+  messages: Map<string, TypedMessage>;
 }
 
 function entry(
@@ -400,6 +403,7 @@ function fixture(): MockState {
     generation: 0,
     settings: new Map(),
     tools: { git: "2.47.1.windows.1", gitLfs: "3.5.1" },
+    messages: new Map(),
   };
 }
 
@@ -544,6 +548,8 @@ const NO_REPOSITORY = new Set([
   "get_setting",
   "set_setting",
 ]);
+  "typed_message",
+  "keep_message",
 
 /** The last identity given out: like in the backend, never one twice. */
 let lastGeneration = 0;
@@ -1140,6 +1146,15 @@ let pullStopped = false;
 export function mockGitCase(which: MockGitCase | null): void {
   gitCase = which;
 }
+
+  typed_message(args) {
+    return clone(state.messages.get(str(args, "root")) ?? { summary: "", description: "" }) satisfies TypedMessage;
+  },
+
+  keep_message(args) {
+    state.messages.set(str(args, "root"), clone(args!.message as TypedMessage));
+    return null;
+  },
 
 function currentGitCase(): MockGitCase | null {
   return gitCase ?? (urlParam("git") as MockGitCase | null);

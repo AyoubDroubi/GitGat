@@ -25,6 +25,7 @@ import type {
   StatusView,
   ToolVersions,
 } from "./types";
+  TypedMessage,
 
 /** Every rejected call throws this. `message` is safe to show. */
 export class ApiError extends Error implements ApiErrorData {
@@ -186,6 +187,10 @@ export function setWindowTitle(title: string): void {
   // Only decoration: a failure is not worth a message.
   void getCurrentWindow().setTitle(title).catch(() => {});
 }
+/** The commit message kept for the repository at `root`; empty when there is none. */
+export const typedMessage = (root: string) => call<TypedMessage>("typed_message", { root });
+export const keepMessage = (root: string, message: TypedMessage) => call<null>("keep_message", { root, message });
+
 
 // ---- events and dialogs ----------------------------------------------------
 

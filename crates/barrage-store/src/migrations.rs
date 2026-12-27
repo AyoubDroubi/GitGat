@@ -58,6 +58,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         address   TEXT NOT NULL,
         repo_id   TEXT
      );",
+    // v3: the commit message that is being written, gone with its repository.
+    "CREATE TABLE typed_message (
+        path        TEXT PRIMARY KEY NOT NULL
+                    REFERENCES recent_repos(path) ON DELETE CASCADE,
+        summary     TEXT NOT NULL,
+        description TEXT NOT NULL
+     );",
 ];
 
 use crate::StoreError;

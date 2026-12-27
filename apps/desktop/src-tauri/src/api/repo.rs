@@ -26,7 +26,7 @@ const JOURNAL_RETENTION_DAYS: u32 = 90;
 /// Recents shown in the UI.
 const RECENTS_SHOWN: usize = 20;
 /// Recents scanned when looking for an equivalent spelling of a path.
-const RECENTS_SCANNED: usize = 500;
+pub(crate) const RECENTS_SCANNED: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +95,7 @@ fn folder_name(path: &Path) -> String {
 }
 
 /// Same folder under another spelling: case-insensitive on Windows.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         display(a).to_lowercase() == display(b).to_lowercase()
     } else {

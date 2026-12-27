@@ -63,6 +63,13 @@ pub struct KeeperLink {
     pub repo_id: Option<String>,
 }
 
+/// A commit message that is being written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypedMessage {
+    pub summary: String,
+    pub description: String,
+}
+
 /// The local metadata store.
 pub struct Store {
     conn: Connection,
@@ -163,6 +170,43 @@ impl Store {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// The message kept for the recent repository `path`.
+    pub fn typed_message(&self, path: &Path) -> Result<Option<TypedMessage>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT summary, description FROM typed_message WHERE path = ?1",
+                params![utf8(path)?],
+                |r| {
+                    Ok(TypedMessage {
+                        summary: r.get(0)?,
+                        description: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keeps the message for the recent repository `path`; an empty one is
+    /// forgotten. `false` when `path` is no recent repository.
+    pub fn keep_message(&self, path: &Path, message: &TypedMessage) -> Result<bool, StoreError> {
+        if *message == TypedMessage::default() {
+            self.conn.execute(
+                "DELETE FROM typed_message WHERE path = ?1",
+                params![utf8(path)?],
+            )?;
+            return Ok(true);
+        }
+        let kept = self.conn.execute(
+            "INSERT INTO typed_message (path, summary, description)
+             SELECT path, ?2, ?3 FROM recent_repos WHERE path = ?1
+             ON CONFLICT(path) DO UPDATE SET
+                summary = excluded.summary, description = excluded.description",
+            params![utf8(path)?, message.summary, message.description],
+        )?;
+        Ok(kept > 0)
     }
 
     /// Append to the operation journal; returns the new entry id.

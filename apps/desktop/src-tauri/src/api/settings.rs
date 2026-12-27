@@ -2,16 +2,20 @@
 //! default branch, tool versions, large-repository settings and the small set
 //! of application settings the UI may persist.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use barrage_git::OperationSlot::Worktree;
 pub use barrage_lfs::LockRules;
 use barrage_process::{CommandSpec, run};
-use serde::Serialize;
+use barrage_store::{Store, StoreError};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    api::{changes::journal, repo::join_error},
+    api::{
+        changes::journal,
+        repo::{RECENTS_SCANNED, join_error, same_path},
+    },
     error::ApiError,
     state::AppState,
 };
@@ -71,6 +75,74 @@ pub async fn set_setting(state: &AppState, key: &str, value: &str) -> Result<(),
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .set_setting(&key, &value)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(())
+}
+
+/// The commit message that is being written, kept over a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedMessage {
+    pub summary: String,
+    pub description: String,
+}
+
+/// More than anybody types; what is longer stays in the window only.
+const LONGEST_MESSAGE: usize = 1024 * 1024;
+
+/// The spelling under which the recent repository `root` is stored.
+fn recent_path(store: &Store, root: &Path) -> Result<Option<PathBuf>, StoreError> {
+    let recents = store.recents(RECENTS_SCANNED)?;
+    Ok(recents
+        .into_iter()
+        .map(|r| r.path)
+        .find(|path| same_path(path, root)))
+}
+
+/// The message kept for `root`; empty when there is none.
+pub async fn typed_message(state: &AppState, root: &str) -> Result<TypedMessage, ApiError> {
+    let store = state.store();
+    let root = PathBuf::from(root);
+    let kept = tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        match recent_path(&store, &root)? {
+            Some(path) => store.typed_message(&path),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(join_error)??;
+    let kept = kept.unwrap_or_default();
+    Ok(TypedMessage {
+        summary: kept.summary,
+        description: kept.description,
+    })
+}
+
+/// Keeps the message for `root`, in the local database only: it never goes
+/// to the journal or a log. `root` need not be open any more, but must be a
+/// recent repository; for others nothing is kept.
+pub async fn keep_message(
+    state: &AppState,
+    root: &str,
+    message: TypedMessage,
+) -> Result<(), ApiError> {
+    if message.summary.len() + message.description.len() > LONGEST_MESSAGE {
+        return Err(ApiError::invalid_input("the message is too long to keep"));
+    }
+    let store = state.store();
+    let root = PathBuf::from(root);
+    tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(path) = recent_path(&store, &root)? {
+            let message = barrage_store::TypedMessage {
+                summary: message.summary,
+                description: message.description,
+            };
+            store.keep_message(&path, &message)?;
+        }
+        Ok::<(), StoreError>(())
     })
     .await
     .map_err(join_error)??;

@@ -391,3 +391,9 @@ export interface ToolVersions {
 /** Keys the backend accepts in `get_setting` / `set_setting`. */
 export type SettingKey = "theme";
 export type Theme = "dark" | "light";
+
+/** A commit message that is being written. */
+export interface TypedMessage {
+  summary: string;
+  description: string;
+}

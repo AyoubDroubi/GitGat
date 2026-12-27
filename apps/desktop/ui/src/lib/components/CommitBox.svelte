@@ -60,6 +60,7 @@
 <form
   class="box"
   aria-label="Commit"
+  oninput={() => draft.typed()}
   onsubmit={(e) => {
     e.preventDefault();
     void submit();
@@ -122,13 +123,13 @@
   textarea::placeholder {
     color: var(--fg-2);
   }
-  .commit {
   /* A short window needs the height for the list. */
   @media (max-height: 760px) {
     textarea:not(:focus) {
       height: calc(1lh + 20px);
     }
   }
+  .commit {
     background: var(--grad-volt) border-box;
     border: 0;
     border-radius: var(--r-sm);

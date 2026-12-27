@@ -167,6 +167,43 @@ async fn only_allowlisted_keys_and_values_are_accepted() {
     assert_eq!(err.kind, "invalid_input");
 }
 
+// ------------------------------------------------------- the typed message
+
+#[tokio::test]
+async fn a_typed_message_is_kept_for_a_repository_that_was_opened() {
+    let repo = TestRepo::new();
+    let state = state_for(&repo);
+    let half = settings::TypedMessage {
+        summary: "half".into(),
+        description: "why".into(),
+    };
+    // Nothing is kept for a folder that was never opened here.
+    settings::keep_message(&state, &path_str(&repo), half.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        settings::typed_message(&state, &path_str(&repo))
+            .await
+            .unwrap(),
+        settings::TypedMessage::default()
+    );
+    let root = repo::open(&state, &path_str(&repo)).await.unwrap().root;
+    settings::keep_message(&state, &root, half.clone())
+        .await
+        .unwrap();
+    assert_eq!(settings::typed_message(&state, &root).await.unwrap(), half);
+
+    let huge = settings::TypedMessage {
+        summary: String::new(),
+        description: "x".repeat(2 * 1024 * 1024),
+    };
+    let err = settings::keep_message(&state, &root, huge)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "invalid_input");
+    assert_eq!(settings::typed_message(&state, &root).await.unwrap(), half);
+}
+
 // ------------------------------------------------------- tools and config
 
 fn git_config(repo: &TestRepo, key: &str) -> String {

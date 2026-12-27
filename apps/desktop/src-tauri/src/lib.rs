@@ -63,6 +63,8 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");
+            commands::typed_message,
+            commands::keep_message,
 }
 
 /// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or

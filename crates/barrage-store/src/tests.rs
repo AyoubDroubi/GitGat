@@ -29,12 +29,12 @@ fn migrations_set_user_version_and_do_not_rerun() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("g.db");
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 2);
+    assert_eq!(version(&s), 3);
     s.set_setting("k", "v").unwrap();
     drop(s);
     // Reopen: a re-run of `CREATE TABLE` would fail; data must survive.
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 2);
+    assert_eq!(version(&s), 3);
     assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
 }
 
@@ -100,6 +100,44 @@ fn settings_round_trip_and_overwrite() {
     s.set_setting("theme", "dark").unwrap();
     s.set_setting("theme", "light").unwrap();
     assert_eq!(s.get_setting("theme").unwrap().as_deref(), Some("light"));
+}
+
+#[test]
+fn a_typed_message_is_kept_for_each_repository() {
+    let s = Store::open_in_memory().unwrap();
+    let (game, tools) = (Path::new("C:/game"), Path::new("C:/tools"));
+    s.touch_recent(game).unwrap();
+    s.touch_recent(tools).unwrap();
+    assert_eq!(s.typed_message(game).unwrap(), None);
+    let half = TypedMessage {
+        summary: "نصف رسالة".into(),
+        description: "why".into(),
+    };
+    assert!(s.keep_message(game, &half).unwrap());
+    assert_eq!(s.typed_message(game).unwrap(), Some(half));
+    assert_eq!(s.typed_message(tools).unwrap(), None);
+    // Opening it again keeps the text.
+    s.touch_recent(game).unwrap();
+    assert!(s.typed_message(game).unwrap().is_some());
+    // An empty one leaves nothing behind.
+    s.keep_message(game, &TypedMessage::default()).unwrap();
+    assert_eq!(s.typed_message(game).unwrap(), None);
+}
+
+#[test]
+fn a_forgotten_repository_leaves_no_message() {
+    let s = Store::open_in_memory().unwrap();
+    let game = Path::new("C:/game");
+    let half = TypedMessage {
+        summary: "half".into(),
+        description: String::new(),
+    };
+    assert!(!s.keep_message(game, &half).unwrap(), "never opened");
+    s.touch_recent(game).unwrap();
+    s.keep_message(game, &half).unwrap();
+    s.remove_recent(game).unwrap();
+    s.touch_recent(game).unwrap();
+    assert_eq!(s.typed_message(game).unwrap(), None);
 }
 
 #[test]
@@ -204,7 +242,7 @@ fn two_programs_can_open_an_old_database_at_once() {
             };
             let opened: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
             for store in opened {
-                assert_eq!(store.join().unwrap().unwrap(), 2);
+                assert_eq!(store.join().unwrap().unwrap(), 3);
             }
         });
     }
@@ -333,7 +371,7 @@ fn newer_schema_is_refused() {
         Store::open(&db),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 2
+            supported: 3
         })
     ));
 }
