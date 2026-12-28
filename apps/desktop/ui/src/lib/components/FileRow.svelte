@@ -100,6 +100,7 @@
     data-row-button
     aria-current={selected ? "true" : undefined}
     onclick={onselect}
+    ondblclick={() => !disabledReason && ontoggle()}
     {onkeydown}
     {onkeyup}
   >

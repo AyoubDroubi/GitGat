@@ -46,6 +46,19 @@ describe("FileRow", () => {
     expect(props.ontoggle).toHaveBeenCalledTimes(1);
   });
 
+  it("toggles on a double click, but not while staging is blocked", async () => {
+    const props = base({ path: "Config/DefaultEngine.ini", status: "M" });
+    const { getByRole, rerender } = render(FileRow, props);
+    await fireEvent.dblClick(getByRole("button", { name: /DefaultEngine\.ini/ }));
+    expect(props.ontoggle).toHaveBeenCalledTimes(1);
+    // The box counts its clicks itself.
+    await fireEvent.dblClick(getByRole("checkbox"));
+    expect(props.ontoggle).toHaveBeenCalledTimes(1);
+    await rerender({ ...props, disabledReason: "Locked by Sara" });
+    await fireEvent.dblClick(getByRole("button", { name: /DefaultEngine\.ini/ }));
+    expect(props.ontoggle).toHaveBeenCalledTimes(1);
+  });
+
   it("disables the checkbox with the reason as its label", () => {
     const { getByRole } = render(
       FileRow,
