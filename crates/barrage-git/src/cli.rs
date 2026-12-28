@@ -16,6 +16,7 @@ use crate::{
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     kind::is_too_long,
     porcelain::{Status, parse_status},
+    restaged::Entries,
     selection::{Selection, renamed_from},
     update::{Update, blocked_files, left_by_earlier, name_files},
 };
@@ -472,17 +473,18 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> Result<Vec<RepoPath>, GitError> {
-        self.interruptible("stage", self.stage_impl(paths, cancel))
-            .await
+        Ok(self.stage_again(paths, cancel).await?.0)
     }
 
-    async fn stage_impl(
+    /// Also returns the index entries, from before, of files that were staged
+    /// and changed again: staging them replaces a version of its own.
+    pub(crate) async fn stage_impl(
         &self,
         paths: &[RepoPath],
         cancel: &CancellationToken,
-    ) -> Result<Vec<RepoPath>, GitError> {
+    ) -> Result<(Vec<RepoPath>, Entries), GitError> {
         if paths.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Entries::new()));
         }
         if let Some(path) = paths
             .iter()
@@ -534,6 +536,13 @@ impl GitCli {
         )
         .await?;
         self.settle(&changes, cancel).await?;
+        let twice: Vec<RepoPath> = changes
+            .iter()
+            .filter(|c| c.staged.is_some() && c.unstaged.is_some() && c.index_oid.is_some())
+            .filter(|c| selection.covers(&c.path))
+            .map(|c| c.path.clone())
+            .collect();
+        let before = self.index_entries(&twice, cancel).await?;
         let named = selection.spelled_as(changes.iter().map(|c| &c.path));
         self.run_with_paths(&["add"], &named.map_err(bad_path)?, cancel)
             .await?;
@@ -547,12 +556,13 @@ impl GitCli {
                 !now.conflicted && (now.unstaged.is_none() || now.index_oid != before.index_oid)
             })
         };
-        Ok(selection
+        let staged = selection
             .pick(&changes, |c| c.unstaged.is_some() || c.conflicted)
             .into_iter()
             .filter(|c| is_staged(c))
             .map(|c| c.path.clone())
-            .collect())
+            .collect();
+        Ok((staged, before))
     }
 
     /// `true` only if HEAD is a symbolic ref to a branch that does not exist yet.

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_git::{
     AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError,
-    OperationSlot::Worktree, Unfinished,
+    OperationSlot::Worktree, Replaced, Unfinished,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -264,11 +264,27 @@ fn is_folder(root: &std::path::Path, path: &RepoPath) -> bool {
 }
 
 /// Stages the named files. Naming a conflicted file marks it as resolved.
-pub async fn stage(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+/// Returns the staged versions that this replaced, for [`undo_stage`].
+pub async fn stage(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<Vec<Replaced>, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let paths = parse_paths(&paths)?;
-    repo.git.stage(&paths, &repo.cancel).await?;
-    Ok(())
+    Ok(repo.git.stage_again(&paths, &repo.cancel).await?.1)
+}
+
+/// Stages the versions again that a `stage` replaced; the folder is left
+/// alone. Returns the files that have another staged version by now.
+pub async fn undo_stage(
+    state: &AppState,
+    repo: u64,
+    files: Vec<Replaced>,
+) -> Result<Vec<String>, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
+    let left = repo.git.undo_stage(&files, &repo.cancel).await?;
+    Ok(left.iter().map(|p| p.as_str().to_owned()).collect())
 }
 
 /// The files a switch or pull that did not finish left, by path. None if that
@@ -295,6 +311,8 @@ pub struct LeftOut {
     /// Files a switch or pull that did not finish left: committing them would
     /// undo or repeat somebody's work.
     pub left_over: Vec<String>,
+    /// Staged versions that this replaced, for [`undo_stage`].
+    pub replaced: Vec<Replaced>,
 }
 
 /// Stages `paths` ("Stage all") except files with conflicts, nested
@@ -332,7 +350,7 @@ pub async fn stage_all(
         list.push(path.as_str().to_owned());
         false
     });
-    repo.git.stage(&paths, &repo.cancel).await?;
+    left_out.replaced = repo.git.stage_again(&paths, &repo.cancel).await?.1;
     Ok(left_out)
 }
 

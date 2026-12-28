@@ -3,7 +3,7 @@
 //! Argument names are camelCase on the JS side (`maxLines`); Tauri maps them
 //! to the snake_case parameters here.
 
-use barrage_git::{CommitFiles, FileDiff};
+use barrage_git::{CommitFiles, FileDiff, Replaced};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -69,8 +69,17 @@ pub async fn stage_paths(
     state: State<'_, AppState>,
     repo: u64,
     paths: Vec<String>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<Replaced>, ApiError> {
     changes::stage(&state, repo, paths).await
+}
+
+#[tauri::command]
+pub async fn undo_stage(
+    state: State<'_, AppState>,
+    repo: u64,
+    files: Vec<Replaced>,
+) -> Result<Vec<String>, ApiError> {
+    changes::undo_stage(&state, repo, files).await
 }
 
 #[tauri::command]
