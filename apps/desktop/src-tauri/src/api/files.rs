@@ -1,17 +1,25 @@
 //! Repository files: `.gitignore` and the other standard files, and what the
 //! ignore rules do. Nothing here commits; only [`stop_tracking`] stages.
 
-use barrage_core::RepoPath;
+use std::path::PathBuf;
+
+use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{
     OperationSlot::Worktree,
-    standard::{self, FileState, IgnoreKind, Licence, StandardFile, UnrealChoice, WriteError},
+    standard::{
+        self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, StandardFile, UnrealChoice,
+        WriteError,
+    },
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{changes::journal, repo::join_error},
+    api::{
+        changes::{journal, parse_paths},
+        repo::join_error,
+    },
     error::ApiError,
-    state::AppState,
+    state::{AppState, OpenRepo},
 };
 
 /// How many paths of a preview cross to the UI. The rules of an Unreal project
@@ -306,6 +314,142 @@ pub async fn undo_add_rules(state: &AppState, repo: u64, added: String) -> Resul
     result
 }
 
+/// Which files the menu of a new file ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IgnoreTarget {
+    File,
+    /// All with the same ending.
+    Kind,
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoredView {
+    pub rules: Vec<String>,
+    /// These two go back to [`undo_ignore`].
+    pub added: String,
+    pub created: bool,
+    /// The rule that still shows one of the files, a `!` line in most cases.
+    pub shown_by: Option<RuleView>,
+}
+
+fn rules_file(repo: &OpenRepo, only_here: bool) -> PathBuf {
+    if only_here {
+        repo.git.own_ignore_file()
+    } else {
+        repo.root.join(StandardFile::GitIgnore.name())
+    }
+}
+
+/// Ignores new files: in the `.gitignore`, or with `only_here` in the list that
+/// stays on this computer. Stages nothing.
+pub async fn ignore(
+    state: &AppState,
+    repo: u64,
+    paths: &[String],
+    target: IgnoreTarget,
+    only_here: bool,
+) -> Result<IgnoredView, ApiError> {
+    let paths = parse_paths(paths)?;
+    let what = match target {
+        IgnoreTarget::File => IgnoreWhat::File,
+        IgnoreTarget::Kind => IgnoreWhat::Kind,
+        IgnoreTarget::Folder => IgnoreWhat::Folder,
+    };
+    let rules = standard::rules_for(what, &paths)
+        .filter(|rules| !rules.is_empty())
+        .ok_or_else(|| ApiError::invalid_input("there is no such rule for this file"))?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    // A rule does nothing for a file that Git holds.
+    let before = repo.git.status(&repo.cancel).await?;
+    let is_new = |path: &RepoPath| {
+        before
+            .iter()
+            .any(|c| c.path == *path && c.unstaged == Some(ChangeKind::Untracked))
+    };
+    if let Some(path) = paths.iter().find(|path| !is_new(path)) {
+        let message = format!("only a new file can be ignored, and `{path}` is not one");
+        return Err(ApiError::invalid_input(message));
+    }
+    let (file, wanted) = (rules_file(&repo, only_here), rules.clone());
+    let result = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &wanted))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(rules_name(only_here), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(
+        state,
+        &repo,
+        "ignore",
+        rules_name(only_here).into(),
+        outcome,
+    )
+    .await;
+    let added = result?;
+    // Git's own answer. The rules are written: a failure here must not hide that.
+    let now = repo.git.status(&repo.cancel).await.unwrap_or_default();
+    let still = paths
+        .iter()
+        .find(|path| now.iter().any(|c| c.path == **path));
+    let shown_by = match still {
+        Some(path) => repo.git.why_ignored(path, &repo.cancel).await.ok(),
+        None => None,
+    };
+    Ok(IgnoredView {
+        rules,
+        added: added.text,
+        created: added.created,
+        shown_by: shown_by.and_then(|reason| reason.rule).map(Into::into),
+    })
+}
+
+fn rules_name(only_here: bool) -> &'static str {
+    if only_here {
+        ".git/info/exclude"
+    } else {
+        ".gitignore"
+    }
+}
+
+/// Takes [`ignore`] back, only while the file still ends with `added`.
+pub async fn undo_ignore(
+    state: &AppState,
+    repo: u64,
+    added: String,
+    created: bool,
+    only_here: bool,
+) -> Result<(), ApiError> {
+    if added.is_empty() {
+        return Err(ApiError::invalid_input("nothing was added"));
+    }
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let file = rules_file(&repo, only_here);
+    let added = AddedRules {
+        text: added,
+        created,
+    };
+    let result = tokio::task::spawn_blocking(move || standard::undo_ignore_in(&file, &added))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(rules_name(only_here), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    journal(
+        state,
+        &repo,
+        "undo_ignore",
+        rules_name(only_here).into(),
+        outcome,
+    )
+    .await;
+    result
+}
+
 /// Whether the last action can still be taken back: the file says what was
 /// written (with `added`: ends with it), and that is not committed. Read-only.
 pub async fn can_undo(
@@ -415,18 +559,24 @@ pub async fn preview(state: &AppState, repo: u64, text: &str) -> Result<PreviewV
     })
 }
 
+impl From<barrage_git::IgnoreRule> for RuleView {
+    fn from(rule: barrage_git::IgnoreRule) -> Self {
+        RuleView {
+            ignores: rule.ignores(),
+            source: rule.source,
+            line: rule.line,
+            pattern: rule.pattern,
+        }
+    }
+}
+
 /// Which rule decides about a file or folder. Read-only.
 pub async fn why(state: &AppState, repo: u64, path: &str) -> Result<ReasonView, ApiError> {
     let repo = state.repo(repo).await?;
     let path = RepoPath::parse(path)?;
     let reason = repo.git.why_ignored(&path, &repo.cancel).await?;
     Ok(ReasonView {
-        rule: reason.rule.map(|rule| RuleView {
-            ignores: rule.ignores(),
-            source: rule.source,
-            line: rule.line,
-            pattern: rule.pattern,
-        }),
+        rule: reason.rule.map(Into::into),
         tracked: reason.tracked,
     })
 }

@@ -286,3 +286,101 @@ async fn a_staged_file_with_a_password_is_named_but_its_content_is_not() {
         json!([{"path": ".env", "secret": "name", "line": null}])
     );
 }
+
+/// The paths that a status lists.
+async fn shown(state: &AppState, id: u64) -> String {
+    let view = changes::status(state, id).await.unwrap();
+    serde_json::to_string(&view).unwrap()
+}
+
+#[tokio::test]
+async fn a_new_file_is_ignored_from_its_menu_and_shown_again() {
+    let (repo, state, id) = opened().await;
+    repo.write("Docs/a [draft].md", b"a");
+    repo.write("Docs/b.md", b"b");
+    let path = || vec!["Docs/a [draft].md".to_owned()];
+    let rules = repo.work.path().join(".gitignore");
+    for (target, rule, hides_b) in [
+        (files::IgnoreTarget::File, "/Docs/a \\[draft\\].md", false),
+        (files::IgnoreTarget::Kind, "*.md", true),
+        (files::IgnoreTarget::Folder, "/Docs/", true),
+    ] {
+        let done = files::ignore(&state, id, &path(), target, false)
+            .await
+            .unwrap();
+        assert_eq!(done.rules, [rule]);
+        assert!(done.created && done.shown_by.is_none(), "{rule}");
+        let now = shown(&state, id).await;
+        assert!(!now.contains("draft"), "{rule}");
+        assert_eq!(now.contains("b.md"), !hides_b, "{rule}");
+        files::undo_ignore(&state, id, done.added, true, false)
+            .await
+            .unwrap();
+        // It was not there before.
+        assert!(!rules.exists());
+        assert!(shown(&state, id).await.contains("draft"));
+    }
+}
+
+#[tokio::test]
+async fn a_rule_only_for_this_computer_changes_no_file_of_the_repository() {
+    let (repo, state, id) = opened().await;
+    repo.write("notes.txt", b"mine");
+    let done = files::ignore(
+        &state,
+        id,
+        &["notes.txt".into()],
+        files::IgnoreTarget::File,
+        true,
+    )
+    .await
+    .unwrap();
+    let now = shown(&state, id).await;
+    assert!(!now.contains("notes.txt") && !now.contains(".gitignore"));
+    let own = repo.work.path().join(".git/info/exclude");
+    assert!(
+        std::fs::read_to_string(&own)
+            .unwrap()
+            .ends_with("/notes.txt\n")
+    );
+    files::undo_ignore(&state, id, done.added, done.created, true)
+        .await
+        .unwrap();
+    assert!(shown(&state, id).await.contains("notes.txt"));
+}
+
+/// The rule of a folder further in counts more than the one in the root.
+#[tokio::test]
+async fn a_line_that_shows_the_file_again_is_named() {
+    let (repo, state, id) = opened().await;
+    repo.write("Docs/.gitignore", b"# keep\n!*.log\n");
+    repo.write("Docs/a.log", b"a");
+    let done = files::ignore(
+        &state,
+        id,
+        &["Docs/a.log".into()],
+        files::IgnoreTarget::Kind,
+        false,
+    )
+    .await
+    .unwrap();
+    let rule = done.shown_by.unwrap();
+    assert_eq!((rule.source.as_str(), rule.line), ("Docs/.gitignore", 2));
+    assert_eq!(rule.pattern, "!*.log");
+}
+
+#[tokio::test]
+async fn a_file_that_git_holds_is_not_ignored() {
+    let (repo, state, id) = opened().await;
+    repo.write("Game/Saved/old.log", b"changed");
+    repo.write("LICENSE", b"mine");
+    for (path, target) in [
+        ("Game/Saved/old.log", files::IgnoreTarget::File),
+        ("LICENSE", files::IgnoreTarget::Kind),
+        ("LICENSE", files::IgnoreTarget::Folder),
+    ] {
+        let error = files::ignore(&state, id, &[path.into()], target, false).await;
+        assert_eq!(error.unwrap_err().kind, "invalid_input", "{path}");
+    }
+    assert!(!repo.work.path().join(".gitignore").exists());
+}

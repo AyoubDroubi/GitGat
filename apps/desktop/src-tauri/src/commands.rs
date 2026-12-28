@@ -13,7 +13,10 @@ use crate::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{self, BranchView, CombineView, PushSize, RemoteBranchView, RevertView},
         changes::{self, DiscardView, LeftOut, StatusView},
-        files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions, SuspectView},
+        files::{
+            self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
+            SuggestOptions, SuspectView,
+        },
         history::{self, HistoryPage},
         outside,
         repo::{self, HeadView, RecentEntry, RepoSummary},
@@ -612,6 +615,28 @@ pub async fn undo_add_rules(
     added: String,
 ) -> Result<(), ApiError> {
     files::undo_add_rules(&state, repo, added).await
+}
+
+#[tauri::command]
+pub async fn ignore(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+    target: IgnoreTarget,
+    only_here: bool,
+) -> Result<IgnoredView, ApiError> {
+    files::ignore(&state, repo, &paths, target, only_here).await
+}
+
+#[tauri::command]
+pub async fn undo_ignore(
+    state: State<'_, AppState>,
+    repo: u64,
+    added: String,
+    created: bool,
+    only_here: bool,
+) -> Result<(), ApiError> {
+    files::undo_ignore(&state, repo, added, created, only_here).await
 }
 
 #[tauri::command]

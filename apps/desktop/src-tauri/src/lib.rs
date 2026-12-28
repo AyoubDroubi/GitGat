@@ -118,6 +118,8 @@ pub fn run() {
             commands::licence_text,
             commands::add_rules,
             commands::undo_add_rules,
+            commands::ignore,
+            commands::undo_ignore,
             commands::staged_secrets,
             commands::stop_tracking,
             commands::typed_message,

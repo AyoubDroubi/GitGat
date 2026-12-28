@@ -8,6 +8,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use barrage_core::RepoPath;
+
 /// How deep below the root an Unreal project is looked for.
 const PROJECT_DEPTH: usize = 2;
 /// Folders that never hold the project itself.
@@ -233,6 +235,42 @@ pub fn escaped(path: &str) -> String {
         out.insert(out.len() - 1, '\\');
     }
     out
+}
+
+/// What the menu of a new file ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreWhat {
+    File,
+    /// Every file with the same ending, in all folders.
+    Kind,
+    /// The folder that the file is in.
+    Folder,
+}
+
+/// The rules that ignore `paths`, each once. `None` for a path without an
+/// ending, or in the root, where there is no such rule.
+pub fn rules_for(what: IgnoreWhat, paths: &[RepoPath]) -> Option<Vec<String>> {
+    let mut rules: Vec<String> = Vec::new();
+    for path in paths {
+        let path = path.as_str();
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let rule = match what {
+            IgnoreWhat::File => format!("/{}", escaped(path)),
+            IgnoreWhat::Kind => {
+                let (stem, ending) = name.rsplit_once('.')?;
+                if stem.is_empty() || ending.is_empty() {
+                    return None;
+                }
+                format!("*.{}", escaped(ending))
+            }
+            IgnoreWhat::Folder if folder.is_empty() => return None,
+            IgnoreWhat::Folder => format!("/{}/", escaped(folder)),
+        };
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    Some(rules)
 }
 
 /// What an Unreal project may leave out of Git on top of the usual.
@@ -476,18 +514,23 @@ pub enum WriteError {
 /// appeared a moment ago.
 pub fn create(root: &Path, file: StandardFile, text: &str) -> Result<PathBuf, WriteError> {
     let path = root.join(file.name());
-    let mut new = match OpenOptions::new().write(true).create_new(true).open(&path) {
+    create_at(&path, text.as_bytes())?;
+    Ok(path)
+}
+
+fn create_at(path: &Path, text: &[u8]) -> Result<(), WriteError> {
+    let mut new = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(new) => new,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(WriteError::Exists),
         Err(e) => return Err(e.into()),
     };
-    if let Err(e) = new.write_all(text.as_bytes()).and_then(|()| new.sync_all()) {
+    if let Err(e) = new.write_all(text).and_then(|()| new.sync_all()) {
         drop(new);
         // It is the half of a file that this call made.
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path);
         return Err(e.into());
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Takes [`create`] back, only while the file still says what was written.
@@ -691,6 +734,58 @@ pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
     replace(root, file, &now, before)
 }
 
+/// What [`ignore_in`] wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddedRules {
+    /// Exactly what is new at the end of the file. Empty when all was there.
+    pub text: String,
+    /// The file was not there before.
+    pub created: bool,
+}
+
+/// Adds `rules` to the end of a file with ignore rules (see [`with_rules`]),
+/// and makes the file when there is none.
+pub fn ignore_in(path: &Path, rules: &[String]) -> Result<AddedRules, WriteError> {
+    let created = match fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e.into()),
+    };
+    let before = if created {
+        Vec::new()
+    } else {
+        read_plain(path)?
+    };
+    let Some(after) = with_rules(&before, rules)? else {
+        return Ok(AddedRules::default());
+    };
+    if created {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        create_at(path, &after)?;
+    } else {
+        replace_at(path, &before, &after)?;
+    }
+    Ok(AddedRules {
+        text: String::from_utf8_lossy(&after[before.len()..]).into_owned(),
+        created,
+    })
+}
+
+/// Takes [`ignore_in`] back, only while the file still ends with it. A file
+/// that it made goes again, unless somebody wrote more into it.
+pub fn undo_ignore_in(path: &Path, added: &AddedRules) -> Result<(), WriteError> {
+    let now = read_plain(path)?;
+    let before = now
+        .strip_suffix(added.text.as_bytes())
+        .ok_or(WriteError::Changed)?;
+    if added.created && before.is_empty() {
+        return Ok(fs::remove_file(path)?);
+    }
+    replace_at(path, &now, before)
+}
+
 /// A licence that a person can choose. Gate recommends none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Licence {
@@ -720,16 +815,19 @@ pub fn replace(
     before: &[u8],
     after: &[u8],
 ) -> Result<(), WriteError> {
-    let path = root.join(file.name());
+    replace_at(&root.join(file.name()), before, after)
+}
+
+fn replace_at(path: &Path, before: &[u8], after: &[u8]) -> Result<(), WriteError> {
     let mut new = tempfile::Builder::new()
         .prefix(".barrage-")
-        .tempfile_in(root)?;
+        .tempfile_in(path.parent().unwrap_or(Path::new("")))?;
     new.write_all(after)?;
     new.as_file().sync_all()?;
-    if read_plain(&path)? != before {
+    if read_plain(path)? != before {
         return Err(WriteError::Changed);
     }
-    new.persist(&path).map_err(|e| e.error)?;
+    new.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 

@@ -4,6 +4,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::Write,
+    path::PathBuf,
 };
 
 use barrage_core::RepoPath;
@@ -50,6 +51,11 @@ pub struct RulePreview {
 }
 
 impl GitCli {
+    /// The list of ignore rules that stays on this computer.
+    pub fn own_ignore_file(&self) -> PathBuf {
+        self.common_dir().join("info").join("exclude")
+    }
+
     /// Which rule decides about `path`. Read-only.
     pub async fn why_ignored(
         &self,
