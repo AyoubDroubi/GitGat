@@ -404,6 +404,19 @@ async fn new_files(
 /// Index into the default-branch files, then the new ones.
 type At = usize;
 
+/// What the list is sorted by. A level keeps its actors below it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortBy {
+    /// Folder by folder.
+    #[default]
+    Path,
+    Name,
+    Kind,
+    Size,
+    Change,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssetQuery {
@@ -418,6 +431,8 @@ pub struct AssetQuery {
     /// Levels whose actors are listed one by one, by path (`""` for actors
     /// whose level is not known).
     pub expanded: Vec<String>,
+    pub sort: SortBy,
+    pub descending: bool,
 }
 
 /// Actors of one level that match the filter.
@@ -611,7 +626,10 @@ impl View {
         folders.sort_by_cached_key(|f| f.name.to_lowercase());
         let folder_total = folders.len();
         folders.truncate(FOLDERS_SHOWN);
-        let rows = arrange(list, &files, &groups, group_of);
+        let mut rows = arrange(list, &files, &groups, group_of);
+        if query.sort != SortBy::Path || query.descending {
+            rows = sorted(list, rows, &groups, query.sort, query.descending);
+        }
         Ok(Self {
             query,
             rows,
@@ -711,6 +729,80 @@ fn arrange<'a>(
         open(&mut rows, orphan);
     }
     rows
+}
+
+/// What a row is compared by. What is not known comes last, also when turned
+/// round, and the same values stay in the order of their paths.
+struct SortKey {
+    unknown: bool,
+    number: u64,
+    text: String,
+}
+
+fn sort_key(list: &Snapshot, row: &Row, groups: &[Group], by: SortBy) -> SortKey {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let known = |number: u64, text: String| SortKey {
+        unknown: false,
+        number,
+        text,
+    };
+    let unknown = SortKey {
+        unknown: true,
+        number: 0,
+        text: String::new(),
+    };
+    let (entry, group) = match *row {
+        Row::File { at, group } => (Some(list.entry(at)), group),
+        Row::Actor(at) => (Some(list.entry(at)), None),
+        Row::Group(group) => (None, Some(group)),
+    };
+    match by {
+        SortBy::Path => known(0, String::new()),
+        SortBy::Name => match (entry, group.and_then(|g| groups[g].key.as_deref())) {
+            (Some(entry), _) => known(0, name(entry.key())),
+            (None, Some(level)) => known(0, name(level)),
+            (None, None) => unknown,
+        },
+        SortBy::Kind => {
+            let kind = entry.map_or(AssetKind::LevelActor, |e| e.asset.kind);
+            known(0, kind.as_str().to_owned())
+        }
+        SortBy::Size => match entry.and_then(|e| e.asset.size) {
+            Some(size) => known(size, String::new()),
+            None => unknown,
+        },
+        SortBy::Change => match entry.and_then(|e| list.change(e)) {
+            Some(change) => known(0, change.status.to_owned()),
+            None if group.is_some_and(|g| groups[g].changed > 0) => known(1, String::new()),
+            None => unknown,
+        },
+    }
+}
+
+fn sorted(
+    list: &Snapshot,
+    rows: Vec<Row>,
+    groups: &[Group],
+    by: SortBy,
+    descending: bool,
+) -> Vec<Row> {
+    let mut blocks: Vec<(SortKey, Vec<Row>)> = Vec::new();
+    for row in rows {
+        match blocks.last_mut() {
+            Some((_, block)) if matches!(row, Row::Actor(_)) => block.push(row),
+            _ => blocks.push((sort_key(list, &row, groups, by), vec![row])),
+        }
+    }
+    if by == SortBy::Path {
+        blocks.reverse();
+    } else {
+        blocks.sort_by(|(a, _), (b, _)| {
+            let order = (a.number, &a.text).cmp(&(b.number, &b.text));
+            let order = if descending { order.reverse() } else { order };
+            a.unknown.cmp(&b.unknown).then(order)
+        });
+    }
+    blocks.into_iter().flat_map(|(_, block)| block).collect()
 }
 
 /// At most [`MAX_PAGE`] rows of the filtered list from `offset`; `facets` adds
@@ -1009,6 +1101,55 @@ mod tests {
         let facets = ask(&list, AssetQuery::default()).facets.unwrap();
         assert_eq!((facets.folders.len(), facets.folder_total), (200, 300));
         assert_eq!(facets.folders[0].name, "D000");
+    }
+
+    #[test]
+    fn a_click_on_a_header_sorts_and_a_level_keeps_its_actors() {
+        let mut list = sample();
+        for (path, size) in [("Art/rock.fbx", Some(9)), ("Content/BP_Hero.uasset", None)] {
+            let base = Arc::get_mut(&mut list.base).unwrap();
+            let entry = base
+                .files
+                .iter_mut()
+                .find(|e| e.asset.path.as_str() == path);
+            entry.unwrap().asset.size = size;
+        }
+        let names = |sort, descending| -> Vec<String> {
+            let query = AssetQuery {
+                sort,
+                descending,
+                expanded: vec![TOWN.into()],
+                ..AssetQuery::default()
+            };
+            let last = |p: &str| p.rsplit('/').next().unwrap().to_owned();
+            ask(&list, query)
+                .rows
+                .iter()
+                .map(|row| match row {
+                    AssetRow::Asset { path, .. } => last(path),
+                    AssetRow::Group { level, .. } => level.as_deref().map_or("?".into(), last),
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(SortBy::Name, false),
+            [
+                "BP_Hero.uasset",
+                "BP_New.uasset",
+                "Cave.umap",
+                "rock.fbx",
+                "T_Sky.uasset",
+                "Town.umap",
+                "One.uasset",
+                "Two.uasset",
+                "?"
+            ]
+        );
+        let largest = names(SortBy::Size, true);
+        assert_eq!(largest[0], "rock.fbx");
+        // Its size is not known, so it is not among the smallest either.
+        assert!(!names(SortBy::Size, false)[..4].contains(&"BP_Hero.uasset".to_owned()));
+        assert_eq!(names(SortBy::Change, false)[0], "BP_New.uasset");
     }
 
     #[test]
