@@ -1,14 +1,14 @@
 # Handover: Barrage Gate and Barrage Keeper
 
-State on 2026-12-25. Start here, then read the documents linked below.
+State on 2026-12-28. Start here, then read the documents linked below.
 
 ## What exists
 
 | Part | Where | State |
 |---|---|---|
 | Engine | `crates/barrage-{core,process,git,lfs,store}` | Works on local repositories and ordinary remotes |
-| Command line | `crates/barrage-cli` (`barrage`) | Status, assets, stage, commit, switch, pull, push, `doctor`, `describe`, `skill`. No lock commands yet |
-| Barrage Gate | `apps/desktop` (Tauri 2, Svelte 5) | Changes, History, Branches, Assets, Settings. Installer for Windows |
+| Command line | `crates/barrage-cli` (`barrage`) | Everything that `barrage describe` lists. No lock commands yet |
+| Barrage Gate | `apps/desktop` (Tauri 2, Svelte 5) | Changes, History, Branches, Assets, Repository files, Settings. Combine for two sides with new commits. Installer for Windows |
 | Client of Keeper | `crates/barrage-locks`, tested against a real Keeper by `services/keeper-contract` | Lists, takes and releases locks. Nothing uses it yet |
 | Barrage Keeper | `services/keeper` (axum, Postgres) | Lock service, deployed on Railway. Refuses every repository until plan 4b |
 

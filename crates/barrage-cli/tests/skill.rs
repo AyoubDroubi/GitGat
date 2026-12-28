@@ -122,6 +122,35 @@ fn the_skill_names_only_what_exists() {
     }
 }
 
+/// The README and the skill are how a person or an agent learns that a command is there.
+#[test]
+fn the_readme_and_the_skill_name_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |args: &[&str]| barrage(dir.path(), dir.path(), args).1["data"].take();
+    let skill = ask(&["skill"])["text"].as_str().unwrap().to_owned();
+    let readme = include_str!("../../../README.md");
+    // The block that lists them: groups between bars, some with a note after them.
+    let list = readme.split("\nbarrage status | ").nth(1).unwrap();
+    let list = format!("status | {}", list.split("```").next().unwrap());
+    let listed: Vec<&str> = list
+        .split(['|', '\n'])
+        .map(|part| part.trim().trim_start_matches("barrage "))
+        .collect();
+    for command in ask(&["describe"])["commands"].as_array().unwrap() {
+        let name = command["name"].as_str().unwrap();
+        // `branch create` stands there as `branch`.
+        let first = name.split(' ').next().unwrap();
+        assert!(
+            listed.iter().any(|l| l.split(' ').next() == Some(first)),
+            "README: {name}"
+        );
+        // The skill need not explain itself.
+        if first != "skill" {
+            assert!(skill.contains(&format!("barrage {name}")), "skill: {name}");
+        }
+    }
+}
+
 #[test]
 fn describe_tells_about_one_command() {
     let dir = tempfile::tempdir().unwrap();

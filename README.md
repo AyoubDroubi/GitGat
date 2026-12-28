@@ -22,6 +22,14 @@ To update, close Gate and run the newer installer. When it says that an older ve
 4. **Pull** gets the work of others, **Push** sends yours. Gate never forces a push and never merges by itself: when both sides have new commits, it shows what combining them would do, and combines them only when you say so. Files that both sides changed are still for a person to merge with Git.
 5. **Assets** lists the protected files with their kind and size. **History** and **Branches** show the rest.
 
+## What it does not do yet
+
+- Lock a file, or stop anybody from changing an asset that somebody else is working on.
+- Clone a repository, sign in, or show pull requests. Git asks for your sign-in itself, as it does without Gate.
+- Merge two versions of one file, or fetch one side for you. Settle the file in its own program or with Git, then mark it as resolved in Gate.
+- Update itself. The installer is not signed.
+- It was tried with made-up repositories on Windows 11. A real Unreal project, Azure DevOps and Windows 10 were not tried.
+
 ## Remove it
 
 Uninstall **Barrage Gate** in Windows Settings, under Apps. Your repositories stay as they are. If you installed the skill for Claude Code, run `barrage skill --remove` first.
@@ -32,11 +40,13 @@ Uninstall **Barrage Gate** in Windows Settings, under Apps. Your repositories st
 
 ```
 barrage status | assets | diff | log | show | branches | rules   read only
-barrage stage | unstage | commit | switch | branch           local changes
-barrage fetch | pull | push                                  network
-barrage doctor                                               checks git, git-lfs, the remote and the rules
-barrage describe [command]                                   every command, argument and error code, as JSON
-barrage skill --install | --remove                           teaches Claude Code to use it
+barrage why | try-rule                                           which rule hides a file, what a rule would hide
+barrage files                                                    lists files such as .gitignore, writes a missing one with --write
+barrage stage | unstage | commit | switch | branch               local changes
+barrage fetch | pull | push                                      network
+barrage doctor                                                   checks git, git-lfs, the remote and the rules
+barrage describe [command]                                       every command, argument and error code, as JSON
+barrage skill --install | --remove                               teaches Claude Code to use it
 ```
 
 - `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`. An error about certain files also lists all of them in `files`.
