@@ -146,6 +146,24 @@ describe("Repository files", () => {
     expect(view.queryByText(/Added/)).toBeNull();
   });
 
+  it("keeps a text that the person changed when the dialog closes, until the file is there", async () => {
+    const { view, dialog, text } = await openCreate();
+    const suggested = text().value;
+    await fireEvent.input(text(), { target: { value: "# mine\n" } });
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    const open = () => fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Create .gitignore" }));
+    await open();
+    await waitFor(() => expect(text().value).toBe("# mine\n"));
+    // The suggestion is one click away.
+    await fireEvent.click(dialog.getByRole("button", { name: "Replace my text" }));
+    await waitFor(() => expect(text().value).toBe(suggested));
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await open();
+    await waitFor(() => expect(text().value).toBe(suggested));
+    expect(dialog.queryByRole("button", { name: "Replace my text" })).toBeNull();
+    expect(sent("create_repo_file")).toEqual([]);
+  });
+
   it("shows the whole text and what it hides, and writes nothing before Create", async () => {
     const { dialog, text } = await openCreate();
     expect(text().value).toContain("/Game/Saved/");

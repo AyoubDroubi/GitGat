@@ -50,6 +50,9 @@
   let writing = $state(false);
   let error = $state<string | null>(null);
   let asked = 0;
+  /** Texts of the person that were not written yet, for the next time the dialog opens. */
+  const kept = new Map<string, { text: string; kind: IgnoreKind }>();
+  const keyOf = (of: RepoFileView) => `${repo.summary?.root}|${of.name}`;
 
   const isIgnore = $derived(shown?.id === "gitignore");
 
@@ -63,7 +66,12 @@
         pluginPrograms = bakedLighting = replaceAsked = false;
         text = suggested = "";
         error = null;
-        void suggest();
+        const mine = kept.get(keyOf(next));
+        if (mine) {
+          kind = mine.kind;
+          text = mine.text;
+          replaceAsked = true;
+        } else void suggest();
         if (dialog.open) return;
         if (typeof dialog.showModal === "function") dialog.showModal();
         else dialog.setAttribute("open", "");
@@ -111,6 +119,15 @@
     }
   }
 
+  /** Escape closes it too, so nothing typed may be lost here. */
+  function close() {
+    if (shown && !writing) {
+      if (text !== suggested) kept.set(keyOf(shown), { text, kind });
+      else kept.delete(keyOf(shown));
+    }
+    onclose();
+  }
+
   function changed() {
     if (text === suggested) void suggest();
     else replaceAsked = true;
@@ -120,11 +137,15 @@
     if (!shown || writing) return;
     const target = shown;
     const written = text;
+    const key = keyOf(target);
     const here = repo.here();
     writing = true;
     error = null;
     try {
       await api.createRepoFile(target.id, written);
+      kept.delete(key);
+      // Written: closing has nothing to keep.
+      if (shown === target) suggested = text;
       if (here.isOpen()) oncreated(target, written);
     } catch (e) {
       if (here.isOpen()) error = friendlyMessage(api.toApiError(e));
@@ -137,7 +158,7 @@
   const files = (n: number, what: string) => (n === 1 ? `1 ${what}file` : `${n.toLocaleString("en")} ${what}files`);
 </script>
 
-<dialog bind:this={dialog} class="create" aria-labelledby="create-title" {onclose}>
+<dialog bind:this={dialog} class="create" aria-labelledby="create-title" onclose={close}>
   {#if shown}
     <h2 id="create-title">Create <bdi dir="ltr">{shown.name}</bdi></h2>
     <p>Gate writes this file into your repository. Nothing is committed: it appears in Changes and you decide.</p>
@@ -163,7 +184,7 @@
     <textarea aria-label="Text of the file" dir="ltr" rows="11" spellcheck="false" bind:value={text}></textarea>
     {#if replaceAsked}
       <div class="ask">
-        <span>You changed the text. Replace it with the new suggestion?</span>
+        <span>You changed the text. Replace it with the suggestion?</span>
         <button type="button" onclick={() => void suggest()}>Replace my text</button>
         <button type="button" onclick={() => (replaceAsked = false)}>Keep it</button>
       </div>
@@ -200,7 +221,7 @@
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" bind:this={cancel} onclick={onclose}>Cancel</button>
+      <button type="button" bind:this={cancel} onclick={close}>Cancel</button>
       <button type="button" class="go" disabled={writing || text === ""} onclick={() => void create()}>
         {writing ? "Creating…" : "Create file"}
       </button>
