@@ -19,7 +19,7 @@ pub struct CommitSummary {
     pub summary: String,
 }
 
-fn gix_err(e: impl std::fmt::Display) -> GitError {
+pub(crate) fn gix_err(e: impl std::fmt::Display) -> GitError {
     GitError::Gix(e.to_string())
 }
 
@@ -150,7 +150,7 @@ pub fn commit_summaries(root: &Path, ids: &[String]) -> Result<Vec<CommitSummary
     ids.iter().map(|id| summary_of(&repo, id)).collect()
 }
 
-fn summary_of(repo: &gix::Repository, id: &str) -> Result<CommitSummary, GitError> {
+pub(crate) fn summary_of(repo: &gix::Repository, id: &str) -> Result<CommitSummary, GitError> {
     let oid = gix::ObjectId::from_hex(id.as_bytes()).map_err(gix_err)?;
     let commit = repo.find_commit(oid).map_err(gix_err)?;
     let message = commit.message_raw_sloppy();

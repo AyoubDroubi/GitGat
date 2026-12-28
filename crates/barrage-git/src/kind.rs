@@ -45,6 +45,8 @@ kinds! {
     PathNotFound => "path_not_found",
     /// No commit has this name, or more than one starts like it.
     CommitNotFound => "commit_not_found",
+    /// The lines to stage are not in the file any more.
+    DiffChanged => "diff_changed",
     /// Windows stops at 260 characters unless git is told otherwise.
     PathTooLong => "path_too_long",
     /// An untracked folder is a repository of its own.

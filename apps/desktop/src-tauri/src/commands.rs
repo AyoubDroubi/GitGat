@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use barrage_git::{CommitFiles, Discarded, FileDiff, Kept, KeptCommit, Replaced, Side, Versions};
+use barrage_git::{
+    CommitFiles, DiffLine, Discarded, FileDiff, Kept, KeptCommit, Replaced, Side, Versions,
+};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -15,12 +17,12 @@ use crate::{
             self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PushSize,
             RemoteBranchView, RevertView,
         },
-        changes::{self, DiscardView, LeftOut, StatusView},
+        changes::{self, DiscardView, LeftOut, LinesTo, StatusView},
         files::{
             self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
             SuggestOptions, SuspectView,
         },
-        history::{self, HistoryPage},
+        history::{self, FoundCommit, HistoryPage, SearchPage},
         outside,
         repo::{self, HeadView, RecentEntry, RepoSummary},
         settings::{self, LockRules, ToolVersions, TypedMessage},
@@ -133,6 +135,38 @@ pub async fn put_away(
     paths: Vec<String>,
 ) -> Result<DiscardView, ApiError> {
     changes::put_away(&state, repo, paths).await
+}
+
+#[tauri::command]
+pub async fn change_lines(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    to: LinesTo,
+    lines: Vec<DiffLine>,
+) -> Result<DiscardView, ApiError> {
+    changes::change_lines(&state, repo, &path, to, lines).await
+}
+
+#[tauri::command]
+pub async fn search_history(
+    state: State<'_, AppState>,
+    repo: u64,
+    text: String,
+    skip: usize,
+) -> Result<SearchPage, ApiError> {
+    history::search(&state, repo, text, skip).await
+}
+
+#[tauri::command]
+pub async fn file_history(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<FoundCommit>, ApiError> {
+    history::of_file(&state, repo, &path, skip, limit).await
 }
 
 #[tauri::command]

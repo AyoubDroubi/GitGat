@@ -1350,6 +1350,38 @@ impl GitCli {
         max_lines: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<FileDiff, GitError> {
+        let raw = self.raw_diff(path, staged, cancel).await?;
+        let rel = path.as_str();
+        let mut diff = parse_unified(path, &raw, max_lines.unwrap_or(usize::MAX))?;
+        if let DiffKind::Binary { is_lfs: false, .. } = diff.kind {
+            let old_rev = if staged { "HEAD" } else { "" };
+            let old_size = self
+                .object_size(&format!("{old_rev}:{rel}"), cancel)
+                .await?;
+            let new_size = if staged {
+                self.object_size(&format!(":{rel}"), cancel).await?
+            } else {
+                std::fs::metadata(self.root.join(rel))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+            };
+            diff.kind = DiffKind::Binary {
+                old_size,
+                new_size,
+                is_lfs: false,
+            };
+        }
+        Ok(diff)
+    }
+
+    /// What git prints for [`Self::diff_file`].
+    pub(crate) async fn raw_diff(
+        &self,
+        path: &RepoPath,
+        staged: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, GitError> {
         let rel = path.as_str();
         let untracked = !staged && !self.is_in_index(rel, cancel).await?;
         let out = if untracked {
@@ -1397,27 +1429,7 @@ impl GitCli {
             self.run_ok(spec.args(["--", rel]), "git diff", cancel)
                 .await?
         };
-        let mut diff = parse_unified(path, &out.stdout, max_lines.unwrap_or(usize::MAX))?;
-        if let DiffKind::Binary { is_lfs: false, .. } = diff.kind {
-            let old_rev = if staged { "HEAD" } else { "" };
-            let old_size = self
-                .object_size(&format!("{old_rev}:{rel}"), cancel)
-                .await?;
-            let new_size = if staged {
-                self.object_size(&format!(":{rel}"), cancel).await?
-            } else {
-                std::fs::metadata(self.root.join(rel))
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .map(|m| m.len())
-            };
-            diff.kind = DiffKind::Binary {
-                old_size,
-                new_size,
-                is_lfs: false,
-            };
-        }
-        Ok(diff)
+        Ok(out.stdout)
     }
 
     pub async fn diff_file(

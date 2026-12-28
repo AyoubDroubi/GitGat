@@ -276,6 +276,97 @@ fn labels_by_commit(
     map
 }
 
+/// Commits one search request looks at.
+const SEARCH_STEP: usize = 5000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundCommit {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub author_name: String,
+    /// Committer time, unix seconds.
+    pub time: i64,
+    /// The name of the file in this commit, in the history of one file.
+    pub path: Option<String>,
+}
+
+impl FoundCommit {
+    fn new(commit: CommitSummary, path: Option<String>) -> Self {
+        Self {
+            short_id: commit.id.chars().take(SHORT_ID).collect(),
+            id: commit.id,
+            summary: commit.summary,
+            author_name: commit.author_name,
+            time: commit.time,
+            path,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    pub commits: Vec<FoundCommit>,
+    /// Commits looked at, those of the parts before included.
+    pub looked: usize,
+    pub done: bool,
+}
+
+/// Commits of all branches with every word of `text` in message or author,
+/// among the next [`SEARCH_STEP`] after the first `skip`.
+pub async fn search(
+    state: &AppState,
+    repo: u64,
+    text: String,
+    skip: usize,
+) -> Result<SearchPage, ApiError> {
+    let repo = state.repo(repo).await?;
+    let refs = repo.git.refs(&repo.cancel).await?;
+    let mut tips: Vec<String> = refs
+        .into_iter()
+        .filter(|r| r.name.starts_with("refs/heads/") || r.name.starts_with("refs/remotes/"))
+        .map(|r| r.target)
+        .collect();
+    let (root, cancel) = (repo.root.clone(), repo.cancel.clone());
+    let found = tokio::task::spawn_blocking(move || {
+        tips.extend(barrage_git::head_oid(&root)?);
+        barrage_git::search_history(&root, &tips, &text, skip, SEARCH_STEP, &cancel)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(SearchPage {
+        commits: found
+            .commits
+            .into_iter()
+            .map(|c| FoundCommit::new(c, None))
+            .collect(),
+        looked: skip.saturating_add(found.looked),
+        done: found.done,
+    })
+}
+
+/// The commits that changed one file, also under its earlier names.
+pub async fn of_file(
+    state: &AppState,
+    repo: u64,
+    path: &str,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<FoundCommit>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let path = RepoPath::parse(path)?;
+    let commits = repo
+        .git
+        .file_history(&path, skip, limit.min(MAX_PAGE), &repo.cancel)
+        .await?;
+    Ok(commits
+        .into_iter()
+        .map(|f| FoundCommit::new(f.commit, Some(f.path)))
+        .collect())
+}
+
 /// Rows `[skip, skip + limit)` of the history of all branches (every local and
 /// remote branch plus HEAD; tags are labels only), newest first in one
 /// topological order, each with its graph lanes and ref labels. `limit` is

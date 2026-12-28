@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError, Kept, Merging,
-    OperationSlot::Worktree, Replaced, Side, Unfinished, Versions,
+    AffectedFile, DEFAULT_MAX_LINES, DiffLine, Discarded, FileDiff, FileState, GitError, Kept,
+    LineAction, Merging, OperationSlot::Worktree, Replaced, Side, Unfinished, Versions,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -398,6 +398,36 @@ pub async fn put_away(
     let parsed = parse_paths(&paths)?;
     let done = repo.git.put_away(&parsed, &repo.cancel).await;
     discarded(state, &repo, "put_away", parsed.len(), done).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinesTo {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// Stages, unstages or discards single lines, as the diff showed them.
+pub async fn change_lines(
+    state: &AppState,
+    repo: u64,
+    path: &str,
+    to: LinesTo,
+    lines: Vec<DiffLine>,
+) -> Result<DiscardView, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
+    let parsed = parse_paths(&[path.to_owned()])?;
+    let (action, what) = match to {
+        LinesTo::Stage => (LineAction::Stage, "stage_lines"),
+        LinesTo::Unstage => (LineAction::Unstage, "unstage_lines"),
+        LinesTo::Discard => (LineAction::Discard, "discard_lines"),
+    };
+    let done = repo
+        .git
+        .change_lines(&parsed[0], action, &lines, &repo.cancel)
+        .await;
+    discarded(state, &repo, what, 1, done).await
 }
 
 /// Every discard that can still be taken back, the latest first.
