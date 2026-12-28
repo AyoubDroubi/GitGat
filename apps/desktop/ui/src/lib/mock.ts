@@ -39,6 +39,7 @@ import type {
   Merging,
   Kept,
   KeptCommit,
+  MergedBranch,
   Ignored,
   RevertView,
 } from "./types";
@@ -1069,6 +1070,30 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         files,
       );
     }
+    return null;
+  },
+
+  rename_branch(args) {
+    const r = repoOrFail();
+    const [old, name] = [str(args, "old"), str(args, "new")];
+    if (!/^[\w./-]+$/.test(name)) fail("invalid_ref_name", `\`${name}\` is not a valid branch name`);
+    if (r.branches.some((b) => b.name === name)) fail("process", `a branch named '${name}' already exists`);
+    r.branches = r.branches.map((b) =>
+      b.name === old ? { ...b, name, upstream: null, ahead: 0, behind: 0 } : b,
+    );
+    return null;
+  },
+
+  merged_branches() {
+    const r = repoOrFail();
+    return r.branches
+      .filter((b) => !b.isHead && b.name !== "main" && b.upstream !== null && b.ahead === 0)
+      .map((b) => ({ name: b.name, time: Math.floor(Date.now() / 1000) - 86_400 })) satisfies MergedBranch[];
+  },
+
+  delete_merged(args) {
+    const r = repoOrFail();
+    r.branches = r.branches.filter((b) => !(args.names as string[]).includes(b.name));
     return null;
   },
 

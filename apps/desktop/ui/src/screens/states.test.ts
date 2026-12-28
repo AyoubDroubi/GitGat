@@ -65,7 +65,7 @@ describe("switching away from commits without a branch", () => {
     expect(text(alert)).toContain("Can't switch to main yet");
     expect(text(alert)).toContain("switching away would lose them");
     await fireEvent.click(within(alert).getByRole("button", { name: "Create a branch here" }));
-    expect(text(container.querySelector("#new-branch"))).toContain("Starts from the commit you are on");
+    expect(text(container.querySelector("#new-branch"))).toContain("The commit you are on");
     await fireEvent.input(getByLabelText("Branch name"), { target: { value: "cave" } });
     await fireEvent.submit(container.querySelector("#new-branch form")!);
     await waitFor(() => expect(queryByRole("alert")).toBeNull());

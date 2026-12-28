@@ -318,6 +318,13 @@ export interface KeptCommit {
   summary: string;
 }
 
+/** A local branch that the server's default branch holds all of (`merged_branches`). */
+export interface MergedBranch {
+  name: string;
+  /** Of its last commit, unix seconds. */
+  time: number;
+}
+
 /** What a revert will do (`revert_preview`). Nothing has changed yet. */
 export interface RevertView {
   summary: string;

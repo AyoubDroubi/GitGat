@@ -4,17 +4,21 @@
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import { branchNameOf } from "../lib/branchName";
+  import { firstClick } from "../lib/clicks";
+  import * as api from "../lib/api";
+  import { friendlyMessage } from "../lib/messages";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { copyKey, copyText } from "../lib/copy";
-  import { relativeTime, shortId } from "../lib/format";
+  import { historyDate, relativeTime, shortId } from "../lib/format";
   import { menuOn, type MenuEntry } from "../lib/menu";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { branches } from "../lib/stores/branches.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { sync } from "../lib/stores/sync.svelte";
-  import type { BranchView, RemoteBranchView } from "../lib/types";
+  import type { BranchView, MergedBranch, RemoteBranchView } from "../lib/types";
 
   type Item =
     | { t: "header"; label: string }
@@ -34,6 +38,22 @@
   let newName = $state("");
   let newError = $state<string | null>(null);
   let creating = $state(false);
+  let newStart = $state("");
+  let newSwitch = $state(true);
+  /** What Git takes of the typed name. */
+  const newTaken = $derived(branchNameOf(newName));
+  let renameDialog: HTMLDialogElement | undefined = $state();
+  let renameInput: HTMLInputElement | undefined = $state();
+  let renaming = $state<string | null>(null);
+  let renameTo = $state("");
+  let renameError = $state<string | null>(null);
+  const renameTaken = $derived(branchNameOf(renameTo));
+  let cleanDialog: HTMLDialogElement | undefined = $state();
+  let cleanCancel: HTMLButtonElement | undefined = $state();
+  /** null: not read yet. */
+  let merged = $state.raw<MergedBranch[] | null>(null);
+  let mergedError = $state<string | null>(null);
+  let going = $state<string[]>([]);
 
   const detachedAt = $derived(repo.summary?.detachedAt ?? null);
   const current = $derived(branches.local.find((b) => b.isHead) ?? null);
@@ -107,6 +127,7 @@
         run: () => void sync.run("push", name, !isPublished),
       },
       "line",
+      { label: "Rename…", why, run: () => void askRename(name) },
       copy,
       "line",
       !isHead && { label: "Delete…", keys: "Delete", danger: true, why, run: () => void askDelete(name) },
@@ -175,8 +196,59 @@
       deleteTarget = null;
       closeModal(deleteDialog);
       closeModal(newDialog);
+      closeModal(renameDialog);
+      closeModal(cleanDialog);
     });
   });
+
+  async function askRename(name: string) {
+    renaming = name;
+    renameTo = name;
+    renameError = null;
+    await tick();
+    showModal(renameDialog);
+    renameInput?.select();
+  }
+
+  async function submitRename(e: SubmitEvent) {
+    e.preventDefault();
+    if (!renaming || branches.busy) return;
+    if (!renameTaken) {
+      renameError = "Enter a branch name.";
+      return;
+    }
+    if (renameTaken !== renaming) {
+      const problem = await branches.rename(renaming, renameTaken);
+      if (problem) {
+        renameError = problem;
+        renameInput?.focus();
+        return;
+      }
+    }
+    closeModal(renameDialog);
+  }
+
+  async function askClean() {
+    const here = repo.here();
+    merged = null;
+    mergedError = null;
+    going = [];
+    showModal(cleanDialog);
+    cleanCancel?.focus();
+    try {
+      const found = await api.mergedBranches();
+      if (!here.isOpen()) return;
+      merged = found;
+      going = found.map((b) => b.name);
+    } catch (e) {
+      if (here.isOpen()) mergedError = friendlyMessage(api.toApiError(e));
+    }
+  }
+
+  async function confirmClean() {
+    closeModal(cleanDialog);
+    await branches.removeMerged(going);
+  }
 
   async function confirmDelete() {
     const name = deleteTarget;
@@ -187,6 +259,8 @@
   async function openNew() {
     newName = "";
     newError = null;
+    newStart = current?.name ?? "";
+    newSwitch = true;
     await tick();
     showModal(newDialog);
     newInput?.focus();
@@ -194,13 +268,14 @@
 
   async function submitNew(e: SubmitEvent) {
     e.preventDefault();
-    const name = newName.trim();
+    const name = newTaken;
     if (!name) {
       newError = "Enter a branch name.";
       return;
     }
     creating = true;
-    const problem = await branches.create(name, current?.name);
+    const here = repo.here();
+    const problem = await branches.create(name, newStart || undefined);
     creating = false;
     if (problem) {
       newError = problem;
@@ -208,6 +283,8 @@
       return;
     }
     closeModal(newDialog);
+    // "" says that it did not work, and that a message says why.
+    if (problem === null && newSwitch && here.isOpen()) await branches.switchTo(name);
   }
 </script>
 
@@ -222,6 +299,9 @@
         <span class="subtitle">{fetched} · pull is fast-forward only</span>
       </div>
       <div class="grow"></div>
+      <button type="button" class="btn" disabled={blocked !== null} title={blocked ?? undefined} onclick={() => void askClean()}>
+        Clean up…
+      </button>
       <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} title={branches.busy ? (blocked ?? undefined) : undefined} onclick={() => void openNew()}>
         New branch
       </button>
@@ -370,19 +450,88 @@
       {#if newError}
         <p id="new-branch-error" class="field-error" role="alert">{newError}</p>
       {/if}
-      <p class="start">
-        {#if detachedAt}
-          Starts from the commit you are on, <bdi class="mono">{shortId(detachedAt)}</bdi>. Switch to the branch afterwards
-          to work on it.
-        {:else}
-          Starts from <bdi class="mono">{current?.name ?? "HEAD"}</bdi>. You stay on your current branch.
-        {/if}
-      </p>
+      {#if newTaken !== "" && newTaken !== newName.trim()}
+        <p class="start">Will be named <bdi class="mono">{newTaken}</bdi></p>
+      {/if}
+      <label class="field">
+        <span>Start from</span>
+        <select class="mono" bind:value={newStart}>
+          {#if detachedAt}<option value="">The commit you are on ({shortId(detachedAt)})</option>{/if}
+          {#each branches.local as b (b.name)}<option value={b.name}>{b.name}{b.isHead ? " (current)" : ""}</option>{/each}
+          {#each branches.remote as b (b.name)}<option value={b.name}>{b.name}</option>{/each}
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" bind:checked={newSwitch} /> Switch to it</label>
       <div class="dialog-actions">
         <button type="button" class="btn" onclick={() => closeModal(newDialog)}>Cancel</button>
         <button type="submit" class="btn primary" disabled={creating}>Create branch</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="rename-branch" bind:this={renameDialog} class="dialog" aria-labelledby="rename-branch-title">
+    <form onsubmit={(e) => void submitRename(e)} novalidate>
+      <h2 id="rename-branch-title">Rename branch</h2>
+      <label class="field">
+        <span>New name</span>
+        <input
+          bind:this={renameInput}
+          bind:value={renameTo}
+          class="mono"
+          autocomplete="off"
+          spellcheck="false"
+          aria-invalid={renameError ? "true" : undefined}
+          aria-describedby={renameError ? "rename-branch-error" : undefined}
+        />
+      </label>
+      {#if renameError}
+        <p id="rename-branch-error" class="field-error" role="alert">{renameError}</p>
+      {/if}
+      {#if renameTaken !== "" && renameTaken !== renameTo.trim()}
+        <p class="start">Will be named <bdi class="mono">{renameTaken}</bdi></p>
+      {/if}
+      <p class="start">The branch on the server keeps its old name.</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" onclick={() => closeModal(renameDialog)}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={branches.busy}>Rename</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clean-up" bind:this={cleanDialog} class="dialog" aria-labelledby="clean-up-title">
+    <h2 id="clean-up-title">
+      {#if !merged || merged.length === 0}Clean up merged branches{:else}Clean up {merged.length === 1
+          ? "1 merged branch"
+          : `${merged.length} merged branches`}?{/if}
+    </h2>
+    {#if mergedError}
+      <p role="alert">{mergedError}</p>
+    {:else if !merged}
+      <p aria-busy="true">Looking for merged branches…</p>
+    {:else if merged.length === 0}
+      <p>No other branch has all its commits in the default branch.</p>
+    {:else}
+      <p>Everything in them is already in the default branch. The branches on the server stay.</p>
+      <div class="ticks">
+        {#each merged as b (b.name)}
+          <label class="check">
+            <input type="checkbox" value={b.name} bind:group={going} />
+            <bdi class="mono" dir="ltr">{b.name}</bdi>
+            <span>last commit {historyDate(b.time)}</span>
+          </label>
+        {/each}
+      </div>
+    {/if}
+    <div class="dialog-actions">
+      <button type="button" class="btn" bind:this={cleanCancel} onclick={() => closeModal(cleanDialog)}>
+        {merged?.length ? "Cancel" : "Close"}
+      </button>
+      {#if merged?.length}
+        <button type="button" class="btn danger" disabled={going.length === 0 || branches.busy} onclick={firstClick(() => void confirmClean())}>
+          Delete {going.length === 1 ? "1 branch" : `${going.length} branches`}
+        </button>
+      {/if}
+    </div>
   </dialog>
 {/if}
 
@@ -628,6 +777,26 @@
     font-size: var(--fs-sm);
     color: var(--fg-1);
   }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+  .check span {
+    margin-inline-start: auto;
+    flex: none;
+    color: var(--fg-2);
+  }
+  .ticks {
+    max-height: 40vh;
+    margin-bottom: 8px;
+    overflow-y: auto;
+  }
+  .field select,
   .field input {
     background: var(--bg-0);
     border: 1px solid var(--line-2);

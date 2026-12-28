@@ -141,6 +141,40 @@ class BranchesStore {
     }
   }
 
+  /** Resolves with why it did not work, for the dialog; null when it did. */
+  async rename(old: string, name: string): Promise<string | null> {
+    if (this.busy) return null;
+    const here = repo.here();
+    this.busy = true;
+    try {
+      await api.renameBranch(old, name);
+      toasts.success(here.say(`Renamed ${old} to ${name}`));
+      return null;
+    } catch (e) {
+      return here.say(friendlyMessage(toApiError(e)));
+    } finally {
+      if (here.isOpen()) this.busy = false;
+      await Promise.all([this.refresh(), repo.refreshHead()]);
+      void history.refresh();
+    }
+  }
+
+  async removeMerged(names: string[]): Promise<void> {
+    if (this.busy || names.length === 0) return;
+    const here = repo.here();
+    this.busy = true;
+    try {
+      await api.deleteMerged(names);
+      toasts.success(here.say(names.length === 1 ? `Deleted ${names[0]}` : `Deleted ${names.length} branches`));
+    } catch (e) {
+      here.failed(e);
+    } finally {
+      if (here.isOpen()) this.busy = false;
+      await this.refresh();
+      void history.refresh();
+    }
+  }
+
   async remove(name: string): Promise<boolean> {
     if (this.busy) return false;
     const here = repo.here();

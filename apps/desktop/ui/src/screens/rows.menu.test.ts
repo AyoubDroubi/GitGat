@@ -146,9 +146,9 @@ describe("the menu of a branch", () => {
     const { container, getByText, getByRole } = render(Branches);
     await waitFor(() => expect(getByText("Local · 4")).toBeTruthy());
     await fireEvent.contextMenu(row(container, "feature/hero-level"));
-    expect(labels()).toEqual(["Push", "—", "Copy name"]);
+    expect(labels()).toEqual(["Push", "—", "Rename…", "Copy name"]);
     await fireEvent.contextMenu(row(container, "spike/lumen-settings"));
-    expect(labels()).toEqual(["Switch", "Publish", "—", "Copy name", "—", "Delete…"]);
+    expect(labels()).toEqual(["Switch", "Publish", "—", "Rename…", "Copy name", "—", "Delete…"]);
     await pick("Copy name");
     expect(writeText).toHaveBeenLastCalledWith("spike/lumen-settings");
     await fireEvent.contextMenu(row(container, "spike/lumen-settings"));

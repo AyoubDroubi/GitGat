@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, holdMock, mockCalls, mockClean, resetMock } from "../lib/mock";
+import { MOCK_ROOT, answerMock, holdMock, mockCalls, mockClean, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
@@ -150,24 +150,84 @@ describe("Branches screen", () => {
     await waitFor(() => expect(rowOf(container, "fix/stairs-collision")).toBeNull());
   });
 
-  it("New branch shows the backend's invalid name message inline", async () => {
+  it("New branch shows the backend's message inline", async () => {
     const { container, getByRole } = await shown();
     await fireEvent.click(getByRole("button", { name: "New branch" }));
     const dialog = container.querySelector<HTMLDialogElement>("dialog#new-branch")!;
     expect(dialog.textContent).toContain("feature/hero-level");
     const input = within(dialog).getByLabelText("Branch name") as HTMLInputElement;
-    await fireEvent.input(input, { target: { value: "bad name" } });
+    await fireEvent.input(input, { target: { value: "main" } });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
-    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("not a valid branch name"));
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("already exists"));
     expect(dialog.hasAttribute("open")).toBe(true);
 
     await fireEvent.input(input, { target: { value: "feature/lighting" } });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
     await waitFor(() => expect(rowOf(container, "feature/lighting")).not.toBeNull());
     expect(mockCalls.find((c) => c.command === "create_branch")?.args).toEqual({
-      name: "bad name",
+      name: "main",
       start: "feature/hero-level",
     });
+  });
+
+  it("New branch starts where the person says, with a name that Git takes, and is opened", async () => {
+    mockClean();
+    const { container, getByRole } = await shown();
+    await fireEvent.click(getByRole("button", { name: "New branch" }));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#new-branch")!;
+    await fireEvent.input(within(dialog).getByLabelText("Branch name"), { target: { value: "feature/hero door" } });
+    expect(dialog.textContent).toContain("Will be named feature/hero-door");
+    await fireEvent.change(within(dialog).getByLabelText("Start from"), { target: { value: "main" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(mockCalls.find((c) => c.command === "switch_branch")?.args).toEqual({ name: "feature/hero-door" }));
+    expect(mockCalls.find((c) => c.command === "create_branch")?.args).toEqual({ name: "feature/hero-door", start: "main" });
+  });
+
+  it("New branch stays where it is without the tick", async () => {
+    const { container, getByRole } = await shown();
+    await fireEvent.click(getByRole("button", { name: "New branch" }));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#new-branch")!;
+    await fireEvent.input(within(dialog).getByLabelText("Branch name"), { target: { value: "later" } });
+    await fireEvent.click(within(dialog).getByLabelText("Switch to it"));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(rowOf(container, "later")).not.toBeNull());
+    expect(mockCalls.some((c) => c.command === "switch_branch")).toBe(false);
+  });
+
+  it("renames a branch, and says why it can't", async () => {
+    const { container } = await shown();
+    await fireEvent.contextMenu(within(rowOf(container, "spike/lumen-settings")).getAllByRole("button")[0]);
+    const entry = [...document.querySelectorAll<HTMLElement>(".ctx-item")].find((e) => e.textContent === "Rename…")!;
+    await fireEvent.click(entry);
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#rename-branch")!;
+    await waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+    const input = within(dialog).getByLabelText("New name") as HTMLInputElement;
+    expect(input.value).toBe("spike/lumen-settings");
+    await fireEvent.input(input, { target: { value: "main" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("already exists"));
+    await fireEvent.input(input, { target: { value: "spike/light" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(rowOf(container, "spike/light")).not.toBeNull());
+    expect(rowOf(container, "spike/lumen-settings")).toBeNull();
+    expect(dialog.hasAttribute("open")).toBe(false);
+  });
+
+  it("cleans up only the merged branches that are ticked", async () => {
+    const { container, getByRole } = await shown();
+    answerMock("merged_branches")([
+      { name: "fix/stairs-collision", time: 1_798_000_000 },
+      { name: "spike/lumen-settings", time: 1_797_000_000 },
+    ]);
+    await fireEvent.click(getByRole("button", { name: "Clean up…" }));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#clean-up")!;
+    const button = await waitFor(() => within(dialog).getByRole("button", { name: "Delete 2 branches" }));
+    expect(button).toBeTruthy();
+    await fireEvent.click(within(dialog).getByRole("checkbox", { name: /lumen-settings/ }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Delete 1 branch" }));
+    await waitFor(() => expect(rowOf(container, "fix/stairs-collision")).toBeNull());
+    expect(mockCalls.find((c) => c.command === "delete_merged")?.args).toEqual({ names: ["fix/stairs-collision"] });
+    expect(rowOf(container, "spike/lumen-settings")).not.toBeNull();
   });
 
   it("Check out creates a tracking local branch, then switches", async () => {
