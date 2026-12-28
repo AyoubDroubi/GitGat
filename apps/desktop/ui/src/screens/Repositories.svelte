@@ -70,6 +70,15 @@
               {/if}
               <span class="when">{relativeTime(r.lastOpened)}</span>
             </button>
+            {#if !r.exists}
+              <button
+                type="button"
+                class="remove"
+                aria-describedby={`recent-name-${i}`}
+                disabled={repo.opening}
+                onclick={firstClick(() => void repo.locate(r.path))}>Locate…</button
+              >
+            {/if}
             <button
               type="button"
               class="remove"

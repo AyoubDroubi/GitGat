@@ -40,6 +40,7 @@ import type {
   TypedMessage,
   CommitHelp,
   CommitWarning,
+  RemovedRecent,
   DiffLine,
   LinesTo,
   MergeVersions,
@@ -144,7 +145,8 @@ export const head = () => callRepo<HeadView>("head");
 export const startWarning = () => call<ApiErrorData | null>("start_warning");
 export const recentRepos = () => call<RecentEntry[]>("recent_repos");
 /** Forgets a recent entry (never touches the folder). */
-export const removeRecent = (path: string) => call<null>("remove_recent", { path });
+export const removeRecent = (path: string) => call<RemovedRecent[]>("remove_recent", { path });
+export const putBackRecent = (removed: RemovedRecent[]) => call<null>("put_back_recent", { removed });
 
 // ---- changes ---------------------------------------------------------------
 
@@ -340,6 +342,18 @@ export async function onRepoChanged(handler: () => void): Promise<() => void> {
 export async function onClosing(handler: () => void): Promise<() => void> {
   if (isMock()) return (await loadMock()).mockListenClosing(handler);
   return listen("window-closing", handler);
+}
+
+/** Something is dragged over the window (`path`: the first of it), let go there, or gone again (`null`). */
+export async function onDrag(handler: (path: string | null, dropped: boolean) => void): Promise<() => void> {
+  if (isMock()) return (await loadMock()).mockListenDrag(handler);
+  type Dragged = { paths: string[] };
+  const stops = await Promise.all([
+    listen<Dragged>("tauri://drag-enter", (e) => handler(e.payload.paths[0] ?? null, false)),
+    listen<Dragged>("tauri://drag-drop", (e) => handler(e.payload.paths[0] ?? null, true)),
+    listen("tauri://drag-leave", () => handler(null, false)),
+  ]);
+  return () => stops.forEach((stop) => stop());
 }
 
 /** Browser preview only: the path to open on start (null in Tauri or with `?empty`). */

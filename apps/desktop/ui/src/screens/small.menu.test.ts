@@ -32,7 +32,7 @@ describe("a recent repository", () => {
     const { getByText } = render(Repositories);
     const gone = repo.recents.find((r) => !r.exists)!;
     await fireEvent.contextMenu(getByText(gone.name));
-    expect(labels()).toEqual(["Copy full path", "—", "Remove from recents"]);
+    expect(labels()).toEqual(["Locate…", "—", "Copy full path", "—", "Remove from recents"]);
     await pick("Copy full path");
     expect(writeText).toHaveBeenLastCalledWith(gone.path);
     await fireEvent.contextMenu(getByText(gone.name));

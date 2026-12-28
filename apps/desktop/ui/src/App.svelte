@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import * as api from "./lib/api";
   import CombineDialog from "./lib/components/CombineDialog.svelte";
+  import DropFolder from "./lib/components/DropFolder.svelte";
   import KeysDialog, { keysDialog } from "./lib/components/KeysDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
@@ -127,6 +128,7 @@
 </div>
 <CombineDialog />
 <KeysDialog />
+<DropFolder />
 <Toast />
 {/if}
 

@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { route } from "../route.svelte";
-import type { BranchView, RecentEntry, RepoSummary } from "../types";
+import type { BranchView, RecentEntry, RemovedRecent, RepoSummary } from "../types";
 import { friendly, friendlyMessage } from "../messages";
 import { toasts } from "./toast.svelte";
 
@@ -91,14 +91,39 @@ class RepoStore {
     return last ? this.open(last.path, { silent: true }) : false;
   }
 
-  /** Forgets a recent entry (any entry, a missing folder included). */
+  /** Forgets a recent entry (any entry, a missing folder included), and offers Undo. */
   async removeRecent(path: string): Promise<void> {
+    const name = this.recents.find((r) => r.path === path)?.name ?? path;
     try {
-      await api.removeRecent(path);
+      const removed = await api.removeRecent(path);
+      if (removed.length > 0) {
+        toasts.undo(`${name} was removed from the list. The folder was not touched.`, () => void this.putBack(removed));
+      }
     } catch (e) {
       toasts.error(e);
     }
     await this.loadRecents();
+  }
+
+  private async putBack(removed: RemovedRecent[]): Promise<void> {
+    try {
+      await api.putBackRecent(removed);
+    } catch (e) {
+      toasts.error(e);
+    }
+    await this.loadRecents();
+  }
+
+  /** The folder of a recent entry moved: the person shows where it is now, and it takes the place of the old one. */
+  async locate(old: string): Promise<boolean> {
+    if (!(await this.pickAndOpen())) return false;
+    try {
+      if (this.summary?.root.toLowerCase() !== old.toLowerCase()) await api.removeRecent(old);
+    } catch (e) {
+      toasts.error(e);
+    }
+    await this.loadRecents();
+    return true;
   }
 
   /**

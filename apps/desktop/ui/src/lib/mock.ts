@@ -19,6 +19,7 @@ import type {
   ChangeEntry,
   CommitFile,
   CommitWarning,
+  RemovedRecent,
   CommitFiles,
   DiffLine,
   FileDiff,
@@ -583,6 +584,7 @@ const NO_REPOSITORY = new Set([
   "start_warning",
   "recent_repos",
   "remove_recent",
+  "put_back_recent",
   "tool_versions",
   "get_setting",
   "set_setting",
@@ -728,7 +730,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   remove_recent(args) {
     const path = str(args, "path").toLowerCase();
-    state.recents = state.recents.filter((r) => r.path.toLowerCase() !== path);
+    const gone = state.recents.filter((r) => r.path.toLowerCase() === path);
+    state.recents = state.recents.filter((r) => !gone.includes(r));
+    forgotten.push(...gone);
+    return gone.map((r) => ({ path: r.path, lastOpened: r.lastOpened, summary: "", description: "" })) satisfies RemovedRecent[];
+  },
+
+  put_back_recent(args) {
+    const paths = (args.removed as RemovedRecent[]).map((r) => r.path);
+    const back = forgotten.filter((r) => paths.includes(r.path));
+    state.recents = [...state.recents, ...back].sort((a, b) => b.lastOpened - a.lastOpened);
     return null;
   },
 
@@ -1664,6 +1675,7 @@ export type MockGitCase =
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let warned: CommitWarning[] = [];
+const forgotten: RecentEntry[] = [];
 let merging: Merging | null = null;
 let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null = null;
 let lfsSetUp = false;
@@ -1912,6 +1924,18 @@ const closingListeners = new Set<() => void>();
 export function mockListenClosing(handler: () => void): () => void {
   closingListeners.add(handler);
   return () => closingListeners.delete(handler);
+}
+
+const dragListeners = new Set<(path: string | null, dropped: boolean) => void>();
+
+export function mockListenDrag(handler: (path: string | null, dropped: boolean) => void): () => void {
+  dragListeners.add(handler);
+  return () => dragListeners.delete(handler);
+}
+
+/** Drags something over the window as the system would (tests). */
+export function mockDrag(path: string | null, dropped = false): void {
+  for (const h of dragListeners) h(path, dropped);
 }
 
 /** Emits `window-closing` as closing the window would (tests). */

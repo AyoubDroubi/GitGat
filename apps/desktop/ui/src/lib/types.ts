@@ -579,6 +579,14 @@ export interface RepoFilesView {
 
 export type LicenceId = "mit" | "apache2" | "gpl3";
 
+/** What `remove_recent` forgot, for its Undo. */
+export interface RemovedRecent {
+  path: string;
+  lastOpened: number;
+  summary: string;
+  description: string;
+}
+
 /** What the person may regret about the staged files. */
 export type CommitWarning =
   | { kind: "large"; path: string; bytes: number }

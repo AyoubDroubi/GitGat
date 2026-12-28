@@ -12,6 +12,11 @@ const itemsOf = (r: RecentEntry, open: (r: RecentEntry) => unknown): MenuEntry[]
     why: repo.opening ? "A repository is being opened" : undefined,
     run: () => void open(r),
   },
+  !r.exists && {
+    label: "Locate…",
+    why: repo.opening ? "A repository is being opened" : undefined,
+    run: () => void repo.locate(r.path),
+  },
   "line",
   // Without the folder its button cannot have the focus, so no key either.
   { label: "Copy full path", keys: r.exists ? "Ctrl+C" : undefined, run: () => copy(r) },
