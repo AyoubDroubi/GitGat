@@ -1,5 +1,7 @@
 # GitGat Security Threat Model
 
+> **Version 1, kept for history.** Nothing here describes Barrage Gate today. See the [design of version 2](superpowers/specs/2026-12-23-gitgat-rebuild-design.md).
+
 ## Trust boundaries
 
 1. Desktop GitGat process and local Git repository.

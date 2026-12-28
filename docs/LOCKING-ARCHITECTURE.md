@@ -1,5 +1,7 @@
 # GitGat Locking and Forge Architecture
 
+> **Version 1, kept for history.** Nothing here describes Barrage Gate today. See the [design of version 2](superpowers/specs/2026-12-23-gitgat-rebuild-design.md).
+
 ## Goal
 
 GitGat must provide one safe file-locking workflow across GitHub and Azure DevOps without inventing a second incompatible lock protocol.
