@@ -1,6 +1,7 @@
 import * as api from "../api";
 import { shortId } from "../format";
 import type { AffectedFile, ChangeEntry, FileDiff, Replaced, Side, StatusView, Suspect } from "../types";
+import { drafts } from "./drafts.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
@@ -46,6 +47,8 @@ class ChangesStore {
   /** Stage/unstage/discard in flight. */
   busy = $state(false);
   committing = $state(false);
+  /** The commit made here last, while it can be taken back. */
+  last = $state<{ id: string; summary: string } | null>(null);
   /** A solved conflict whose two versions are shown again. */
   choosing = $state<string | null>(null);
   /** Files with a conflict, whatever the filter shows. */
@@ -145,6 +148,7 @@ class ChangesStore {
     toasts.dismissLeftFiles();
     toasts.dropUndo();
     this.choosing = null;
+    this.last = null;
     this.view = null;
     this.suspected = [];
     this.searched = "";
@@ -255,12 +259,40 @@ class ChangesStore {
       toasts.filesChecked(shownBefore, view.unfinished !== null || view.unfinishedError !== null);
       this.reconcileSelection();
       this.reloadDiffAfterRefresh();
+      void this.checkLast();
     } catch (e) {
       if (stale() || api.isRefused(e)) return;
       // Status refreshes are mostly watcher-driven: repeats are de-duplicated.
       if (this.view) toasts.error(e, { background: true });
       else this.error = (e as { message?: string }).message ?? String(e);
     }
+  }
+
+  /** Pushed, or not the last one any more: no Undo then. */
+  private async checkLast(): Promise<void> {
+    const last = this.last;
+    if (!last) return;
+    const can = await api.canUndoCommit(last.id).catch(() => false);
+    if (!can && this.last === last) this.last = null;
+  }
+
+  /** Takes the last commit back. Its files are staged again. */
+  async undoCommit(): Promise<void> {
+    const last = this.last;
+    const root = repo.summary?.root;
+    if (!last || root === undefined) return;
+    toasts.dropUndo();
+    await this.mutate(async () => {
+      const message = await api.undoCommit(last.id);
+      if (this.last === last) this.last = null;
+      const draft = drafts.of(root);
+      if (draft.summary.trim() || draft.description.trim()) return;
+      const [summary, ...rest] = message.split("\n");
+      draft.summary = summary;
+      draft.description = rest.join("\n").trim();
+      draft.typed();
+    });
+    void repo.refreshHead();
   }
 
   /** Subscribes to `repo-changed` once; refreshes 250 ms after the last one. */
@@ -590,6 +622,8 @@ class ChangesStore {
     if (this.committing) return false;
     const here = repo.here();
     const branch = repo.summary?.branch;
+    const files = this.stagedTotal;
+    const merge = this.view?.merging?.what === "merge";
     this.committing = true;
     try {
       let id: string;
@@ -602,7 +636,14 @@ class ChangesStore {
         id = await api.commit(message, true);
       }
       const done = `Committed ${shortId(id)}`;
-      toasts.success(here.say(branch ? `${done} to ${branch}` : `${done}. It belongs to no branch yet.`));
+      if (merge && here.isOpen()) toasts.success("The merge is finished.");
+      else if (branch && here.isOpen()) {
+        this.last = { id, summary: message.split("\n")[0] };
+        toasts.undoBriefly(
+          `Committed ${files} ${files === 1 ? "file" : "files"} to ${branch}.`,
+          () => void this.undoCommit(),
+        );
+      } else toasts.success(here.say(branch ? `${done} to ${branch}` : `${done}. It belongs to no branch yet.`));
       return true;
     } catch (e) {
       here.failed(e);

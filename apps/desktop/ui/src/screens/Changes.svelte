@@ -680,6 +680,12 @@
                 </span>
               </div>
             {/if}
+            {#if changes.last}
+              <div class="last-commit">
+                Last commit: <bdi>{changes.last.summary}</bdi> ·
+                <button type="button" class="inline-link" disabled={changes.busy || changes.gitLocked} onclick={firstClick(() => void changes.undoCommit())}>Undo</button>
+              </div>
+            {/if}
           {/snippet}
         </CommitBox>
       </section>
@@ -1299,6 +1305,12 @@
     color: var(--fg-0);
     font-size: var(--fs-sm);
     line-height: 1.5;
+  }
+  .last-commit {
+    color: var(--fg-2);
+    font-size: var(--fs-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
   .conflict-card {
     display: flex;

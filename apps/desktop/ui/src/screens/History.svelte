@@ -5,6 +5,7 @@
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
+  import RevertDialog from "../lib/components/RevertDialog.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
   import Splitter from "../lib/components/Splitter.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
@@ -30,6 +31,7 @@
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
+  let revertDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
   let visible = $state.raw({ first: 0, last: 1 });
 
   /** The one row that Tab reaches: the selected one, or the first in view. */
@@ -90,6 +92,12 @@
         items: [
           { label: "Copy commit ID", keys: "Ctrl+C", run: () => copyId(r) },
           { label: "Copy message", run: () => void copyMessage(r) },
+          "line",
+          {
+            label: "Revert this commit…",
+            why: r.parents.length > 1 ? "it is a merge" : undefined,
+            run: () => void revertDialog?.ask(r),
+          },
         ],
       };
     });
@@ -164,6 +172,8 @@
   const rowLabel = (r: HistoryRow) =>
     [r.summary, ...r.refs.map((x) => x.name), r.authorName, historyDate(r.time), r.shortId].join(", ");
 </script>
+
+<RevertDialog bind:this={revertDialog} />
 
 {#if !repo.summary}
   <NoRepository icon="history" body="Open a local Git repository to see its history." />

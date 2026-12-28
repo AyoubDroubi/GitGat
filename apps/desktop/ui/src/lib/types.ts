@@ -298,6 +298,18 @@ export interface CombineView {
   inTheWay: CombineView["both"];
 }
 
+/** What a revert will do (`revert_preview`). Nothing has changed yet. */
+export interface RevertView {
+  summary: string;
+  /** The last commit this is about; `revert` wants it back. */
+  head: string;
+  files: string[];
+  /** Changed again after the commit: Gate does not revert then. */
+  since: CombineView["both"];
+  /** Files with changes that are not committed. */
+  inTheWay: string[];
+}
+
 export interface HistoryPage {
   rows: HistoryRow[];
   hasMore: boolean;

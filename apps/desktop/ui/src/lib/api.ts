@@ -37,6 +37,7 @@ import type {
   ToolVersions,
   TypedMessage,
   MergeVersions,
+  RevertView,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -146,6 +147,12 @@ export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths",
 export const discardPaths = (paths: string[]) => callRepo<DiscardResult>("discard_paths", { paths });
 /** Returns the files that changed since, which are left as they are. */
 export const undoDiscard = (id: string) => callRepo<string[]>("undo_discard", { id });
+export const revertPreview = (id: string) => callRepo<RevertView>("revert_preview", { id });
+/** A new commit that undoes `id`. Refused when `head` is not the last commit any more. */
+export const revert = (id: string, head: string) => callRepo<string>("revert", { id, head });
+export const canUndoCommit = (id: string) => callRepo<boolean>("can_undo_commit", { id });
+/** Takes the last commit back while no server has it. Resolves with its message. */
+export const undoCommit = (id: string) => callRepo<string>("undo_commit", { id });
 /** The two versions of a file with a conflict. */
 export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
 /** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */

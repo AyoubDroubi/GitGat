@@ -37,6 +37,7 @@ import type {
   TypedMessage,
   MergeVersions,
   Merging,
+  RevertView,
 } from "./types";
 import { licenceOf, gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
 
@@ -442,6 +443,7 @@ export function resetMock(): void {
   assetsCase = null;
   gitCase = null;
   merging = null;
+  lastCommit = null;
   assetsLoaded = null;
   networks.clear();
 }
@@ -819,6 +821,48 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return [];
   },
 
+  revert_preview(args) {
+    const r = repoOrFail();
+    const files = filesOf(r, str(args, "id")).map((f) => f.path);
+    const time = Math.floor(Date.now() / 1000) - 4 * 86_400;
+    return {
+      summary: r.history.find((c) => c.id === args.id)?.summary ?? "",
+      head: r.history[0].id,
+      files,
+      since:
+        currentGitCase() === "revert-stops"
+          ? [{ path: files[0] ?? "Config/DefaultGame.ini", yours: null, authorName: "Omar Saleh", time }]
+          : [],
+      inTheWay: [],
+    } satisfies RevertView;
+  },
+
+  revert(args) {
+    const r = repoOrFail();
+    if (r.history[0].id !== args.head) fail("invalid_input", "the last commit is another one now");
+    return commitOnHead(r, `Revert "${r.history.find((c) => c.id === args.id)?.summary}"`);
+  },
+
+  can_undo_commit(args) {
+    return repoOrFail().history[0].id === args.id && lastCommit?.id === args.id;
+  },
+
+  undo_commit(args) {
+    const r = repoOrFail();
+    if (!lastCommit || lastCommit.id !== args.id || r.history[0].id !== args.id)
+      return fail("invalid_input", "this is not the last commit any more");
+    const { message, entries } = lastCommit;
+    lastCommit = null;
+    r.history.shift();
+    const head = headBranch(r);
+    if (head) {
+      head.ahead--;
+      addLabel(r, r.history[0].id, { name: head.name, kind: "local" });
+    }
+    r.entries = [...entries, ...r.entries.filter((e) => !entries.some((x) => x.path === e.path))];
+    return message;
+  },
+
   merge_versions(args) {
     repoOrFail();
     const isMap = /\.umap$/.test(str(args, "path"));
@@ -872,6 +916,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!message.trim()) fail("invalid_input", "commit message is empty");
     if (!merging && !r.entries.some((e) => e.staged)) fail("process", "nothing to commit");
     merging = null;
+    const before = clone(r.entries.filter((e) => e.staged));
     const committed: CommitFile[] = r.entries
       .filter((e) => e.staged)
       .map((e) => ({ path: e.path, status: e.staged as CommitFile["status"], renamedFrom: e.renamedFrom }));
@@ -879,6 +924,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     r.entries = r.entries.filter((e) => e.unstaged);
     const id = commitOnHead(r, message.split("\n")[0]);
     r.commitFiles.set(id, committed);
+    lastCommit = { id, message, entries: before };
     return id;
   },
 
@@ -1364,6 +1410,7 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
  * - `merge`: the same two in a merge that is not finished (choose, abort, finish);
  * - `merge-deleted`: the same, and the server deleted the map;
  * - `rebase`: the same in a rebase from another program;
+ * - `revert-stops`: a file was changed again after every commit (Revert);
  * - `switch-in-use`: every switch leaves files that another program holds open;
  * - `pull-in-use`: a pull stops half way, and once more until its files are gone;
  * - `switch-stopped`: a switch stopped earlier; its files lie beside own changes,
@@ -1387,6 +1434,7 @@ export type MockGitCase =
   | "merge"
   | "merge-deleted"
   | "rebase"
+  | "revert-stops"
   | "switch-in-use"
   | "pull-in-use"
   | "switch-stopped"
@@ -1399,6 +1447,7 @@ export type MockGitCase =
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let merging: Merging | null = null;
+let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null = null;
 let lfsSetUp = false;
 
 /** Chooses the state the game fixture opens in next (tests). */
