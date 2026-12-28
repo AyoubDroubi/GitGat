@@ -1805,7 +1805,11 @@ fn killing_only_the_watcher_never_leaves_git_running_unwatched() {
 fn a_barrage_without_its_guard_never_waits_for_a_background_program() {
     let repo = TestRepo::new();
     repo.git(&["config", "core.fsmonitor", "true"]);
-    pre_commit(&repo, "sleep 30 </dev/null >/dev/null 2>&1 &");
+    // Far longer than the commands need on a slow disk, unless the test ends it.
+    pre_commit(
+        &repo,
+        "(i=0; while [ ! -e .git/stop ] && [ $i -lt 600 ]; do sleep 1; i=$((i+1)); done) </dev/null >/dev/null 2>&1 &",
+    );
     repo.write("a.txt", b"1");
     let copy = Copied::new(false);
     let start = Instant::now();
@@ -1815,7 +1819,9 @@ fn a_barrage_without_its_guard_never_waits_for_a_background_program() {
         let out = finish(c);
         assert!(out.status.success(), "{args:?}");
     }
-    assert!(start.elapsed() < Duration::from_secs(25), "it waited");
+    let took = start.elapsed();
+    repo.write(".git/stop", b"");
+    assert!(took < Duration::from_secs(300), "it waited: {took:?}");
     let mut doctor = copy.command(&repo, &["doctor"]);
     doctor.stdout(Stdio::piped());
     let out = finish(doctor);
