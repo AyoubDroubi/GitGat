@@ -500,23 +500,24 @@ pub fn undo_create(root: &Path, file: StandardFile, text: &str) -> Result<(), Wr
 }
 
 /// `before` with `rules` at its end. What a person wrote stays byte for byte;
-/// a rule that is already a line of its own is not added again. `None` when
-/// nothing is missing.
+/// a rule that is already a line of its own is not added again, except one with
+/// `!` that a later line undoes. `None` when nothing is missing.
 pub fn with_rules(before: &[u8], rules: &[String]) -> Result<Option<Vec<u8>>, WriteError> {
     if is_utf16(before) {
         return Err(WriteError::Utf16);
     }
     let body = before.strip_prefix(b"\xef\xbb\xbf").unwrap_or(before);
-    let mut lines: Vec<&[u8]> = body
-        .split(|b| *b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+    let text = String::from_utf8_lossy(body);
+    let mut lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
     let crlf = body.windows(2).filter(|w| w == b"\r\n").count();
     let all = body.iter().filter(|b| **b == b'\n').count();
     let end: &[u8] = if crlf * 2 > all { b"\r\n" } else { b"\n" };
     let mut after = before.to_vec();
     for rule in rules {
-        if lines.contains(&rule.as_bytes()) {
+        if has_line(&lines, rule) {
             continue;
         }
         if !body.is_empty() && !after.ends_with(b"\n") {
@@ -524,15 +525,29 @@ pub fn with_rules(before: &[u8], rules: &[String]) -> Result<Option<Vec<u8>>, Wr
         }
         after.extend_from_slice(rule.as_bytes());
         after.extend_from_slice(end);
-        lines.push(rule.as_bytes());
+        lines.push(rule);
     }
     Ok((after != before).then_some(after))
+}
+
+/// Whether `rule` is one of `lines`. In git the last line that fits wins, so one
+/// with `!` counts only while no line after it hides the same again.
+fn has_line(lines: &[&str], rule: &str) -> bool {
+    let Some(at) = lines.iter().rposition(|line| *line == rule) else {
+        return false;
+    };
+    rule.strip_prefix('!').is_none_or(|kept| {
+        !lines[at + 1..]
+            .iter()
+            .any(|line| !line.is_empty() && !line.starts_with(['#', '!']) && hides(line, kept))
+    })
 }
 
 /// Those of `rules` that the `.gitignore` in `before` does not have yet, also
 /// not in another spelling: `Saved/` and `Saved/*` say enough about `/Saved/`.
 /// A rule that would hide again what a line with `!` keeps is left out as well:
-/// at the end of the file it would win.
+/// at the end of the file it would win. When `rules` have that line too, both
+/// are missing, and the line with `!` comes after the rule once more.
 /// Only a comparison of words. Git itself is asked before a rule is added.
 pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
     let bare = |rule: &str| {
@@ -552,12 +567,14 @@ pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
             })
     };
     let text = String::from_utf8_lossy(before);
-    let (kept, hidden): (Vec<&str>, Vec<&str>) = text
+    let mut lines: Vec<&str> = text
         .trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim_end)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .partition(|line| line.starts_with('!'));
+        .collect();
+    let (kept, hidden): (Vec<&str>, Vec<&str>) =
+        lines.iter().partition(|line| line.starts_with('!'));
     let there: Vec<(String, bool)> = hidden
         .into_iter()
         .map(|line| {
@@ -566,21 +583,30 @@ pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
             (bare(line), anywhere)
         })
         .collect();
-    rules
-        .iter()
-        .filter(|rule| {
-            if rule.starts_with('!') {
-                return !kept.contains(&rule.as_str());
-            }
-            let wanted = bare(rule);
-            let last = wanted.rsplit('/').next().unwrap_or_default();
-            let is_there = there
+    let is_missing = |rule: &str, later: &[String]| {
+        let wanted = bare(rule);
+        let last = wanted.rsplit('/').next().unwrap_or_default();
+        let is_there = there
+            .iter()
+            .any(|(line, anywhere)| covers(line, &wanted) || (*anywhere && covers(line, last)));
+        !is_there
+            && !kept
                 .iter()
-                .any(|(line, anywhere)| covers(line, &wanted) || (*anywhere && covers(line, last)));
-            !is_there && !kept.iter().any(|line| hides(rule, &line[1..]))
-        })
-        .cloned()
-        .collect()
+                .any(|line| hides(rule, &line[1..]) && !later.iter().any(|r| r == line))
+    };
+    let mut missing = Vec::new();
+    for (at, rule) in rules.iter().enumerate() {
+        let wanted = if rule.starts_with('!') {
+            !has_line(&lines, rule)
+        } else {
+            is_missing(rule, &rules[at + 1..])
+        };
+        if wanted {
+            lines.push(rule);
+            missing.push(rule.clone());
+        }
+    }
+    missing
 }
 
 /// Whether `rule` hides what the rule `kept` is about, or a folder it is in.

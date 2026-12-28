@@ -265,18 +265,29 @@ async fn added_rules_never_hide_what_the_person_keeps() {
     let repo = TestRepo::new();
     let (_, rules) = node_rules(&repo);
     let cli = repo.cli().await;
-    for own in [".env*\n!.env.example\n", ".env\n!.env.example\n"] {
+    // `.env.*` is needed after `.env` alone, and then the example once more.
+    let pair: &[&str] = &[".env.*", "!.env.example"];
+    for (own, offered) in [
+        (".env*\n!.env.example\n", &[] as &[&str]),
+        (".env\n!.env.example\n", pair),
+        ("!.env.example\n.env\n", pair),
+    ] {
         repo.write(".gitignore", own.as_bytes());
         let missing = missing_rules(own.as_bytes(), &rules);
-        assert!(!missing.is_empty());
-        assert!(
-            !missing.iter().any(|rule| rule.contains(".env")),
-            "{missing:?}"
-        );
-        add_rules(repo.work.path(), &missing).unwrap();
+        let about_env: Vec<&String> = missing.iter().filter(|r| r.contains(".env")).collect();
+        assert_eq!(about_env, offered, "{own}");
+        let added = add_rules(repo.work.path(), &missing).unwrap();
+        assert_eq!(added.lines().count(), missing.len(), "{own}");
         let kept = why(&cli, ".env.example").await;
         assert!(kept.rule.is_none_or(|rule| !rule.ignores()), "{own}");
-        assert!(why(&cli, ".env").await.rule.unwrap().ignores());
+        for secret in [".env", ".env.local", ".env.production"] {
+            let hidden = why(&cli, secret).await.rule;
+            assert!(hidden.is_some_and(|rule| rule.ignores()), "{own} {secret}");
+        }
+        let now = std::fs::read(repo.work.path().join(".gitignore")).unwrap();
+        assert_eq!(missing_rules(&now, &rules), Vec::<String>::new(), "{own}");
+        // The same once more adds nothing.
+        assert_eq!(add_rules(repo.work.path(), &missing).unwrap(), "", "{own}");
     }
 }
 
