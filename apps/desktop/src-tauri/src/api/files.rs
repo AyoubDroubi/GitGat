@@ -408,6 +408,52 @@ pub async fn ignore(
     })
 }
 
+/// Takes the new files of `folders` out of the commit and ignores the folders in
+/// the `.gitignore`. The files stay. [`undo_ignore`] takes the rules back.
+pub async fn ignore_folders(
+    state: &AppState,
+    repo: u64,
+    folders: &[String],
+) -> Result<IgnoredView, ApiError> {
+    if folders.iter().any(|f| !f.ends_with('/')) {
+        return Err(ApiError::invalid_input("a folder ends with `/`"));
+    }
+    // The rule of a folder is made from a file in it.
+    let inside: Vec<String> = folders.iter().map(|f| format!("{f}file")).collect();
+    let rules = standard::rules_for(IgnoreWhat::Folder, &parse_paths(&inside)?)
+        .filter(|rules| !rules.is_empty())
+        .ok_or_else(|| ApiError::invalid_input("there is no folder to ignore"))?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let staged: Vec<RepoPath> = repo
+        .git
+        .status(&repo.cancel)
+        .await?
+        .into_iter()
+        .filter(|c| c.staged == Some(ChangeKind::Added))
+        .map(|c| c.path)
+        .filter(|path| folders.iter().any(|f| path.as_str().starts_with(f)))
+        .collect();
+    if !staged.is_empty() {
+        repo.git.unstage(&staged, &repo.cancel).await?;
+    }
+    let (file, wanted) = (rules_file(&repo, false), rules.clone());
+    let result = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &wanted))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(rules_name(false), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "ignore", rules_name(false).into(), outcome).await;
+    let added = result?;
+    Ok(IgnoredView {
+        rules,
+        added: added.text,
+        created: added.created,
+        shown_by: None,
+    })
+}
+
 fn rules_name(only_here: bool) -> &'static str {
     if only_here {
         ".git/info/exclude"

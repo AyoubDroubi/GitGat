@@ -740,6 +740,15 @@ pub async fn ignore(
 }
 
 #[tauri::command]
+pub async fn ignore_folders(
+    state: State<'_, AppState>,
+    repo: u64,
+    folders: Vec<String>,
+) -> Result<IgnoredView, ApiError> {
+    files::ignore_folders(&state, repo, &folders).await
+}
+
+#[tauri::command]
 pub async fn undo_ignore(
     state: State<'_, AppState>,
     repo: u64,

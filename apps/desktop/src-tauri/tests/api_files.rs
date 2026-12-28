@@ -384,3 +384,28 @@ async fn a_file_that_git_holds_is_not_ignored() {
     }
     assert!(!repo.work.path().join(".gitignore").exists());
 }
+
+#[tokio::test]
+async fn staged_folders_of_unreal_leave_the_commit_and_are_ignored() {
+    let (repo, state, id) = opened().await;
+    repo.git(&["add", "-A"]);
+    let warned = files::staged_warnings(&state, id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&warned).unwrap(),
+        json!([{"kind": "unrealFolder", "path": "Game/Saved/", "files": 1}])
+    );
+    let done = files::ignore_folders(&state, id, &["Game/Saved/".into()])
+        .await
+        .unwrap();
+    assert_eq!(done.rules, ["/Game/Saved/"]);
+    assert!(done.created);
+    assert!(!shown(&state, id).await.contains("new.log"));
+    assert_eq!(files::staged_warnings(&state, id).await.unwrap(), []);
+    assert!(repo.work.path().join("Game/Saved/new.log").exists());
+    files::undo_ignore(&state, id, done.added, done.created, false)
+        .await
+        .unwrap();
+    assert!(shown(&state, id).await.contains("new.log"));
+    let error = files::ignore_folders(&state, id, &["Game/Saved".into()]).await;
+    assert_eq!(error.unwrap_err().kind, "invalid_input");
+}
