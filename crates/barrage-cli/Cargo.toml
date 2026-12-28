@@ -1,6 +1,6 @@
 [package]
 name = "barrage-cli"
-version = "0.1.3"
+version = "0.1.4"
 description = "Barrage on the command line, for people, scripts and AI agents"
 edition.workspace = true
 rust-version.workspace = true
