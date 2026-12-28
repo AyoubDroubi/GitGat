@@ -3,7 +3,7 @@
 //! Argument names are camelCase on the JS side (`maxLines`); Tauri maps them
 //! to the snake_case parameters here.
 
-use barrage_git::{CommitFiles, FileDiff, Replaced};
+use barrage_git::{CommitFiles, FileDiff, Replaced, Side, Versions};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -116,6 +116,30 @@ pub async fn undo_discard(
     id: String,
 ) -> Result<Vec<String>, ApiError> {
     changes::undo_discard(&state, repo, id).await
+}
+
+#[tauri::command]
+pub async fn merge_versions(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+) -> Result<Versions, ApiError> {
+    changes::merge_versions(&state, repo, &path).await
+}
+
+#[tauri::command]
+pub async fn take_version(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    side: Side,
+) -> Result<(), ApiError> {
+    changes::take_version(&state, repo, &path, side).await
+}
+
+#[tauri::command]
+pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    changes::abort_merge(&state, repo).await
 }
 
 #[tauri::command]

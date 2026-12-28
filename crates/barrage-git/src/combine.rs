@@ -350,7 +350,7 @@ impl GitCli {
     }
 
     /// Paths that differ between two commits or trees.
-    async fn changed_between(
+    pub(crate) async fn changed_between(
         &self,
         from: &str,
         to: &str,
@@ -438,7 +438,7 @@ impl GitCli {
     }
 
     /// Who changed `path` last in `range`, and when.
-    async fn last_change(
+    pub(crate) async fn last_change(
         &self,
         range: &str,
         path: &str,

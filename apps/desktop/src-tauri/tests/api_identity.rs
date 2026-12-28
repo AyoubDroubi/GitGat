@@ -83,6 +83,9 @@ async fn commands_for_the_repository_before_do_not_touch_the_open_one() {
     refused(changes::stage(&state, old, files()).await);
     refused(changes::stage_all(&state, old, files()).await);
     refused(changes::restore_left_over(&state, old, files()).await);
+    refused(changes::undo_stage(&state, old, Vec::new()).await);
+    refused(changes::take_version(&state, old, FILE, barrage_git::Side::Mine).await);
+    refused(changes::abort_merge(&state, old).await);
     refused(changes::commit(&state, old, "x").await);
     refused(changes::commit_with_left_over(&state, old, "x").await);
     refused(branches::create(&state, old, "x", "HEAD").await);
@@ -105,6 +108,7 @@ async fn commands_for_the_repository_before_do_not_touch_the_open_one() {
     let id = "a".repeat(40);
     refused(repo::head(&state, old).await);
     refused(changes::status(&state, old).await);
+    refused(changes::merge_versions(&state, old, FILE).await);
     refused(changes::diff(&state, old, FILE, false, false).await);
     refused(branches::list(&state, old).await);
     refused(branches::list_remote(&state, old).await);

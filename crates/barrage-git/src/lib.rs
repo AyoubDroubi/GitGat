@@ -16,6 +16,7 @@ mod history;
 mod ignore;
 mod kind;
 mod lfs;
+mod merging;
 mod names;
 mod operation;
 mod outgoing;
@@ -43,6 +44,7 @@ pub use history::{
 pub use ignore::{IgnoreReason, IgnoreRule, RulePreview};
 pub use kind::GitErrorKind;
 pub use lfs::lfs_is_set_up;
+pub use merging::{Merging, Running, Side, Version, Versions};
 pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use outgoing::Outgoing;
 pub use porcelain::parse_porcelain_v2_z;

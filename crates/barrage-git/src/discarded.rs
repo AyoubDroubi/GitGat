@@ -290,10 +290,20 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> (Result<(), GitError>, Option<Discarded>) {
+        self.keeping(paths, self.discard(paths, cancel)).await
+    }
+
+    /// Runs `work`, which replaces or removes some of `paths` in the folder,
+    /// and keeps what they held before.
+    pub(crate) async fn keeping(
+        &self,
+        paths: &[RepoPath],
+        work: impl Future<Output = Result<(), GitError>>,
+    ) -> (Result<(), GitError>, Option<Discarded>) {
         if paths.is_empty() {
             return (Ok(()), None);
         }
-        const KEEP: &str = "nothing was discarded, because no copy could be kept";
+        const KEEP: &str = "nothing was changed, because no copy could be kept";
         let all = self.git_dir().join(FOLDER);
         let (root, mine) = (self.root().to_owned(), paths.to_vec());
         let kept = blocking(KEEP, {
@@ -314,7 +324,7 @@ impl GitCli {
             Ok(kept) => kept,
             Err(e) => return (Err(e), None),
         };
-        let result = self.discard(paths, cancel).await;
+        let result = work.await;
         let id = folder
             .file_name()
             .and_then(OsStr::to_str)

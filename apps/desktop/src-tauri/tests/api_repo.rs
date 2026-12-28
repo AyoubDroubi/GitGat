@@ -533,6 +533,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
         unfinished: None,
         lfs_missing: false,
         unfinished_error: None,
+        merging: None,
     };
     assert_eq!(
         serde_json::to_value(&ok).unwrap(),
@@ -547,7 +548,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             "lockability": {"state": "ok"},
             "unfinished": null,
             "lfsMissing": false,
-            "unfinishedError": null
+            "unfinishedError": null,
+            "merging": null
         })
     );
     let bad = changes::LockabilityState::Unavailable {

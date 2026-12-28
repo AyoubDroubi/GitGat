@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError,
-    OperationSlot::Worktree, Replaced, Unfinished,
+    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError, Merging,
+    OperationSlot::Worktree, Replaced, Side, Unfinished, Versions,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -80,6 +80,8 @@ pub struct StatusView {
     pub unfinished: Option<Unfinished>,
     /// Why that could not be told. The list is complete all the same.
     pub unfinished_error: Option<String>,
+    /// A merge with conflicts, or what another program began.
+    pub merging: Option<Merging>,
 }
 
 pub(crate) fn letter(kind: &ChangeKind) -> &'static str {
@@ -208,9 +210,10 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
     state.with_assets(repo.generation, |cache| cache.local = local);
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, repo, &paths).await;
-    let (unfinished, lfs_missing) = tokio::join!(
+    let (unfinished, lfs_missing, merging) = tokio::join!(
         repo.git.unfinished(&changes, &repo.cancel),
-        repo.git.lfs_missing(&repo.cancel)
+        repo.git.lfs_missing(&repo.cancel),
+        repo.git.merging(&repo.cancel)
     );
     // Staging asks again, and refuses when it can't be told.
     let lfs_missing = lfs_missing.unwrap_or(false);
@@ -247,6 +250,8 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
         lfs_missing,
         unfinished,
         unfinished_error,
+        // It can end between two looks: the next status tells.
+        merging: merging.unwrap_or_default(),
     })
 }
 
@@ -412,6 +417,57 @@ pub async fn undo_discard(
     };
     journal(state, &repo, "undo_discard", id, outcome.to_owned()).await;
     Ok(result?.iter().map(|p| p.as_str().to_owned()).collect())
+}
+
+/// The two versions of a file with a conflict.
+pub async fn merge_versions(state: &AppState, repo: u64, path: &str) -> Result<Versions, ApiError> {
+    let repo = state.repo(repo).await?;
+    let path = RepoPath::parse(path)?;
+    Ok(repo.git.versions(&path, &repo.cancel).await?)
+}
+
+/// Solves a conflict with one version, whole. What the file held is kept like
+/// the content of a discard.
+pub async fn take_version(
+    state: &AppState,
+    repo: u64,
+    path: &str,
+    side: Side,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "merge").await?;
+    let path = RepoPath::parse(path)?;
+    let (result, _) = repo.git.take_version(&path, side, &repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok",
+        Err(e) => e.kind().as_str(),
+    };
+    journal(
+        state,
+        &repo,
+        "take_version",
+        format!("{side:?}"),
+        outcome.to_owned(),
+    )
+    .await;
+    Ok(result?)
+}
+
+pub async fn abort_merge(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "merge").await?;
+    let result = repo.git.abort_merge(&repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok",
+        Err(e) => e.kind().as_str(),
+    };
+    journal(
+        state,
+        &repo,
+        "abort_merge",
+        String::new(),
+        outcome.to_owned(),
+    )
+    .await;
+    Ok(result?)
 }
 
 /// Restores the named files that a switch or pull left over, and returns those
