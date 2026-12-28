@@ -148,6 +148,12 @@
     border-radius: var(--r-sm);
     font-weight: 600;
   }
+  /* Not stretched by the two lines beside it: the focus ring follows the box. */
+  .list input {
+    flex: none;
+    align-self: flex-start;
+    margin-top: 3px;
+  }
   .list label.on {
     border-color: var(--volt-text);
   }

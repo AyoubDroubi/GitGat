@@ -176,6 +176,7 @@ const pairs: string[][] = [
   ["--fg-1", "--bg-1", "--volt-soft"],
   // Changes: "2 with conflicts", and "Left over" on a plain, pointed and selected row.
   ["--warn-text", "--bg-0"],
+  ["--warn-text", "--bg-1"],
   ["--warn-text", "--bg-0", "--hover-soft"],
   ["--warn-text", "--bg-0", "--volt-soft"],
   // Volt as text: focus-adjacent labels, current-branch label, the Rail repo tile.

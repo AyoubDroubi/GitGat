@@ -240,6 +240,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* fg-2 has only 4.21:1 on bg-3 in light. */
+  .row.selected .meta {
+    color: var(--fg-1);
+  }
   .chip {
     flex: none;
     border-radius: var(--r-xs);

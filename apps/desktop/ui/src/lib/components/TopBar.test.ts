@@ -16,6 +16,19 @@ describe("TopBar", () => {
     expect(container.querySelector(".status")?.textContent?.trim()).toBe("2 ahead · 0 behind origin");
   });
 
+  it("warns by colour only when both sides have new commits", () => {
+    const warns = (ahead: number, behind: number) => {
+      repo.head = { ...repo.head!, ahead, behind };
+      const { container, unmount } = render(TopBar);
+      const found = container.querySelector(".status")!.classList.contains("both");
+      unmount();
+      return found;
+    };
+    expect(warns(2, 3)).toBe(true);
+    expect(warns(0, 3)).toBe(false);
+    expect(warns(2, 0)).toBe(false);
+  });
+
   it("says the upstream is gone instead of 0 ahead · 0 behind", () => {
     repo.head = { ...repo.head!, gone: true, ahead: 0, behind: 0 };
     const { container } = render(TopBar);

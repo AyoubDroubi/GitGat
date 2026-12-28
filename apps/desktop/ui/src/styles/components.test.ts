@@ -67,6 +67,14 @@ describe("Repository files at 150% and in light", () => {
     expect(css).toMatch(/input\[type="checkbox"\],\s*input\[type="radio"\] \{\s*accent-color: var\(--volt\)/);
   });
 
+  it("does not stretch the round button of a licence, so that its focus ring is round", () => {
+    expect(read("lib", "components", "LicenceDialog.svelte")).toMatch(/\.list input \{\s*flex: none;\s*align-self: flex-start;/);
+  });
+
+  it("keeps the second line of a chosen branch readable: fg-2 has only 4.21:1 on bg-3 in light", () => {
+    expect(read("lib", "components", "BranchRow.svelte")).toMatch(/\.row\.selected \.meta \{\s*color: var\(--fg-1\)/);
+  });
+
   it.each(["dark", "light"])("the red button of Stop tracking can be read in %s", (theme) => {
     const [dark, light] = read("styles", "tokens.css").split(/\[data-theme="light"\]/);
     const token = (name: string) => {

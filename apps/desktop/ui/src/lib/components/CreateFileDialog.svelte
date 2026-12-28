@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import * as api from "../api";
   import { friendlyMessage } from "../messages";
   import { repo } from "../stores/repo.svelte";
@@ -36,6 +36,7 @@
   const PREVIEW_MS = import.meta.env.MODE === "test" ? 0 : 400;
 
   let dialog: HTMLDialogElement | undefined = $state();
+  let cancel: HTMLButtonElement | undefined = $state();
   /** What the dialog shows: stays while it closes. */
   let shown = $state<RepoFileView | null>(null);
   let kind = $state<IgnoreKind>("empty");
@@ -66,6 +67,8 @@
         if (dialog.open) return;
         if (typeof dialog.showModal === "function") dialog.showModal();
         else dialog.setAttribute("open", "");
+        // The buttons are drawn only now that there is a file.
+        void tick().then(() => cancel?.focus());
       } else if (dialog.open) {
         if (typeof dialog.close === "function") dialog.close();
         else dialog.removeAttribute("open");
@@ -197,7 +200,7 @@
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={onclose}>Cancel</button>
+      <button type="button" bind:this={cancel} onclick={onclose}>Cancel</button>
       <button type="button" class="go" disabled={writing || text === ""} onclick={() => void create()}>
         {writing ? "Creating…" : "Create file"}
       </button>

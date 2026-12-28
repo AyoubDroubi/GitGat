@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import * as api from "../api";
   import { setOpen } from "../dialog";
   import { friendlyMessage } from "../messages";
@@ -18,6 +18,7 @@
   } = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
+  let cancel: HTMLButtonElement | undefined = $state();
   /** What the dialog shows: stays while it closes. */
   let shown = $state<string[]>([]);
   let chosen = $state<string[]>([]);
@@ -44,6 +45,8 @@
         void count(next.filter((r) => !keeps(r)));
       } else asked++;
       setOpen(dialog, next !== null);
+      // The buttons are drawn only now that there are rules.
+      if (next) void tick().then(() => cancel?.focus());
     });
   });
 
@@ -112,7 +115,7 @@
       </ul>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
-        <button type="button" onclick={onclose}>Cancel</button>
+        <button type="button" bind:this={cancel} onclick={onclose}>Cancel</button>
         <button type="submit" class="go" disabled={writing || inOrder.length === 0}>
           {writing ? "Adding…" : inOrder.length === 1 ? "Add 1 rule" : `Add ${inOrder.length} rules`}
         </button>

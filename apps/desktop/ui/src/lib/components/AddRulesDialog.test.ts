@@ -19,3 +19,8 @@ it("says what a rule with ! is for, and does not count what it hides", async () 
   expect(row("!.env.example").queryByText(/Hides|Counting/)).toBeNull();
   expect(mockCalls.filter((c) => c.command === "preview_rules").map((c) => c.args.text)).toEqual([".env.*"]);
 });
+
+it("opens with Cancel in focus", async () => {
+  const view = render(AddRulesDialog, { rules: [".env.*"], onclose: () => {}, onadded: () => {} });
+  await waitFor(() => expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" })));
+});

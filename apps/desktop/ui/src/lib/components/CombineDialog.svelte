@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { exactTime, historyDate, splitPath } from "../format";
   import { route } from "../route.svelte";
   import { changes } from "../stores/changes.svelte";
@@ -44,7 +44,8 @@
         if (dialog.open) return;
         if (typeof dialog.showModal === "function") dialog.showModal();
         else dialog.setAttribute("open", "");
-        first?.focus();
+        // The buttons are drawn only now that there is a plan.
+        void tick().then(() => first?.focus());
       } else if (dialog.open) {
         if (typeof dialog.close === "function") dialog.close();
         else dialog.removeAttribute("open");

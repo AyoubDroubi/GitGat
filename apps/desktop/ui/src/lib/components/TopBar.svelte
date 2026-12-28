@@ -43,7 +43,10 @@
       Switching to <bdi class="mono">{branches.switching}</bdi>…
     </span>
   {:else if repo.head}
-    <span class="status" title={upstreamRemote && !repo.head.gone ? "As of the last fetch" : undefined}>
+    <span
+      class={["status", upstreamRemote && !repo.head.gone && repo.head.ahead > 0 && repo.head.behind > 0 && "both"]}
+      title={upstreamRemote && !repo.head.gone ? "As of the last fetch" : undefined}
+    >
       {#if repo.head.gone}
         Upstream gone
       {:else if upstreamRemote}
@@ -100,6 +103,10 @@
   .branch-icon {
     display: flex;
     color: var(--volt-text);
+  }
+  /* Both sides have new commits: a plain pull or push does not get through. */
+  .status.both {
+    color: var(--warn-text);
   }
   .status {
     color: var(--fg-2);

@@ -143,6 +143,11 @@ describe("Repository files", () => {
     expect(sent("create_repo_file")).toEqual([]);
   });
 
+  it("opens with Cancel in focus", async () => {
+    const { dialog } = await openCreate();
+    await waitFor(() => expect(document.activeElement).toBe(dialog.getByRole("button", { name: "Cancel" })));
+  });
+
   it("writes the text as the person left it", async () => {
     const { view, dialog, text } = await openCreate();
     await fireEvent.input(text(), { target: { value: "/mine/\n" } });

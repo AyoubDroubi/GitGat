@@ -44,6 +44,14 @@ describe("Combine", () => {
     expect(toasts.items).toHaveLength(0);
   });
 
+  it.each([
+    ["diverged", "Cancel"],
+    ["diverged-dirty", "Close"],
+  ] as const)("opens with the harmless button in focus (%s)", async (which, name) => {
+    const { view } = await pulled(which);
+    await waitFor(() => expect(document.activeElement).toBe(view.getByRole("button", { name })));
+  });
+
   it("lists all files when asked", async () => {
     const { view } = await pulled("diverged");
     expect(view.queryByText("Content/Maps/L_Spawn.umap")).toBeNull();
