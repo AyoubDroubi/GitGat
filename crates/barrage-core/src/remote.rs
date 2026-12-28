@@ -212,8 +212,8 @@ mod tests {
     #[test]
     fn azure_https_plain() {
         assert_eq!(
-            parse_remote("https://dev.azure.com/InfiniteTek/MEP/_git/Collection"),
-            azure("InfiniteTek", "MEP", "Collection")
+            parse_remote("https://dev.azure.com/ExampleOrg/Demo/_git/Project"),
+            azure("ExampleOrg", "Demo", "Project")
         );
     }
 
