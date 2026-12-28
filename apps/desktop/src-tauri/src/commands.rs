@@ -24,7 +24,7 @@ use crate::{
         },
         history::{self, FoundCommit, HistoryPage, SearchPage},
         outside,
-        repo::{self, HeadView, RecentEntry, RepoSummary},
+        repo::{self, HeadView, RecentEntry, RemovedRecent, RepoSummary},
         settings::{self, LockRules, ToolVersions, TypedMessage},
     },
     error::ApiError,
@@ -65,8 +65,19 @@ pub async fn start_warning(state: State<'_, AppState>) -> Result<Option<ApiError
 }
 
 #[tauri::command]
-pub async fn remove_recent(state: State<'_, AppState>, path: String) -> Result<(), ApiError> {
+pub async fn remove_recent(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<RemovedRecent>, ApiError> {
     repo::remove_recent(&state, &path).await
+}
+
+#[tauri::command]
+pub async fn put_back_recent(
+    state: State<'_, AppState>,
+    removed: Vec<RemovedRecent>,
+) -> Result<(), ApiError> {
+    repo::put_back_recent(&state, removed).await
 }
 
 #[tauri::command]
@@ -812,6 +823,7 @@ mod tests {
             "start_warning",
             "recent_repos",
             "remove_recent",
+            "put_back_recent",
             "tool_versions",
             "get_setting",
             "set_setting",

@@ -52,6 +52,7 @@ pub fn run() {
             commands::start_warning,
             commands::recent_repos,
             commands::remove_recent,
+            commands::put_back_recent,
             commands::get_status,
             commands::head,
             commands::stage_paths,

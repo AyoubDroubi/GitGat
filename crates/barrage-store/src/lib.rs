@@ -162,6 +162,25 @@ impl Store {
         Ok(removed > 0)
     }
 
+    /// Puts an entry back that [`Self::remove_recent`] forgot. One that was
+    /// opened again meanwhile stays as it is.
+    pub fn put_back_recent(
+        &self,
+        recent: &RecentRepo,
+        message: Option<&TypedMessage>,
+    ) -> Result<(), StoreError> {
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO recent_repos (path, last_opened) VALUES (?1, ?2)",
+            params![utf8(&recent.path)?, recent.last_opened],
+        )?;
+        if added > 0
+            && let Some(message) = message
+        {
+            self.keep_message(&recent.path, message)?;
+        }
+        Ok(())
+    }
+
     /// Most recently opened repositories, newest first.
     pub fn recents(&self, limit: usize) -> Result<Vec<RecentRepo>, StoreError> {
         let mut stmt = self.conn.prepare(

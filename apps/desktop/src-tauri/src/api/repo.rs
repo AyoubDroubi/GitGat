@@ -11,8 +11,8 @@ use std::{
 };
 
 use barrage_git::GitCli;
-use barrage_store::{Store, StoreError};
-use serde::Serialize;
+use barrage_store::{RecentRepo, Store, StoreError, TypedMessage};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -484,23 +484,66 @@ pub async fn recents(state: &AppState) -> Result<Vec<RecentEntry>, ApiError> {
     .map_err(join_error)?
 }
 
+/// What [`remove_recent`] forgot, for [`put_back_recent`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedRecent {
+    pub path: String,
+    pub last_opened: i64,
+    /// The message that was being written.
+    pub summary: String,
+    pub description: String,
+}
+
 /// Removes `path` (and any other spelling of the same folder) from the
 /// recents list. Never touches the folder itself; unknown paths are fine.
-pub async fn remove_recent(state: &AppState, path: &str) -> Result<(), ApiError> {
+pub async fn remove_recent(state: &AppState, path: &str) -> Result<Vec<RemovedRecent>, ApiError> {
     let store = state.store();
     let target = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
         let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        let mut removed = Vec::new();
         for recent in store.recents(RECENTS_SCANNED)? {
             if same_path(&recent.path, &target) {
+                let message = store.typed_message(&recent.path)?.unwrap_or_default();
                 store.remove_recent(&recent.path)?;
+                removed.push(RemovedRecent {
+                    path: recent.path.to_string_lossy().into_owned(),
+                    last_opened: recent.last_opened,
+                    summary: message.summary,
+                    description: message.description,
+                });
             }
         }
-        Ok::<(), StoreError>(())
+        Ok(removed)
     })
     .await
-    .map_err(join_error)??;
-    Ok(())
+    .map_err(join_error)?
+}
+
+/// Takes [`remove_recent`] back.
+pub async fn put_back_recent(
+    state: &AppState,
+    removed: Vec<RemovedRecent>,
+) -> Result<(), ApiError> {
+    let store = state.store();
+    tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        for r in removed {
+            let recent = RecentRepo {
+                path: r.path.into(),
+                last_opened: r.last_opened,
+            };
+            let message = TypedMessage {
+                summary: r.summary,
+                description: r.description,
+            };
+            store.put_back_recent(&recent, Some(&message))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(join_error)?
 }
 
 pub(crate) fn join_error(e: tokio::task::JoinError) -> ApiError {

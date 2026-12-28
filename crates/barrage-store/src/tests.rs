@@ -125,6 +125,28 @@ fn a_typed_message_is_kept_for_each_repository() {
 }
 
 #[test]
+fn a_forgotten_repository_is_put_back_where_it_was() {
+    let s = Store::open_in_memory().unwrap();
+    let game = RecentRepo {
+        path: PathBuf::from("C:/game"),
+        last_opened: 7,
+    };
+    let half = TypedMessage {
+        summary: "half".into(),
+        description: String::new(),
+    };
+    s.put_back_recent(&game, Some(&half)).unwrap();
+    assert_eq!(s.recents(10).unwrap(), std::slice::from_ref(&game));
+    assert_eq!(s.typed_message(&game.path).unwrap(), Some(half));
+    // Opened again before the Undo: the newer entry stays.
+    s.touch_recent(&game.path).unwrap();
+    s.put_back_recent(&game, Some(&TypedMessage::default()))
+        .unwrap();
+    assert!(s.recents(10).unwrap()[0].last_opened > 7);
+    assert!(s.typed_message(&game.path).unwrap().is_some());
+}
+
+#[test]
 fn a_forgotten_repository_leaves_no_message() {
     let s = Store::open_in_memory().unwrap();
     let game = Path::new("C:/game");
