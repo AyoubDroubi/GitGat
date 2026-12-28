@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import type { AffectedFile, ChangeEntry, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
+import type { AffectedFile, ChangeEntry, CommitWarning, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
 import { drafts } from "./drafts.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -56,6 +56,8 @@ class ChangesStore {
   /** Files with a conflict, whatever the filter shows. */
   openConflicts = $derived((this.view?.entries ?? []).filter((e) => e.conflicted).length);
   private suspected = $state<Suspect[]>([]);
+  /** What the person may regret about the staged files. */
+  warnings = $state<CommitWarning[]>([]);
   /** Staged contents that the person said hold no password. */
   private fine = $state<string[]>([]);
   /** The staged contents that `suspected` is about. */
@@ -154,6 +156,7 @@ class ChangesStore {
     this.last = null;
     this.view = null;
     this.suspected = [];
+    this.warnings = [];
     this.searched = "";
     this.filter = "";
     this.epoch++;
@@ -198,13 +201,13 @@ class ChangesStore {
     if (wanted === this.searched) return;
     this.searched = wanted;
     this.suspected = [];
+    this.warnings = [];
     if (!wanted) return;
-    try {
-      const found = await api.stagedSecrets();
-      if (this.searched === wanted) this.suspected = found;
-    } catch {
-      if (this.searched === wanted) this.searched = "";
-    }
+    const [suspected, warnings] = await Promise.allSettled([api.stagedSecrets(), api.stagedWarnings()]);
+    if (this.searched !== wanted) return;
+    if (suspected.status === "fulfilled") this.suspected = suspected.value;
+    if (warnings.status === "fulfilled") this.warnings = warnings.value;
+    if (suspected.status === "rejected" || warnings.status === "rejected") this.searched = "";
   }
 
   /** The person looked at the file: quiet until its staged content changes. */
@@ -566,6 +569,18 @@ class ChangesStore {
       const message = onlyHere ? `Ignored ${what} only on this computer.` : `Added ${what} to .gitignore.`;
       if (undo) toasts.undo(message, undo);
       else toasts.info(`${what} was there already.`);
+    });
+  }
+
+  /** Takes the new files of these folders out of the commit and ignores the folders. The files stay. */
+  ignoreFolders(folders: string[]): Promise<void> {
+    return this.mutate(async () => {
+      const here = repo.here();
+      const { rules, added, created } = await api.ignoreFolders(folders);
+      if (!here.isOpen()) return;
+      const what = rules.length === 1 ? rules[0] : `${rules.length} folders`;
+      if (added === "") toasts.info(`${what} was there already.`);
+      else toasts.undo(`Added ${what} to .gitignore.`, () => void this.mutate(() => api.undoIgnore(added, created, false)));
     });
   }
 

@@ -39,6 +39,7 @@ import type {
   ToolVersions,
   TypedMessage,
   CommitHelp,
+  CommitWarning,
   DiffLine,
   LinesTo,
   MergeVersions,
@@ -300,12 +301,15 @@ export const addRules = (rules: string[]) => callRepo<string>("add_rules", { rul
 /** Ignores new files, in the `.gitignore` or only on this computer. */
 export const ignore = (paths: string[], target: IgnoreTarget, onlyHere: boolean) =>
   callRepo<Ignored>("ignore", { paths, target, onlyHere });
+/** The same for folders whose files are staged already: they leave the commit. */
+export const ignoreFolders = (folders: string[]) => callRepo<Ignored>("ignore_folders", { folders });
 export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =>
   callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const undoAddRules = (added: string) => callRepo<null>("undo_add_rules", { added });
 /** Staged files that look as if they hold a password. */
 export const stagedSecrets = () => callRepo<Suspect[]>("staged_secrets");
+export const stagedWarnings = () => callRepo<CommitWarning[]>("staged_warnings");
 /** What the rules in `text` would match. Writes nothing. */
 export const previewRules = (text: string) => callRepo<RulePreview>("preview_rules", { text });
 export const whyIgnored = (path: string) => callRepo<IgnoreReason>("why_ignored", { path });

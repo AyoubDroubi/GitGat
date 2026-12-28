@@ -1,6 +1,7 @@
 <script lang="ts">
   import { firstClick } from "../lib/clicks";
   import { tick, untrack } from "svelte";
+  import CommitWarnings from "../lib/components/CommitWarnings.svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
   import { Draft, drafts } from "../lib/stores/drafts.svelte";
   import DiffView, { type LineWork } from "../lib/components/DiffView.svelte";
@@ -742,6 +743,7 @@
             {#if changes.suspects.length > 3}
               <div class="commit-status no-branch"><span>and {changes.suspects.length - 3} more files like these</span></div>
             {/if}
+            <CommitWarnings />
             {#if hiddenStaged > 0}
               <div class="commit-status">
                 <Icon name="search" size={14} />

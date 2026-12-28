@@ -579,6 +579,14 @@ export interface RepoFilesView {
 
 export type LicenceId = "mit" | "apache2" | "gpl3";
 
+/** What the person may regret about the staged files. */
+export type CommitWarning =
+  | { kind: "large"; path: string; bytes: number }
+  /** A folder that Unreal makes itself, with a `/` at its end. */
+  | { kind: "unrealFolder"; path: string; files: number }
+  | { kind: "conflictSigns"; path: string; line: number }
+  | { kind: "lineEndings"; path: string };
+
 /** A staged file that looks as if it holds a password. */
 export interface Suspect {
   path: string;

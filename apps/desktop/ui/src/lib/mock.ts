@@ -18,6 +18,7 @@ import type {
   BranchView,
   ChangeEntry,
   CommitFile,
+  CommitWarning,
   CommitFiles,
   DiffLine,
   FileDiff,
@@ -462,6 +463,7 @@ export function resetMock(): void {
   failures.clear();
   assetsCase = null;
   gitCase = null;
+  warned = [];
   merging = null;
   lastCommit = null;
   assetsLoaded = null;
@@ -1531,6 +1533,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return { rules, added, created: false, shownBy: null } satisfies Ignored;
   },
 
+  ignore_folders(args) {
+    const r = repoOrFail();
+    const folders = args.folders as string[];
+    const rules = folders.map((f) => `/${f}`);
+    const added = rules.map((rule) => `${rule}\n`).join("");
+    const met = r.entries.filter((e) => e.staged === "A" && folders.some((f) => e.path.startsWith(f)));
+    ignored.set(added, met.map((e) => ({ ...e, staged: null, unstaged: "?" as const })));
+    r.entries = r.entries.filter((e) => !met.includes(e));
+    return { rules, added, created: false, shownBy: null } satisfies Ignored;
+  },
+
   undo_ignore(args) {
     const r = repoOrFail();
     const added = str(args, "added");
@@ -1545,6 +1558,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (!f.texts.gitignore?.endsWith(added)) fail("file_changed", ".gitignore was changed in the meantime, so Gate left it as it is.");
     f.texts.gitignore = f.texts.gitignore!.slice(0, -added.length);
     return null;
+  },
+
+  staged_warnings() {
+    const staged = repoOrFail().entries.filter((e) => e.staged !== null).map((e) => e.path);
+    return warned.filter((w) => staged.some((p) => (w.kind === "unrealFolder" ? p.startsWith(w.path) : p === w.path)));
   },
 
   staged_secrets() {
@@ -1645,11 +1663,17 @@ export type MockGitCase =
 
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
+let warned: CommitWarning[] = [];
 let merging: Merging | null = null;
 let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null = null;
 let lfsSetUp = false;
 
 /** Chooses the state the game fixture opens in next (tests). */
+/** What `staged_warnings` says while the files are staged. */
+export function mockWarnings(warnings: CommitWarning[]): void {
+  warned = warnings;
+}
+
 export function mockGitCase(which: MockGitCase | null): void {
   gitCase = which;
 }
