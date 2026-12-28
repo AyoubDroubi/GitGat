@@ -689,8 +689,9 @@ async fn a_busy_service_is_healthy() {
     assert_eq!(readyz(&app).await.0, StatusCode::OK);
 }
 
-/// The connections of the health check, and when they last asked something.
-async fn health_connections(pool: &PgPool) -> Vec<(i32, chrono::DateTime<chrono::Utc>)> {
+/// The connections of the health check, and when they last asked something:
+/// `None` for a new one that has not asked yet.
+async fn health_connections(pool: &PgPool) -> Vec<(i32, Option<chrono::DateTime<chrono::Utc>>)> {
     sqlx::query_as(
         "select pid, query_start from pg_stat_activity \
          where datname = current_database() and application_name = 'barrage-keeper-health'",
@@ -795,7 +796,7 @@ async fn a_lost_health_connection_is_replaced_without_a_failure() {
         .await
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !matches!(health_connections(&pool).await[..], [(pid, _)] if pid != lost) {
+    while !matches!(health_connections(&pool).await[..], [(pid, Some(_))] if pid != lost) {
         assert!(Instant::now() < deadline, "it was not replaced");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
