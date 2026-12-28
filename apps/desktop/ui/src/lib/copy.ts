@@ -1,3 +1,4 @@
+import { letterOf } from "./keys";
 import type { MenuItem } from "./menu";
 import { repo } from "./stores/repo.svelte";
 import { toasts } from "./stores/toast.svelte";
@@ -47,7 +48,7 @@ export function unrealPath(path: string): string | null {
  * ("short"), the full path with Shift too ("full"). Selected text goes first.
  */
 export function copyKey(e: KeyboardEvent): "short" | "full" | null {
-  if (!e.ctrlKey || e.altKey || e.metaKey || (e.code !== "KeyC" && e.key.toLowerCase() !== "c")) return null;
+  if (!e.ctrlKey || e.altKey || e.metaKey || letterOf(e) !== "c") return null;
   if (!getSelection()?.isCollapsed && getSelection()?.toString()) return null;
   return e.shiftKey ? "full" : "short";
 }

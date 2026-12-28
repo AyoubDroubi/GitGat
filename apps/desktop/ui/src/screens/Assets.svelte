@@ -9,6 +9,7 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { copyKey, copyPath, copyText, pathItems, unrealPath } from "../lib/copy";
   import { formatBytes, splitPath } from "../lib/format";
+  import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
   import { explorerItem } from "../lib/outside";
   import { route } from "../lib/route.svelte";
@@ -195,7 +196,7 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && ["k", "f"].includes(e.key.toLowerCase())) {
+    if ((e.ctrlKey || e.metaKey) && ["k", "f"].includes(letterOf(e))) {
       e.preventDefault();
       filterInput?.focus();
       filterInput?.select();
