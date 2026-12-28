@@ -219,7 +219,9 @@ async fn open_changes_in_a_file_that_comes_stop_it() {
             repo.git(&["add", "base.txt"]);
         }
         let plan = look(&cli).await;
-        assert_eq!(plan.in_the_way, ["base.txt"]);
+        assert_eq!(plan.in_the_way.len(), 1);
+        assert_eq!(plan.in_the_way[0].path, "base.txt");
+        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test");
         let before = picture(&repo);
         let result = cli
             .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
@@ -264,6 +266,28 @@ async fn it_does_nothing_when_a_side_moved_since_it_was_shown() {
         .await;
     assert_eq!(code(result), "invalid_input");
     assert_eq!(picture(&repo), before);
+}
+
+/// The pull refuses then, and only this can say whose change it is.
+#[tokio::test]
+async fn open_changes_are_named_too_when_only_the_server_has_commits() {
+    for file in ["base.txt", "Content/L_Hero.umap"] {
+        let (repo, cli) = diverged("mine.txt", file).await;
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        repo.write(file, b"open work\n");
+        let cancel = CancellationToken::new();
+        assert_eq!(code(cli.pull(&cancel).await), "would_overwrite");
+        let plan = look(&cli).await;
+        assert_eq!((plan.ours_count, plan.theirs_count), (0, 1));
+        assert!(plan.both.is_empty());
+        assert_eq!(plan.in_the_way.len(), 1);
+        assert_eq!(plan.in_the_way[0].path, file);
+        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test");
+        let before = picture(&repo);
+        let result = cli.combine(&plan.ours, &plan.theirs, &cancel).await;
+        assert_eq!(code(result), "invalid_input");
+        assert_eq!(picture(&repo), before);
+    }
 }
 
 #[tokio::test]

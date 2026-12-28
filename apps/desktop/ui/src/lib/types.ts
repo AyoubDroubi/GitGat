@@ -248,7 +248,7 @@ export interface CombineView {
    */
   both: { path: string; yours: string | null; authorName: string; time: number }[];
   /** Files with open changes that would have to change as well. */
-  inTheWay: string[];
+  inTheWay: CombineView["both"];
 }
 
 export interface HistoryPage {

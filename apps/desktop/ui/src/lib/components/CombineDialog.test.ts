@@ -109,14 +109,44 @@ describe("Combine", () => {
     expect(view.queryByRole("button", { name: "Combine" })).toBeNull();
   });
 
-  it("asks to commit first when open changes are in the way, and shows them", async () => {
-    const { dialog, view } = await pulled("diverged-dirty");
-    expect(view.getByRole("heading", { name: "Commit one file first" })).toBeTruthy();
+  // To commit first is no way out: then both sides have changed the file for good.
+  it.each(["diverged-dirty", "behind-dirty"] as const)("names who else changed a file with open changes (%s)", async (which) => {
+    const { dialog, view } = await pulled(which);
+    const name = changes.view!.entries[0].path.split("/").pop();
+    expect(view.getByRole("heading", { name: "You and the server both changed one file" })).toBeTruthy();
+    const said = dialog.textContent!.replace(/\s+/g, " ");
+    expect(said).toContain(`${name} has changes that you have not committed. Omar Saleh changed it on the server too. Gate did not change anything.`);
+    expect(said).toContain("Only one version can stay. Talk to Omar Saleh before you go on.");
+    expect(said).not.toMatch(/stash|commit first/i);
+    expect(toasts.items).toHaveLength(0);
     expect(view.queryByRole("button", { name: "Combine" })).toBeNull();
     await fireEvent.click(view.getByRole("button", { name: "Show the file" }));
     await waitFor(() => expect(dialog.open).toBe(false));
     expect(route.current).toBe("changes");
     expect(changes.selected?.path).toBe(changes.view!.entries[0].path);
+  });
+
+  it("leaves the person out when git names nobody, and counts several files", async () => {
+    const { dialog } = await pulled("diverged-dirty");
+    const file = sync.plan!.inTheWay[0];
+    sync.plan = { ...sync.plan!, inTheWay: [{ ...file, authorName: "" }, { ...file, path: "Config/a.ini", authorName: "" }] };
+    await waitFor(() => expect(dialog.textContent).toContain("You and the server both changed 2 files"));
+    const said = dialog.textContent!.replace(/\s+/g, " ");
+    expect(said).toContain("2 files have changes that you have not committed. They changed on the server too.");
+    expect(said).toContain("Only one version of each can stay.");
+    expect(said).not.toContain("Talk to");
+  });
+
+  it("keeps git's words when a pull is refused for another reason", async () => {
+    resetMock();
+    toasts.clear();
+    mockGitCase(null);
+    await repo.open(MOCK_ROOT);
+    render(CombineDialog);
+    failMock("pull", { kind: "would_overwrite", message: "ignored files are in the way" });
+    await sync.run("pull");
+    expect(sync.plan).toBeNull();
+    expect(toasts.items).toHaveLength(1);
   });
 
   it("tells why when it fails, and closes", async () => {

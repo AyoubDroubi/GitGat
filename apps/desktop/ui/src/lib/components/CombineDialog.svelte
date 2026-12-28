@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { exactTime, historyDate } from "../format";
+  import { exactTime, historyDate, splitPath } from "../format";
   import { route } from "../route.svelte";
   import { changes } from "../stores/changes.svelte";
   import { sync } from "../stores/sync.svelte";
@@ -28,7 +28,10 @@
   const commits = $derived(plan?.commits.slice(0, allCommits ? MOST : SHOWN_COMMITS) ?? []);
   const files = $derived(plan?.files.slice(0, allFiles ? MOST : SHOWN_FILES) ?? []);
   const command = $derived(`git merge ${plan?.upstream ?? ""}`);
-  const authors = $derived([...new Set(plan?.both.map((f) => f.authorName).filter(Boolean))]);
+  const namesIn = (files: CombineView["both"] | undefined) => [...new Set(files?.map((f) => f.authorName).filter(Boolean))];
+  const authors = $derived(namesIn(plan?.both));
+  /** Who else changed the files with open changes. */
+  const others = $derived(namesIn(plan?.inTheWay));
 
   $effect(() => {
     const next = sync.plan;
@@ -55,7 +58,7 @@
   }
 
   function showFile() {
-    const path = plan?.inTheWay[0];
+    const path = plan?.inTheWay[0]?.path;
     const entry = changes.view?.entries.find((e) => e.path === path);
     close();
     changes.filter = "";
@@ -133,17 +136,30 @@
       <button type="button" onclick={() => void copy()}>Copy command</button>
     </div>
   {:else if plan && dirty}
-    <h2 id="combine-title">Commit {plan.inTheWay.length === 1 ? "one file" : `${plan.inTheWay.length} files`} first</h2>
+    {@const one = plan.inTheWay.length === 1 ? plan.inTheWay[0] : null}
+    <h2 id="combine-title">You and the server both changed {one ? "one file" : `${plan.inTheWay.length} files`}</h2>
     <p>
-      The server also changed {plan.inTheWay.length === 1 ? "a file" : "files"} that you have open changes in. Gate did not
-      change anything.
+      {#if one}
+        <bdi dir="ltr">{splitPath(one.path).name}</bdi> has changes that you have not committed.
+        {#if one.authorName}<bdi>{one.authorName}</bdi> changed it on the server too.{:else}It changed on the server too.{/if}
+      {:else}
+        {plan.inTheWay.length} files have changes that you have not committed. They changed on the server too.
+      {/if}
+      Gate did not change anything.
     </p>
-    <h3>In the way</h3>
+    <h3>Not committed here, and changed on the server</h3>
     <ul>
-      {#each plan.inTheWay.slice(0, MOST) as path (path)}
-        <li><bdi class="mono" dir="ltr">{path}</bdi><span>not committed</span></li>
+      {#each plan.inTheWay.slice(0, MOST) as f (f.path)}
+        <li>
+          <bdi class="mono" dir="ltr">{f.path}</bdi>
+          {#if f.authorName}<span title={exactTime(f.time)}><bdi>{f.authorName}</bdi> · {historyDate(f.time)}</span>{/if}
+        </li>
       {/each}
     </ul>
+    <p>
+      Only one version {one ? "" : "of each "}can stay.
+      {#if others.length > 0 && others.length <= 3}Talk to <bdi>{others.join(", ")}</bdi> before you go on.{/if}
+    </p>
     <div class="actions">
       <button type="button" bind:this={first} onclick={close}>Close</button>
       <button type="button" onclick={showFile}>Show {plan.inTheWay.length === 1 ? "the file" : "the first file"}</button>

@@ -100,7 +100,7 @@ class SyncStore {
       const err = toApiError(e);
       if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
       else if (err.kind === "interrupted") toasts.info(here.say(err.message));
-      else if (err.kind !== "diverged" || !here.isOpen() || !(await this.preview())) here.failed(err);
+      else if (!here.isOpen() || !(await this.explain(op, err.kind))) here.failed(err);
     } finally {
       if (here.isOpen()) {
         this.running = null;
@@ -135,11 +135,17 @@ class SyncStore {
     }
   }
 
-  /** Reads what a combine will do and shows it. False when it can't be told. */
-  private async preview(): Promise<boolean> {
+  /**
+   * Shows in the dialog why a pull did not go through, or what a combine would
+   * do. False when it can't be told: git's own words have to do then.
+   */
+  private async explain(op: SyncOp, kind: string): Promise<boolean> {
+    const isDirty = op === "pull" && kind === "would_overwrite";
+    if (kind !== "diverged" && !isDirty) return false;
     const here = repo.here();
     try {
       const plan = await api.combinePreview();
+      if (isDirty && plan.inTheWay.length === 0) return false;
       if (here.isOpen()) this.plan = plan;
       return true;
     } catch {

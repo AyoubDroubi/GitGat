@@ -961,6 +961,9 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (which?.startsWith("diverged") && head.behind > 0) {
       fail("diverged", "Your branch and the remote have both changed. Fast-forward isn't possible.");
     }
+    if (which === "behind-dirty" && head.behind > 0) {
+      fail("would_overwrite", "Your local changes to the following files would be overwritten by merge. Please commit your changes or stash them before you merge.");
+    }
     if (which === "no-upstream") fail("no_upstream", `\`${head.name}\` has no upstream to pull from`);
     if (which === "pull-in-use" && head.behind > 0) {
       const left = leftOverOf(r);
@@ -992,7 +995,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const head = headBranch(r);
     if (!head) fail("detached_head", "HEAD is detached: no branch is checked out");
     if (!head.upstream) fail("no_upstream", `\`${head.name}\` has no upstream to combine with`);
-    if (head.ahead === 0 || head.behind === 0) fail("invalid_input", "nothing to combine");
+    if (head.behind === 0) fail("invalid_input", "nothing to combine");
     const which = currentGitCase();
     const day = 86_400;
     const now = Math.floor(Date.now() / 1000);
@@ -1024,7 +1027,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
           : which === "diverged-name"
             ? [{ path: "Config/hero.ini", yours: "Config/Hero.ini", authorName: "Omar Saleh", time: now - 2 * day }]
             : [],
-      inTheWay: which === "diverged-dirty" && r.entries[0] ? [r.entries[0].path] : [],
+      inTheWay:
+        which?.endsWith("-dirty") && r.entries[0]
+          ? [{ path: r.entries[0].path, yours: null, authorName: "Omar Saleh", time: now - 2 * day }]
+          : [],
     } satisfies CombineView;
   },
 
@@ -1286,6 +1292,7 @@ export type MockGitCase =
   | "diverged-both"
   | "diverged-name"
   | "diverged-dirty"
+  | "behind-dirty"
   | "detached"
   | "detached-commits"
   | "new"
@@ -1347,6 +1354,12 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
   } else if (which?.startsWith("diverged")) {
     const head = headBranch(r);
     if (head) head.behind = 3;
+  } else if (which === "behind-dirty") {
+    const head = headBranch(r);
+    if (head) {
+      head.ahead = 0;
+      head.behind = 2;
+    }
   } else if (which === "conflicts") {
     const conflict = { conflicted: true, headOid: null, indexOid: null };
     const files = [

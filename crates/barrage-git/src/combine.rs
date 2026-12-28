@@ -36,7 +36,7 @@ pub struct Combine {
     /// Changed on both sides: Gate does not combine then.
     pub both: Vec<ChangedOnBoth>,
     /// Files with open changes that would have to change as well.
-    pub in_the_way: Vec<String>,
+    pub in_the_way: Vec<ChangedOnBoth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +70,8 @@ fn names(stdout: &[u8]) -> BTreeSet<String> {
 
 impl GitCli {
     /// What [`Self::combine`] will do. Asks nothing of the server: it is about
-    /// what the last fetch or pull brought.
+    /// what the last fetch or pull brought. With new commits only on the server
+    /// it tells what stands in the way of a pull; there is nothing to combine.
     pub async fn combine_preview(&self, cancel: &CancellationToken) -> Result<Combine, GitError> {
         Ok(self.plan_combine(cancel).await?.combine)
     }
@@ -97,6 +98,12 @@ impl GitCli {
         self.start_file_watcher(cancel).await?;
         let before = self.ready_for_update(cancel).await?;
         let Plan { combine, tree } = self.plan_combine(cancel).await?;
+        if combine.ours_count == 0 {
+            return Err(GitError::InvalidInput(format!(
+                "only `{}` has new commits: a pull brings them",
+                combine.upstream
+            )));
+        }
         if combine.ours != ours || combine.theirs != theirs {
             return Err(GitError::InvalidInput(
                 "there are newer commits than the ones shown; look at them first".to_owned(),
@@ -114,7 +121,13 @@ impl GitCli {
                 GitErrorKind::WouldOverwrite,
                 format!(
                     "the combine would overwrite changes that are not committed: {}",
-                    name_files(&combine.in_the_way)
+                    name_files(
+                        &combine
+                            .in_the_way
+                            .iter()
+                            .map(|f| f.path.as_str())
+                            .collect::<Vec<_>>()
+                    )
                 ),
             ));
         }
@@ -198,9 +211,9 @@ impl GitCli {
         let (Some(Ok(ours_count)), Some(Ok(theirs_count))) = (counts.next(), counts.next()) else {
             return Err(GitError::Parse("cannot count the new commits".to_owned()));
         };
-        if ours_count == 0 || theirs_count == 0 {
+        if theirs_count == 0 {
             return Err(GitError::InvalidInput(format!(
-                "only one of `{branch}` and `{upstream}` has new commits: nothing to combine"
+                "`{upstream}` has no new commits: nothing to combine"
             )));
         }
         let base = run(self.command().args(["merge-base", &ours, &theirs]), cancel).await?;
@@ -242,7 +255,7 @@ impl GitCli {
         }
         // Windows takes `A.txt` and `a.txt` for one file.
         let coming: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
-        let in_the_way = self
+        let open: BTreeSet<String> = self
             .status(cancel)
             .await?
             .iter()
@@ -270,20 +283,11 @@ impl GitCli {
         let commits = tokio::task::spawn_blocking(move || history::commit_summaries(&root, &ids))
             .await
             .map_err(|e| GitError::Parse(format!("reading the new commits failed: {e}")))??;
-        let mut changed_on_both = Vec::new();
-        for path in both {
-            let (author_name, time) = if changed_on_both.len() < LISTED_BOTH {
-                self.last_change(&range, &path, cancel).await?
-            } else {
-                (String::new(), 0)
-            };
-            changed_on_both.push(ChangedOnBoth {
-                yours: other_spelling.remove(&path),
-                path,
-                author_name,
-                time,
-            });
+        let mut both = self.with_authors(&range, both, cancel).await?;
+        for file in &mut both {
+            file.yours = other_spelling.remove(&file.path);
         }
+        let in_the_way = self.with_authors(&range, open, cancel).await?;
         Ok(Plan {
             combine: Combine {
                 branch: branch.to_owned(),
@@ -294,7 +298,7 @@ impl GitCli {
                 theirs_count,
                 commits,
                 files: files.into_iter().collect(),
-                both: changed_on_both,
+                both,
                 in_the_way,
             },
             tree,
@@ -407,6 +411,30 @@ impl GitCli {
         let out = out.ensure_success("git merge-tree")?;
         let tree = String::from_utf8_lossy(&out.stdout);
         Ok(Ok(tree.trim_end_matches(['\0', '\n']).to_owned()))
+    }
+
+    /// `paths` with who changed them last in `range`.
+    async fn with_authors(
+        &self,
+        range: &str,
+        paths: BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ChangedOnBoth>, GitError> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let (author_name, time) = if out.len() < LISTED_BOTH {
+                self.last_change(range, &path, cancel).await?
+            } else {
+                (String::new(), 0)
+            };
+            out.push(ChangedOnBoth {
+                path,
+                yours: None,
+                author_name,
+                time,
+            });
+        }
+        Ok(out)
     }
 
     /// Who changed `path` last in `range`, and when.

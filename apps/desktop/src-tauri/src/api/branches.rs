@@ -210,7 +210,7 @@ pub struct CombineView {
     pub commits: Vec<IncomingCommit>,
     pub files: Vec<String>,
     pub both: Vec<ChangedOnBothView>,
-    pub in_the_way: Vec<String>,
+    pub in_the_way: Vec<ChangedOnBothView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -230,6 +230,17 @@ pub struct ChangedOnBothView {
     pub yours: Option<String>,
     pub author_name: String,
     pub time: i64,
+}
+
+impl From<barrage_git::ChangedOnBoth> for ChangedOnBothView {
+    fn from(f: barrage_git::ChangedOnBoth) -> Self {
+        Self {
+            path: f.path,
+            yours: f.yours,
+            author_name: f.author_name,
+            time: f.time,
+        }
+    }
 }
 
 /// Changes nothing.
@@ -254,17 +265,8 @@ pub async fn combine_preview(state: &AppState, repo: u64) -> Result<CombineView,
             })
             .collect(),
         files: c.files,
-        both: c
-            .both
-            .into_iter()
-            .map(|f| ChangedOnBothView {
-                path: f.path,
-                yours: f.yours,
-                author_name: f.author_name,
-                time: f.time,
-            })
-            .collect(),
-        in_the_way: c.in_the_way,
+        both: c.both.into_iter().map(Into::into).collect(),
+        in_the_way: c.in_the_way.into_iter().map(Into::into).collect(),
     })
 }
 
