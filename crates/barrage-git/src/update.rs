@@ -14,7 +14,7 @@ use crate::{
     AffectedFile, FileState, GitCli, GitError, GitErrorKind,
     cli::QUIET_FETCH,
     kind::{ALLOW_LONG_PATHS, is_too_long},
-    unfinished::{ABSENT, Versions},
+    unfinished::{ABSENT, Record, Versions},
 };
 
 /// Most file names a message lists.
