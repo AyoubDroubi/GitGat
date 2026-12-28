@@ -3,6 +3,8 @@
   import * as api from "../lib/api";
   import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
   import { ignored } from "../lib/stores/ignored.svelte";
+  import CopyRulesDialog from "../lib/components/CopyRulesDialog.svelte";
+  import FreshCopyDialog from "../lib/components/FreshCopyDialog.svelte";
   import RuleCheckDialog from "../lib/components/RuleCheckDialog.svelte";
   import ProtectDialog from "../lib/components/ProtectDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
@@ -50,6 +52,8 @@
   let hiddenAssets = $state(0);
   /** Types that no rule protects, and those that the dialog offers. */
   let open = $state.raw<Unprotected[]>([]);
+  let freshCopy: { open(): Promise<void> } | undefined = $state();
+  let copyRules: { open(): Promise<void> } | undefined = $state();
   let ruleCheck: { open(): Promise<void> } | undefined = $state();
   let protecting = $state.raw<Unprotected[] | null>(null);
   let busy = $state(false);
@@ -223,6 +227,7 @@
     if (!done) return "";
     if (done.what === "created") return `Created ${done.file.name}.`;
     if (done.what === "kept") return `${done.folders.length === 1 ? "1 empty folder has" : `${done.folders.length} empty folders have`} a .gitkeep now.`;
+    if (done.what === "copied") return `Added ${count(done.count, "rule")} from another repository.`;
     if (done.what === "removed") return `Removed line ${done.line} from .gitignore.`;
     if (done.what === "protected") return `Written for ${count(done.count, "type")}. Protection starts for your team when this is merged.`;
     if (done.what === "added") return `Added ${count(done.count, "rule")} to .gitignore.`;
@@ -247,7 +252,7 @@
   }
 
   async function showInChanges() {
-    const path = !done || done.what === "added" || done.what === "removed" ? ".gitignore" : done.what === "protected" ? ".gitattributes" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
+    const path = !done || done.what === "added" || done.what === "removed" || (done.what === "copied" && done.copied.ignore.text) ? ".gitignore" : done.what === "copied" ? ".gitattributes" : done.what === "protected" ? ".gitattributes" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
     const here = repo.here();
     changes.filter = "";
     route.go("changes");
@@ -459,6 +464,14 @@
             </details>
           {/if}
           <p class="note keep">
+            <span>Ignored files stay on your computer. Some of them may be needed.</span>
+            <button type="button" onclick={() => void freshCopy?.open()}>What would a fresh copy lack?</button>
+          </p>
+          <p class="note keep">
+            <span>Another repository of yours may have rules that this one lacks.</span>
+            <button type="button" disabled={busy} onclick={() => void copyRules?.open()}>Copy rules…</button>
+          </p>
+          <p class="note keep">
             <span>Git keeps no empty folders, so your team does not get them.</span>
             <button type="button" disabled={busy} onclick={() => (keeping = true)}>Keep empty folders…</button>
           </p>
@@ -539,6 +552,15 @@
   onkept={(folders) => {
     keeping = false;
     repoFiles.done = folders.length > 0 ? { what: "kept", folders } : null;
+  }}
+/>
+<FreshCopyDialog bind:this={freshCopy} />
+<CopyRulesDialog
+  bind:this={copyRules}
+  ondone={(n, copied) => {
+    repoFiles.done = { what: "copied", count: n, copied };
+    forgetWhy();
+    void load();
   }}
 />
 <RuleCheckDialog
