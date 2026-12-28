@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MOCK_ROOT, answerMock, holdMock, mockCalls, mockClean, resetMock } from "../lib/mock";
+import { closeMenu } from "../lib/menu";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
@@ -27,6 +28,17 @@ describe("Branches screen", () => {
     await changes.refresh();
     await repo.refreshHead();
     route.go("branches");
+  });
+
+  it("offers to bring the default branch into the present one, and any other", async () => {
+    const { container } = await shown();
+    const labels = () => [...document.querySelectorAll(".ctx .ctx-item bdi")].map((e) => e.textContent);
+    await fireEvent.contextMenu(rowOf(container, "feature/hero-level").querySelector("[data-row-button]")!);
+    expect(labels()).toContain("Update from main…");
+    await fireEvent.contextMenu(rowOf(container, "main").querySelector("[data-row-button]")!);
+    expect(labels()).toContain("Bring into feature/hero-level…");
+    expect(labels()).not.toContain("Update from main…");
+    closeMenu(false);
   });
 
   it("lists local branches with the current one highlighted and ahead/behind chips", async () => {

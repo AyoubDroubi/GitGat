@@ -146,9 +146,9 @@ describe("the menu of a branch", () => {
     const { container, getByText, getByRole } = render(Branches);
     await waitFor(() => expect(getByText("Local · 4")).toBeTruthy());
     await fireEvent.contextMenu(row(container, "feature/hero-level"));
-    expect(labels()).toEqual(["Push", "—", "Rename…", "Copy name"]);
+    expect(labels()).toEqual(["Push", "Update from main…", "—", "Rename…", "Copy name"]);
     await fireEvent.contextMenu(row(container, "spike/lumen-settings"));
-    expect(labels()).toEqual(["Switch", "Publish", "—", "Rename…", "Copy name", "—", "Delete…"]);
+    expect(labels()).toEqual(["Switch", "Publish", "Bring into feature/hero-level…", "—", "Rename…", "Copy name", "—", "Delete…"]);
     await pick("Copy name");
     expect(writeText).toHaveBeenLastCalledWith("spike/lumen-settings");
     await fireEvent.contextMenu(row(container, "spike/lumen-settings"));
@@ -162,7 +162,7 @@ describe("the menu of a branch", () => {
     await waitFor(() => expect(getByText("Local · 4")).toBeTruthy());
     const name = branches.untracked[0].name;
     await fireEvent.contextMenu(row(container, name));
-    expect(labels()).toEqual(["Check out", "—", "Copy name"]);
+    expect(labels()).toEqual(["Check out", "Bring into feature/hero-level…", "—", "Copy name"]);
     const at = row(container, name);
     at.focus();
     await fireEvent.keyDown(at, { key: "c", ctrlKey: true });

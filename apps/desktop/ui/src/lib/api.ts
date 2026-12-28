@@ -208,6 +208,11 @@ export const fetchRemote = () => callRepo<null>("fetch");
 export const pull = () => callRepo<null>("pull");
 /** What a combine will do; changes nothing. */
 export const combinePreview = () => callRepo<CombineView>("combine_preview");
+/** The same for another branch. Asks nothing of the server. */
+export const updatePreview = (from: string) => callRepo<CombineView>("update_preview", { from });
+/** Brings the new commits of the branch `from` into the present one. */
+export const updateFrom = (from: string, ours: string, theirs: string, choices: Record<string, "mine" | "theirs">) =>
+  callRepo<null>("update_from", { from, ours, theirs, choices });
 /** Joins the two commits of a preview. Pushes nothing. */
 export const combine = (ours: string, theirs: string, choices: Record<string, "mine" | "theirs"> = {}) =>
   callRepo<null>("combine", { ours, theirs, choices });

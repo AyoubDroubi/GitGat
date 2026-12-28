@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_ROOT, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../mock";
 import type { MockGitCase } from "../mock";
 import { route } from "../route.svelte";
+import { branches } from "../stores/branches.svelte";
 import { changes } from "../stores/changes.svelte";
 import { repo } from "../stores/repo.svelte";
 import { sync } from "../stores/sync.svelte";
@@ -218,5 +219,64 @@ describe("Combine", () => {
   it("offers no version when both sides have commits: a combine comes first", async () => {
     const { view } = await pulled("diverged-dirty");
     expect(view.queryByRole("button", { name: "Keep mine" })).toBeNull();
+  });
+
+  describe("with another branch", () => {
+    async function asked(from: string, which: MockGitCase | null = null) {
+      resetMock();
+      toasts.clear();
+      mockGitCase(which);
+      await repo.open(MOCK_ROOT);
+      await repo.refreshHead();
+      await Promise.all([branches.refresh(), changes.refresh()]);
+      const { container } = render(CombineDialog);
+      const dialog = container.querySelector("dialog")!;
+      await sync.askUpdate(from);
+      return { dialog, view: within(dialog) };
+    }
+
+    it("fetches, shows what comes, and brings in exactly that", async () => {
+      const { dialog, view } = await asked("origin/main");
+      await waitFor(() => expect(dialog.open).toBe(true));
+      expect(called("fetch")).toHaveLength(1);
+      expect(view.getByRole("heading", { name: "Update feature/hero-level from origin/main" })).toBeTruthy();
+      expect(view.getByText("3 commits come from origin/main")).toBeTruthy();
+      expect(dialog.textContent).not.toContain("the server");
+      await fireEvent.click(view.getByRole("button", { name: "Update" }));
+      await waitFor(() => expect(dialog.open).toBe(false));
+      expect(called("update_from")[0].args).toMatchObject({ from: "origin/main", ours: "a".repeat(40), theirs: "b".repeat(40) });
+      expect(called("combine")).toHaveLength(0);
+      expect(messages()).toContain("feature/hero-level now has 3 commits more from origin/main. Not pushed yet.");
+    });
+
+    it("asks no server for a local branch, and says when there is nothing new", async () => {
+      const { dialog } = await asked("main");
+      await waitFor(() => expect(dialog.open).toBe(true));
+      expect(called("fetch")).toHaveLength(0);
+      await sync.combine();
+      await waitFor(() => expect(dialog.open).toBe(false));
+      toasts.clear();
+      await sync.askUpdate("main");
+      expect(dialog.open).toBe(false);
+      expect(messages()).toEqual(["feature/hero-level already has everything from main"]);
+    });
+
+    it("never offers a pull for open changes that are in the way", async () => {
+      const { dialog, view } = await asked("origin/main", "diverged-dirty");
+      await waitFor(() => expect(dialog.open).toBe(true));
+      expect(view.queryByRole("button", { name: "Keep mine" })).toBeNull();
+      expect(view.getByText(/Commit your changes or discard them/)).toBeTruthy();
+    });
+
+    it("a pull after it is about the server again", async () => {
+      await asked("origin/main");
+      sync.plan = null;
+      mockGitCase("diverged");
+      await repo.open(MOCK_ROOT);
+      await repo.refreshHead();
+      await sync.run("pull");
+      expect(sync.plan).not.toBeNull();
+      expect(sync.from).toBeNull();
+    });
   });
 });

@@ -72,6 +72,8 @@ interface MockRepo {
   assets: MockAsset[];
   /** The commits made on a detached HEAD are on no branch yet. */
   loose?: boolean;
+  /** Branches that `update_from` brought in. */
+  updated?: Set<string>;
   /** What a switch or pull that did not finish left. */
   unfinished?: Unfinished;
   /** The Repository files screen; made when it is first asked for. */
@@ -1272,6 +1274,28 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
           ? [{ path: r.entries[0].path, yours: null, authorName: "Omar Saleh", time: now - 2 * day }]
           : [],
     } satisfies CombineView;
+  },
+
+  update_preview(args) {
+    const from = str(args, "from");
+    const r = repoOrFail();
+    const head = headBranch(r)!;
+    if (from === head.name || ![...r.branches, ...r.remotes].some((b) => b.name === from)) {
+      fail("invalid_input", `\`${from}\` is not another branch`);
+    }
+    if (r.updated?.has(from)) fail("invalid_input", "nothing to combine");
+    const { behind } = head;
+    head.behind = 3;
+    const view = handlers.combine_preview({}) as CombineView;
+    head.behind = behind;
+    return { ...view, upstream: from };
+  },
+
+  update_from(args) {
+    const r = repoOrFail();
+    (r.updated ??= new Set()).add(str(args, "from"));
+    headBranch(r)!.ahead += 1;
+    return null;
   },
 
   pull_choosing(args) {

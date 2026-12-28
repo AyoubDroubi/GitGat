@@ -50,6 +50,8 @@ class SyncStore {
 
   /** Both sides have new commits: what a combine will do, for the dialog. */
   plan = $state<CombineView | null>(null);
+  /** The branch that `plan` brings in; null when it is about the server's side of this one. */
+  from = $state<string | null>(null);
   combining = $state(false);
   /** Which version stays, by path, for the files of `plan.both`. */
   choices = $state<Record<string, "mine" | "theirs">>({});
@@ -150,6 +152,7 @@ class SyncStore {
       if (isDirty && plan.inTheWay.length === 0) return false;
       if (here.isOpen()) {
         this.choices = {};
+        this.from = null;
         this.plan = plan;
       }
       return true;
@@ -158,10 +161,31 @@ class SyncStore {
     }
   }
 
+  /** Shows what the new commits of `from` would bring, after asking the server for them. */
+  async askUpdate(from: string): Promise<void> {
+    if (this.waiting || !repo.summary) return;
+    const here = repo.here();
+    const isRemote = branches.remote.some((b) => b.name === from);
+    if (isRemote && !(await this.run("fetch"))) return;
+    if (!here.isOpen()) return;
+    const into = repo.head?.name;
+    try {
+      const plan = await api.updatePreview(from);
+      if (!here.isOpen()) return;
+      this.choices = {};
+      this.from = from;
+      this.plan = plan;
+    } catch (e) {
+      const err = toApiError(e);
+      if (err.kind === "invalid_input") toasts.info(here.say(`${into} already has everything from ${from}`));
+      else here.failed(err);
+    }
+  }
+
   /** Pulls past the open changes that the plan names. */
   async pullChoosing(side: "mine" | "theirs"): Promise<void> {
     const plan = this.plan;
-    if (!plan || this.running || this.combining || this.detecting || !repo.summary) return;
+    if (!plan || this.from || this.running || this.combining || this.detecting || !repo.summary) return;
     const here = repo.here();
     const paths = plan.inTheWay.map((f) => f.path);
     this.plan = null;
@@ -192,17 +216,26 @@ class SyncStore {
 
   /** Does what the open plan says, and nothing else. */
   async combine(): Promise<boolean> {
-    const plan = this.plan;
+    const { plan, from } = this;
     if (!plan || this.running || this.combining || this.detecting || !repo.summary) return false;
     const here = repo.here();
     this.combining = true;
     this.cancelling = false;
     let ok = false;
     try {
-      await api.combine(plan.ours, plan.theirs, $state.snapshot(this.choices));
+      const choices = $state.snapshot(this.choices);
+      if (from) await api.updateFrom(from, plan.ours, plan.theirs, choices);
+      else await api.combine(plan.ours, plan.theirs, choices);
       ok = true;
       const n = plan.theirsCount;
-      toasts.success(here.say(`Combined with ${n === 1 ? "1 commit" : `${n} commits`} from the server. Not pushed yet.`));
+      const commits = n === 1 ? "1 commit" : `${n} commits`;
+      toasts.success(
+        here.say(
+          from
+            ? `${plan.branch} now has ${commits} more from ${from}. Not pushed yet.`
+            : `Combined with ${commits} from the server. Not pushed yet.`,
+        ),
+      );
     } catch (e) {
       const err = toApiError(e);
       if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say(err.message));

@@ -22,6 +22,12 @@
   let allCommits = $state(false);
   let allFiles = $state(false);
 
+  /** Set when another branch comes in, and not the server's side of this one. */
+  let from = $state<string | null>(null);
+  const place = $derived(from ?? "the server");
+  const verb = $derived(from ? "Update" : "Combine");
+  const doing = $derived(from ? "Updating…" : "Combining…");
+
   const count = (n: number, one: string, many = `${one}s`) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
   const stops = $derived((plan?.both.length ?? 0) > 0);
   /** git tells the names apart, Windows does not: git's own merge would lose one. */
@@ -45,6 +51,8 @@
   const dirty = $derived(!stops && (plan?.inTheWay.length ?? 0) > 0);
   const commits = $derived(plan?.commits.slice(0, allCommits ? MOST : SHOWN_COMMITS) ?? []);
   const files = $derived(plan?.files.slice(0, allFiles ? MOST : SHOWN_FILES) ?? []);
+  /** Only a pull knows how to go past open changes. */
+  const canPull = $derived(!from && plan?.oursCount === 0);
   const command = $derived(`git merge ${plan?.upstream ?? ""}`);
   const namesIn = (files: CombineView["both"] | undefined) => [...new Set(files?.map((f) => f.authorName).filter(Boolean))];
   const authors = $derived(namesIn(plan?.both));
@@ -57,6 +65,7 @@
       if (!dialog) return;
       if (next) {
         plan = next;
+        from = sync.from;
         allCommits = false;
         allFiles = false;
         versions = {};
@@ -110,10 +119,10 @@
   {#if plan && sameName}
     <h2 id="combine-title">Gate can't combine these</h2>
     <p>
-      {plan.both.length === 1 ? "A name" : `${plan.both.length} names`} from the server and {plan.both.length === 1 ? "one" : "some"}
+      {plan.both.length === 1 ? "A name" : `${plan.both.length} names`} from {place} and {plan.both.length === 1 ? "one" : "some"}
       of yours differ only in capital letters. Windows takes them for one file. Gate did not change anything.
     </p>
-    <h3>On the server</h3>
+    <h3>{from ? `In ${from}` : "On the server"}</h3>
     <ul>
       {#each plan.both.slice(0, MOST) as f (f.path)}
         <li>
@@ -125,15 +134,15 @@
         </li>
       {/each}
     </ul>
-    <p>Give yours another name, commit, and pull again.</p>
+    <p>Give yours another name, commit, and {from ? "try" : "pull"} again.</p>
     <div class="actions">
       <button type="button" bind:this={first} onclick={close}>Close</button>
     </div>
   {:else if plan && choosing}
-    <h2 id="combine-title">Combine with {plan.upstream}</h2>
+    <h2 id="combine-title">{from ? `Update ${plan.branch} from` : "Combine with"} {plan.upstream}</h2>
     <p>
-      You have {count(plan.oursCount, "commit")} that {plan.oursCount === 1 ? "is" : "are"} not on the server, and it has
-      {plan.theirsCount} that you don’t have. Nothing changes until you press Combine.
+      You have {count(plan.oursCount, "commit")} that {plan.oursCount === 1 ? "is" : "are"} not {from ? "in" : "on"} {place}, and it has
+      {plan.theirsCount} that you don’t have. Nothing changes until you press {verb}.
     </p>
     <p>
       {plan.both.length === 1 ? "1 file was" : `${plan.both.length} files were`} changed on both sides. Choose which version
@@ -143,7 +152,7 @@
       {#each plan.both as f (f.path)}
         <fieldset class="ver" disabled={sync.combining}>
           <legend><bdi class="mono" dir="ltr">{splitPath(f.path).name}</bdi> <span><bdi dir="ltr">{splitPath(f.path).folder}</bdi></span></legend>
-          {#each [["mine", "Mine"], ["theirs", "From the server"]] as const as [side, label] (side)}
+          {#each [["mine", "Mine"], ["theirs", `From ${place}`]] as const as [side, label] (side)}
             <label class={{ on: sync.choices[f.path] === side }}>
               <input
                 type="radio"
@@ -170,13 +179,13 @@
         Cancel
       </button>
       <button type="button" class="go" disabled={sync.combining || open > 0} onclick={() => void sync.combine()}>
-        {sync.combining ? "Combining…" : "Combine"}
+        {sync.combining ? doing : verb}
       </button>
     </div>
   {:else if plan && stops}
     <h2 id="combine-title">Gate can't combine these</h2>
     <p>
-      {plan.both.length === 1 ? "One file was" : `${plan.both.length} files were`} changed by you and on the server. Gate
+      {plan.both.length === 1 ? "One file was" : `${plan.both.length} files were`} changed by you and {from ? "in" : "on"} {place}. Gate
       did not change anything.
     </p>
     <h3>Changed on both sides</h3>
@@ -202,17 +211,17 @@
     </div>
   {:else if plan && dirty}
     {@const one = plan.inTheWay.length === 1 ? plan.inTheWay[0] : null}
-    <h2 id="combine-title">You and the server both changed {one ? "one file" : `${plan.inTheWay.length} files`}</h2>
+    <h2 id="combine-title">You and {place} both changed {one ? "one file" : `${plan.inTheWay.length} files`}</h2>
     <p>
       {#if one}
         <bdi dir="ltr">{splitPath(one.path).name}</bdi> has changes that you have not committed.
-        {#if one.authorName}<bdi>{one.authorName}</bdi> changed it on the server too.{:else}It changed on the server too.{/if}
+        {#if one.authorName}<bdi>{one.authorName}</bdi> changed it {from ? "in" : "on"} {place} too.{:else}It changed {from ? "in" : "on"} {place} too.{/if}
       {:else}
-        {plan.inTheWay.length} files have changes that you have not committed. They changed on the server too.
+        {plan.inTheWay.length} files have changes that you have not committed. They changed {from ? "in" : "on"} {place} too.
       {/if}
-      Gate did not change anything.
+      Gate did not change anything.{#if from}{" "}Commit your changes or discard them, then try again.{/if}
     </p>
-    <h3>Not committed here, and changed on the server</h3>
+    <h3>Not committed here, and changed {from ? "in" : "on"} {place}</h3>
     <ul>
       {#each plan.inTheWay.slice(0, MOST) as f (f.path)}
         <li>
@@ -224,23 +233,35 @@
     <p>
       Only one version {one ? "" : "of each "}can stay.
       {#if others.length > 0 && others.length <= 3}Talk to <bdi>{others.join(", ")}</bdi> before you go on.{/if}
-      {#if plan.oursCount === 0}If you take the server’s version, Gate keeps yours for 14 days.{/if}
+      {#if canPull}If you take the server’s version, Gate keeps yours for 14 days.{/if}
     </p>
     <div class="actions">
-      <button type="button" bind:this={first} onclick={close}>{plan.oursCount === 0 ? "Cancel" : "Close"}</button>
-      {#if plan.oursCount === 0}
+      <button type="button" bind:this={first} onclick={close}>{canPull ? "Cancel" : "Close"}</button>
+      {#if canPull}
         <button type="button" onclick={firstClick(() => void sync.pullChoosing("mine"))}>Keep mine</button>
         <button type="button" onclick={firstClick(() => void sync.pullChoosing("theirs"))}>Take the server’s version</button>
       {/if}
       <button type="button" onclick={showFile}>Show {plan.inTheWay.length === 1 ? "the file" : "the first file"}</button>
     </div>
   {:else if plan}
-    <h2 id="combine-title">You and the server both have new commits</h2>
-    <p>
-      Combine makes one new commit that joins the two. Your {count(plan.oursCount, "commit")} and the {plan.theirsCount} from
-      the server stay as they are. Nothing is pushed.
-    </p>
-    <h3>{count(plan.theirsCount, "commit")} {plan.theirsCount === 1 ? "comes" : "come"} from the server</h3>
+    {#if from}
+      <h2 id="combine-title">Update {plan.branch} from {from}</h2>
+      <p>
+        {#if plan.oursCount === 0}
+          <bdi>{plan.branch}</bdi> has no commits of its own, so it only moves on. Nothing is pushed.
+        {:else}
+          Gate makes one new commit that joins the two. Your {count(plan.oursCount, "commit")} and the {plan.theirsCount} from
+          <bdi>{from}</bdi> stay as they are. Nothing is pushed.
+        {/if}
+      </p>
+    {:else}
+      <h2 id="combine-title">You and the server both have new commits</h2>
+      <p>
+        Combine makes one new commit that joins the two. Your {count(plan.oursCount, "commit")} and the {plan.theirsCount} from
+        the server stay as they are. Nothing is pushed.
+      </p>
+    {/if}
+    <h3>{count(plan.theirsCount, "commit")} {plan.theirsCount === 1 ? "comes" : "come"} from {place}</h3>
     <ul>
       {#each commits as c (c.id)}
         <li>
@@ -288,7 +309,7 @@
         Cancel
       </button>
       <button type="button" class="go" disabled={sync.combining} onclick={() => void sync.combine()}>
-        {sync.combining ? "Combining…" : "Combine"}
+        {sync.combining ? doing : verb}
       </button>
     </div>
   {/if}

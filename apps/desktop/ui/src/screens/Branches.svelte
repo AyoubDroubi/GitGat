@@ -109,13 +109,26 @@
 
   const copyName = (name: string) => void copyText(name, "Name copied");
 
+  /** For the present branch: the newest of the branch that everybody's work goes to. */
+  function updateItem(name: string, why: string | undefined): MenuEntry {
+    const from = repo.summary?.defaultBranch;
+    if (!from || from.slice(from.indexOf("/") + 1) === name) return null;
+    return { label: `Update from ${from.slice(from.indexOf("/") + 1)}…`, why, run: () => void sync.askUpdate(from) };
+  }
+
   function menuOf(item: Exclude<Item, { t: "header" }>): MenuEntry[] {
     const { name } = item.branch;
     const why = blocked ? "Another action is still running" : undefined;
     const whyNoSwitch = why ?? (switchBlocked ? "git is locked by index.lock" : undefined);
+    const into = current?.name;
+    const bring: MenuEntry = into !== undefined && {
+      label: `Bring into ${into}…`,
+      why: whyNoSwitch,
+      run: () => void sync.askUpdate(name),
+    };
     const copy: MenuEntry = { label: "Copy name", keys: "Ctrl+C", run: () => copyName(name) };
     if (item.t === "remote") {
-      return [{ label: "Check out", keys: "Enter", why: whyNoSwitch, run: () => activate(item) }, "line", copy];
+      return [{ label: "Check out", keys: "Enter", why: whyNoSwitch, run: () => activate(item) }, bring, "line", copy];
     }
     const { isHead, upstream, gone, ahead } = item.branch;
     const isPublished = upstream !== null && !gone;
@@ -126,6 +139,7 @@
         why,
         run: () => void sync.run("push", name, !isPublished),
       },
+      isHead ? updateItem(name, whyNoSwitch) : bring,
       "line",
       { label: "Rename…", why, run: () => void askRename(name) },
       copy,
