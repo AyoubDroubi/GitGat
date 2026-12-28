@@ -50,6 +50,14 @@ describe("several files", () => {
     expect(row(all[3]).hasAttribute("aria-pressed")).toBe(false);
   });
 
+  it("Escape goes back from the changes of a file to its row", async () => {
+    const { all, row, getByRole } = await screen();
+    await fireEvent.click(row(all[1]));
+    const pane = getByRole("region", { name: "Diff" });
+    await fireEvent.keyDown(pane.querySelector("button")!, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(row(all[1])));
+  });
+
   it("Shift reaches from the first one, by mouse and by key, and stays in its section", async () => {
     const { all, row } = await screen();
     await fireEvent.click(row(all[1]));

@@ -113,6 +113,11 @@ describe("Branches screen", () => {
     await waitFor(() => expect(document.activeElement).toBe(rows().at(-1)));
     await fireEvent.keyDown(document.activeElement!, { key: "Home" });
     await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
+    // A page is longer than this list.
+    await fireEvent.keyDown(rows()[0], { key: "PageDown" });
+    await waitFor(() => expect(document.activeElement).not.toBe(rows()[0]));
+    for (let i = 0; i < 20; i++) await fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
+    await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
     // The current branch can't be deleted.
     await fireEvent.keyDown(rows()[0], { key: "Delete" });
     expect(container.querySelector("dialog[open]")).toBeNull();

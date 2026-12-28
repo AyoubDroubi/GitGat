@@ -141,6 +141,10 @@ describe("Assets screen", () => {
     await find("L_Arena");
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rows()[0].textContent).toMatch(/Actors of\s+L_Arena\.umap/);
+    const writeText = vi.fn(async (_: string) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await fireEvent.keyDown(rows()[0], { key: "c", ctrlKey: true });
+    expect(writeText.mock.calls.flat().join()).toMatch(/L_Arena\.umap$/);
     expect(rows()[0].textContent).toContain("75 actors");
   });
 

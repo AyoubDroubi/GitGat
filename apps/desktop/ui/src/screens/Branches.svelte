@@ -138,11 +138,12 @@
       if (item?.t === "local" && !item.branch.isHead && !blocked) void askDelete(item.branch.name);
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    if (!["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
-    const step = e.key === "ArrowDown" || e.key === "Home" ? 1 : -1;
-    // Home and End start outside the list and go to the first row from there.
-    const from = e.key === "Home" ? -1 : e.key === "End" ? items.length : at;
+    const page = Math.max(1, Math.floor((listEl?.clientHeight ?? 0) / ROW) - 1);
+    // Where the search for a row that is no heading starts, and which way.
+    const from = { Home: -1, End: items.length, PageDown: Math.min(items.length, at + page + 1), PageUp: Math.max(-1, at - page - 1) }[e.key] ?? at;
+    const step = ["ArrowDown", "Home", "PageUp"].includes(e.key) ? 1 : -1;
     for (let i = from + step; i >= 0 && i < items.length; i += step) {
       const item = items[i];
       if (item.t !== "header") {

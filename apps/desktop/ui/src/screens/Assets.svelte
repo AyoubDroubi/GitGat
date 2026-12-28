@@ -153,10 +153,11 @@
 
   function onRowKeydown(e: KeyboardEvent, index: number) {
     const pressed = rowAt(index);
-    const copy = pressed?.type === "asset" && e.target === e.currentTarget ? copyKey(e) : null;
-    if (copy && pressed?.type === "asset") {
+    const path = pressed?.type === "asset" ? pressed.path : pressed?.level;
+    const copy = path && e.target === e.currentTarget ? copyKey(e) : null;
+    if (copy && path) {
       e.preventDefault();
-      copyPath(pressed.path, copy === "full");
+      copyPath(path, copy === "full");
       return;
     }
     if (e.ctrlKey || e.altKey || e.metaKey || !(e.target instanceof HTMLElement) || !e.target.matches("[role=row]")) return;

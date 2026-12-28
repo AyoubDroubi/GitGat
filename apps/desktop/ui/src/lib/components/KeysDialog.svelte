@@ -29,7 +29,7 @@
       where: "Changes",
       keys: [
         { keys: ["Space"], does: "Stage or unstage the file" },
-        { keys: ["Enter"], does: "Go to the changes of the file" },
+        { keys: ["Enter"], does: "Go to the changes of the file, and back with Esc" },
         { keys: ["Shift Up", "Shift Down"], does: "Select several files" },
         { keys: ["Ctrl A"], does: "Select all files of the section" },
         { keys: ["Ctrl Enter"], does: "Commit, while you write the message" },

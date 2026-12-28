@@ -146,6 +146,13 @@
     if (active === null || active === document.body || listEl?.contains(active)) await focusSelected(changes.selected);
   }
 
+  /** Enter on a file goes into its changes; Escape comes back. */
+  function onDiffKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    e.preventDefault();
+    void focusSelected(changes.selected);
+  }
+
   function selectRow(e: MouseEvent, sel: Selection) {
     if (e.shiftKey) changes.extendTo(sel);
     else if (e.ctrlKey || e.metaKey) changes.toggleMark(sel);
@@ -678,7 +685,8 @@
         </div>
       {/snippet}
 
-      <section class="diff-pane" aria-label="Diff">
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <section class="diff-pane" aria-label="Diff" onkeydown={onDiffKeydown}>
         {#if changes.several.length > 0}
           <div class="several">
             <h2>{changes.several.length} files selected</h2>
