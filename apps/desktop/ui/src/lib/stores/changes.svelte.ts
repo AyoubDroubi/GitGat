@@ -73,6 +73,28 @@ class ChangesStore {
   /** Staged files that look as if they hold a password, without those the person said are fine. */
   suspects = $derived(this.suspected.filter((s) => !this.fine.includes(this.contentOf(s.path))));
 
+  /** Levels of which only a part is staged, with the files that stay behind. */
+  halfLevels = $derived.by<{ level: string; left: string[] }[]>(() => {
+    const levels = new Map<string, { staged: number; left: string[] }>();
+    for (const e of this.view?.entries ?? []) {
+      if (!e.level) continue;
+      const of = levels.get(e.level) ?? { staged: 0, left: [] };
+      if (e.staged !== null) of.staged++;
+      if (e.unstaged !== null && !e.conflicted) of.left.push(e.path);
+      levels.set(e.level, of);
+    }
+    return [...levels]
+      .filter(([level, of]) => of.staged > 0 && of.left.length > 0 && !this.wholeEnough.includes(level))
+      .map(([level, { left }]) => ({ level, left }));
+  });
+
+  /** The person leaves the rest of these levels out of this commit. */
+  private wholeEnough = $state<string[]>([]);
+
+  leaveHalf(level: string): void {
+    this.wholeEnough = [...this.wholeEnough, level];
+  }
+
   /** The files selected together, in the order shown; empty while it is only one. */
   several = $derived.by<ChangeEntry[]>(() => {
     if (!this.selected || this.marked.length < 2) return [];
@@ -157,6 +179,7 @@ class ChangesStore {
     this.view = null;
     this.suspected = [];
     this.warnings = [];
+    this.wholeEnough = [];
     this.searched = "";
     this.filter = "";
     this.epoch++;
@@ -680,6 +703,7 @@ class ChangesStore {
         if (!(await confirm(err.files)) || !here.isOpen()) return false;
         id = await api.commit(message, true);
       }
+      if (here.isOpen()) this.wholeEnough = [];
       const done = `Committed ${shortId(id)}`;
       if (merge && here.isOpen()) toasts.success("The merge is finished.");
       else if (branch && here.isOpen()) {

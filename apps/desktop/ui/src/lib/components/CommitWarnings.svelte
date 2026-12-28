@@ -29,6 +29,19 @@
     </span>
   </div>
 {/if}
+{#each changes.halfLevels.slice(0, SHOWN) as half (half.level)}
+  {@const name = splitPath(half.level).name.replace(/\.umap$/i, "")}
+  <div class="warning" role="note" aria-label={`Part of ${name}`}>
+    <Icon name="alert" size={14} />
+    <span>
+      {half.left.length.toLocaleString("en")} more {half.left.length === 1 ? "file" : "files"} of <bdi dir="ltr" title={half.level}>{name}</bdi>
+      {half.left.length === 1 ? "is" : "are"} not staged.
+      <button type="button" class="warning-act" disabled={off} onclick={firstClick(() => void changes.stage(half.left))}>Stage them</button>
+      <button type="button" class="warning-act" onclick={() => changes.select({ path: half.left[0], side: "unstaged" })}>Show</button>
+      <button type="button" class="warning-act" onclick={firstClick(() => changes.leaveHalf(half.level))}>Leave out</button>
+    </span>
+  </div>
+{/each}
 {#each files.slice(0, SHOWN) as w (`${w.kind}:${w.path}`)}
   <div class="warning" role="note" aria-label={`Before you commit ${w.path}`}>
     <Icon name="alert" size={14} />

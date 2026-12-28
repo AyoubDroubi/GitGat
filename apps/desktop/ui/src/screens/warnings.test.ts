@@ -57,4 +57,23 @@ describe("Before a commit that will hurt later", () => {
     await waitFor(() => expect(changes.unstaged.some((e) => e.path === LOG)).toBe(true));
     expect(sent("undo_ignore")).toEqual([expect.objectContaining({ added: "/Saved/\n", onlyHere: false })]);
   });
+
+  it("says that a part of a level stays behind, and stages it or leaves it", async () => {
+    const actor = (n: number) => `Content/__ExternalActors__/Maps/L_Town/A/B${n}/X${n}.uasset`;
+    const named = { name: "Part of L_Town" };
+    mockAddFile("Content/Maps/L_Town.umap");
+    mockAddFile(actor(1));
+    mockAddFile(actor(2));
+    await changes.refresh();
+    const view = render(Changes);
+    expect(view.queryByRole("note", named)).toBeNull();
+    await changes.stage(["Content/Maps/L_Town.umap"]);
+    const note = await view.findByRole("note", named);
+    expect(text(note)).toContain("2 more files of L_Town are not staged.");
+    await fireEvent.click(within(note).getByRole("button", { name: "Stage them" }));
+    await waitFor(() => expect(view.queryByRole("note", named)).toBeNull());
+    await changes.unstage([actor(2)]);
+    await fireEvent.click(within(await view.findByRole("note", named)).getByRole("button", { name: "Leave out" }));
+    expect(view.queryByRole("note", named)).toBeNull();
+  });
 });

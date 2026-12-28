@@ -112,8 +112,16 @@ function entry(
     headOid: unstaged === "?" || staged === "A" ? null : mockOid(),
     indexOid: unstaged === "?" ? null : mockOid(),
     worktreeStamp: unstaged === "D" ? null : mockStamp(),
+    level: levelOf(path),
     ...extra,
   };
+}
+
+/** Mirrors `level_of` in Rust, for the paths of the fixture. */
+function levelOf(path: string): string | null {
+  if (path.endsWith(".umap")) return path;
+  const actor = /^(.*)\/__ExternalActors__\/(.+)\/[^/]\/[^/]{2}\/[^/]+\.uasset$/.exec(path);
+  return actor ? `${actor[1]}/${actor[2]}.umap` : null;
 }
 
 let oidCounter = 0;

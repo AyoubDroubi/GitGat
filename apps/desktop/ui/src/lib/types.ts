@@ -151,6 +151,8 @@ export interface ChangeEntry {
   indexOid: string | null;
   /** "<mtime ns>:<size>" of the working-tree file; null when it is missing. */
   worktreeStamp: string | null;
+  /** The level that the file is a part of. */
+  level?: string | null;
   /** Mock-only, see `MockLockOwner`. */
   lockOwner?: MockLockOwner;
 }
