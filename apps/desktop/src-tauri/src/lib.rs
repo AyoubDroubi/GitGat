@@ -118,10 +118,17 @@ fn close_soon(window: Window) {
 /// synced) data directory, since the journal and recents are per machine.
 fn open_store(app: &tauri::App) -> Result<AppState, Box<dyn Error>> {
     let dir = store_dir(app.path().app_local_data_dir()?, cfg!(debug_assertions));
-    std::fs::create_dir_all(&dir)?;
+    Ok(AppState::new(store_in(&dir)?))
+}
+
+/// The store in `dir`, which is made if it is not there, or what to tell the
+/// person.
+fn store_in(dir: &Path) -> Result<Store, String> {
     let file = dir.join("barrage-gate.db");
-    let store = Store::open(&file).map_err(|e| not_opened(&file, &e))?;
-    Ok(AppState::new(store))
+    std::fs::create_dir_all(dir)
+        .map_err(StoreError::from)
+        .and_then(|()| Store::open(&file))
+        .map_err(|e| not_opened(&file, &e))
 }
 
 /// Says why the data of the app could not be opened, and what helps.
@@ -175,10 +182,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("barrage-gate.db");
         std::fs::write(&file, b"this is not a database, and it is long enough").unwrap();
-        let error = Store::open(&file).err().unwrap();
-        let text = not_opened(&file, &error);
+        let text = store_in(dir.path()).err().unwrap();
         assert!(text.contains("not a database"), "{text}");
         assert!(text.contains(&file.display().to_string()), "{text}");
+
+        // The folder cannot be made: a file has its name.
+        let text = store_in(&file).err().unwrap();
+        assert!(text.contains("could not open its recent"), "{text}");
+        let wanted = file.join("barrage-gate.db").display().to_string();
+        assert!(text.contains(&wanted), "{text}");
 
         let newer = StoreError::SchemaTooNew {
             found: 9,
