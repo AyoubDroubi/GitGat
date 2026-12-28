@@ -186,7 +186,9 @@ class SyncStore {
       this.plan = plan;
     } catch (e) {
       const err = toApiError(e);
-      if (err.kind === "invalid_input") toasts.info(here.say(`${into} already has everything from ${from}`));
+      if (/no commit in common/.test(err.message)) {
+        toasts.error({ message: here.say(`${into} and ${from} have no commit in common, so Gate cannot combine them. Nothing was changed.`) });
+      } else if (err.kind === "invalid_input") toasts.info(here.say(`${into} already has everything from ${from}`));
       else here.failed(err);
     }
   }

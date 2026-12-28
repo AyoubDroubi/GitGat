@@ -272,6 +272,18 @@ describe("Combine", () => {
       expect(messages()).toEqual(["feature/hero-level already has everything from main"]);
     });
 
+    it("does not say that everything is there when the two have no commit in common", async () => {
+      const { dialog } = await asked("main");
+      sync.plan = null;
+      toasts.clear();
+      failMock("update_preview", { kind: "invalid_input", message: "`a` and `main` have no commit in common" });
+      await sync.askUpdate("main");
+      expect(dialog.open).toBe(false);
+      expect(messages()).toEqual([
+        "feature/hero-level and main have no commit in common, so Gate cannot combine them. Nothing was changed.",
+      ]);
+    });
+
     it("never offers a pull for open changes that are in the way", async () => {
       const { dialog, view } = await asked("origin/main", "diverged-dirty");
       await waitFor(() => expect(dialog.open).toBe(true));
