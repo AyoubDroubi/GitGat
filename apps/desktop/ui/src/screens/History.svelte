@@ -192,7 +192,7 @@
             />
           </div>
         {:else if !history.loaded}
-          <div class="fill loading" aria-busy="true" aria-live="polite">Loading history…</div>
+          <div class="fill loading" aria-busy="true" aria-live="polite">Reading the history…</div>
         {:else if history.rows.length === 0}
           <div class="fill">
             <EmptyState icon="history" title="No commits yet" body="Commit your first change to start the history." />
@@ -256,7 +256,7 @@
             </VirtualList>
           </div>
           {#if history.loading}
-            <div class="more" aria-live="polite">Loading more commits…</div>
+            <div class="more" aria-live="polite">Reading more commits…</div>
           {/if}
         {/if}
         {#if history.selectedFile}

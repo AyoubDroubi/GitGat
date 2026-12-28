@@ -52,7 +52,7 @@ describe.each(SCREENS)("%s", (_name, Screen, loaded) => {
     await opened;
     await waitFor(() => expect(loaded()).toBe(true));
     await tick();
-    expect(container.textContent).not.toMatch(/Loading (history|branches)/);
+    expect(container.textContent).not.toMatch(/(Loading|Reading) (the )?(history|branches)/);
   });
 
   it("loads again when a repository opens while it is shown, also the same one", async () => {

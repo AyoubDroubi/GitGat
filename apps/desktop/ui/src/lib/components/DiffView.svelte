@@ -150,7 +150,7 @@
       <button type="button" onclick={() => onretry?.()}>Try again</button>
     </div>
   {:else if !diff}
-    <p class="placeholder">{loading ? "Loading diff…" : "Select a file to see its changes."}</p>
+    <p class="placeholder">{loading ? "Reading the diff…" : "Select a file to see its changes."}</p>
   {:else if binary}
     <div class="binary-card" tabindex="-1" data-focus-target>
       <div class="tile" aria-hidden="true">
@@ -180,7 +180,7 @@
       <div class="truncated" role="status">
         <span>Large diff: only the first 5,000 lines are shown.</span>
         <button type="button" onclick={() => onshowfull?.()} disabled={fullLoading}>
-          {fullLoading ? "Loading…" : "Show full diff"}
+          {fullLoading ? "Reading…" : "Show full diff"}
         </button>
       </div>
     {/if}

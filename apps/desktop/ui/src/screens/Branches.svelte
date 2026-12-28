@@ -239,7 +239,7 @@
             />
           </div>
         {:else if !branches.loaded}
-          <div class="fill loading" aria-busy="true" aria-live="polite">Loading branches…</div>
+          <div class="fill loading" aria-busy="true" aria-live="polite">Reading the branches…</div>
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
@@ -301,7 +301,7 @@
           <div class="alert" role="alert">
             <div class="alert-head">
               <span class="alert-title">Can't switch to <bdi>{branches.blocked.target}</bdi> yet</span>
-              <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => (branches.blocked = null)}>
+              <button type="button" class="dismiss" aria-label="Close" onclick={() => (branches.blocked = null)}>
                 <Icon name="close" size={12} />
               </button>
             </div>
