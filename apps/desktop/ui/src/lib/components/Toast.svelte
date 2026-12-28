@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { firstClick } from "../clicks";
   import { messageParts } from "../messages";
   import { route } from "../route.svelte";
   import { toasts } from "../stores/toast.svelte";
@@ -34,7 +35,7 @@
           <button type="button" class="action" onclick={() => route.go("changes")}>Open Changes</button>
         {/if}
       </div>
-      <button type="button" class="close" aria-label="Close" onclick={() => toasts.dismiss(t.id)}>
+      <button type="button" class="close" aria-label="Close" onclick={firstClick(() => toasts.dismiss(t.id))}>
         <Icon name="close" size={12} />
       </button>
     </div>

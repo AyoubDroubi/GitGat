@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { firstClick } from "../lib/clicks";
   import { tick, untrack } from "svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
   import { drafts } from "../lib/stores/drafts.svelte";
@@ -43,6 +44,14 @@
   let cancelButton: HTMLButtonElement | undefined = $state();
   let diffMode = $state<DiffMode>("unified");
   let discardTargets = $state<string[]>([]);
+  /** What git puts in place of the edits: what is staged, where something is. */
+  const discardBrings = $derived.by(() => {
+    const staged = changes.staged.filter((e) => discardTargets.includes(e.path)).length;
+    if (staged === 0) return "the last committed version";
+    return staged === discardTargets.length
+      ? "the version you staged"
+      : "the version you staged, or by the last committed one where nothing is staged";
+  });
   /** The dialog is about left-over files, not about the person's edits. */
   let restoring = $state(false);
   let commitDialog: HTMLDialogElement | undefined = $state();
@@ -537,7 +546,7 @@
                         title={changes.gitLocked ? LOCKED : item.side === "unstaged" && changes.conflicts > 0
                           ? "Files with conflicts are left out"
                           : undefined}
-                        onclick={() => stageAll(item.side)}
+                        onclick={firstClick(() => stageAll(item.side))}
                       >
                         {item.side === "staged" ? "Unstage" : "Stage"}
                         {item.count < item.total ? `${item.count} shown` : "all"}
@@ -606,8 +615,8 @@
                       ? `seems to hold a password in line ${s.line}.`
                       : `seems to hold a secret key in line ${s.line}.`}
                   Once pushed, it must be replaced, not only deleted.
-                  <button type="button" class="inline-link" onclick={() => void changes.unstage([s.path])}>Unstage</button>
-                  <button type="button" class="inline-link" onclick={() => changes.itIsFine(s.path)}>It is fine</button>
+                  <button type="button" class="inline-link" onclick={firstClick(() => void changes.unstage([s.path]))}>Unstage</button>
+                  <button type="button" class="inline-link" onclick={firstClick(() => changes.itIsFine(s.path))}>It is fine</button>
                 </span>
               </div>
             {/each}
@@ -799,7 +808,7 @@
             : "Some of these files may hold somebody's own work. Look at each before you discard them."}
         </p>
       {/if}
-      <p>Your edits are replaced by the last committed version. This can't be undone.</p>
+      <p>Your edits are replaced by {discardBrings}. This can't be undone.</p>
     {/if}
     <ul>
       {#each discardTargets.slice(0, 10) as p (p)}

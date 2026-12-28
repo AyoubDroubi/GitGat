@@ -92,6 +92,10 @@
     disabled={!!disabledReason}
     aria-label={boxLabel}
     tabindex="-1"
+    onclick={(e) => {
+      // By the second click of a double click the next file may be here.
+      if (e.detail > 1) e.preventDefault();
+    }}
     onchange={(e) => {
       // The list re-renders from the backend's answer, not from the click.
       (e.currentTarget as HTMLInputElement).checked = checked;

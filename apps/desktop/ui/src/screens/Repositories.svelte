@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { firstClick } from "../lib/clicks";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import { copyKey, copyText } from "../lib/copy";
@@ -100,7 +101,7 @@
               aria-label="Remove from recents"
               aria-describedby={`recent-name-${i}`}
               title="Remove from recents (the folder is not touched)"
-              onclick={() => void repo.removeRecent(r.path)}
+              onclick={firstClick(() => void repo.removeRecent(r.path))}
             >
               Remove
             </button>
