@@ -50,3 +50,49 @@ async fn what_the_next_commit_would_regret_is_named() {
         ]
     );
 }
+
+#[tokio::test]
+async fn rules_that_protect_less_are_named_with_the_types() {
+    let repo = TestRepo::new();
+    let git = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let lfs = "filter=lfs diff=lfs merge=lfs -text";
+    let rules = |lines: &[&str]| lines.join("\n") + "\n";
+    let before = [
+        format!("*.uasset {lfs} lockable"),
+        format!("*.umap {lfs} lockable"),
+        "*.txt text".to_owned(),
+    ];
+    let before: Vec<&str> = before.iter().map(String::as_str).collect();
+    repo.git(&["lfs", "install", "--local"]);
+    repo.write(".gitattributes", rules(&before).as_bytes());
+    for file in [
+        "Content/A.uasset",
+        "Content/B.UASSET",
+        "Content/L.umap",
+        "a.txt",
+    ] {
+        repo.write(file, b"content");
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "start"]);
+
+    // Other rules, the same protection.
+    let more = [before.as_slice(), &["*.png binary"]].concat();
+    repo.write(".gitattributes", rules(&more).as_bytes());
+    repo.git(&["add", ".gitattributes"]);
+    assert_eq!(git.staged_warnings(&cancel).await.unwrap(), []);
+
+    // No line for levels, and assets that nobody can lock any more.
+    let less = format!("*.uasset {lfs}");
+    repo.write(".gitattributes", rules(&[&less]).as_bytes());
+    assert_eq!(git.staged_warnings(&cancel).await.unwrap(), []);
+    repo.git(&["add", ".gitattributes"]);
+    let found = git.staged_warnings(&cancel).await.unwrap();
+    let Some(Warning::Unprotected { path, types, files }) = found.first() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(path, ".gitattributes");
+    assert_eq!(types, &[".uasset", ".umap"]);
+    assert_eq!(*files, 3);
+}

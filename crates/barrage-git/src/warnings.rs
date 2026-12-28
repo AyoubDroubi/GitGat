@@ -1,7 +1,10 @@
 //! What a person will regret about the next commit: only hints, they stop
 //! nothing. Passwords have a file of their own, `secrets`.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use barrage_core::{FileChange, level_of};
 use serde::Serialize;
@@ -10,7 +13,11 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     BlobRead, GitCli, GitError, read_blobs,
     secrets::{Staged, lines, parse_raw},
+    tree::names_in,
 };
+
+/// The file with the rules for protection.
+const RULES: &str = ".gitattributes";
 
 /// A file above this size that is not in Git LFS makes every clone slow.
 const LARGE: u64 = 50 * 1024 * 1024;
@@ -32,6 +39,13 @@ pub enum Warning {
     LineEndings { path: String },
     /// Some changed files of the level `path` are staged, `files` others not.
     HalfLevel { path: String, files: usize },
+    /// The staged rules in `path` no longer protect `files` files of these
+    /// `types`: Git LFS lets go of them, or they cannot be locked any more.
+    Unprotected {
+        path: String,
+        types: Vec<String>,
+        files: usize,
+    },
 }
 
 /// The levels of which only a part is staged. The others would get a level with
@@ -58,11 +72,74 @@ impl GitCli {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<Warning>, GitError> {
+        let rules = self.lost_protection(cancel).await?;
         let staged = self.staged_contents(cancel).await?;
         let (root, cancel) = (self.root().to_path_buf(), cancel.clone());
-        tokio::task::spawn_blocking(move || warnings(&root, &staged, &cancel))
+        let found = tokio::task::spawn_blocking(move || warnings(&root, &staged, &cancel))
             .await
-            .map_err(|e| GitError::Gix(format!("the staged files could not be read: {e}")))?
+            .map_err(|e| GitError::Gix(format!("the staged files could not be read: {e}")))??;
+        Ok(rules.into_iter().chain(found).collect())
+    }
+
+    /// Asks git which rules hold for each file before and after the commit.
+    async fn lost_protection(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Warning>, GitError> {
+        let changed = self
+            .command()
+            .args(["--no-optional-locks", "diff", "--cached", "--name-only"])
+            .args(["-z", "--no-renames", "--no-ext-diff", "--"])
+            .arg(format!(":(top,glob)**/{RULES}"));
+        let changed = names_in(&self.run_ok(changed, "git diff", cancel).await?, "diff")?;
+        let Some(rules) = changed.first().cloned() else {
+            return Ok(None);
+        };
+        let open = self
+            .command()
+            .args(["--no-optional-locks", "ls-files", "--unmerged"]);
+        let open = self.run_ok(open, "git ls-files", cancel).await?;
+        let Some(before) = self.commit_of("HEAD", cancel).await? else {
+            return Ok(None);
+        };
+        if !open.stdout.is_empty() {
+            // Such an index has no tree. The merge is solved first.
+            return Ok(None);
+        }
+        let after = self.writing_command().arg("write-tree");
+        let after = self.run_ok(after, "git write-tree", cancel).await?;
+        let after = String::from_utf8_lossy(&after.stdout).trim().to_owned();
+        let files = self
+            .command()
+            .args(["--no-optional-locks", "ls-files", "-z"]);
+        let files = names_in(
+            &self.run_ok(files, "git ls-files", cancel).await?,
+            "ls-files",
+        )?;
+        let files: Vec<String> = files.into_iter().collect();
+        let mut lost = BTreeSet::new();
+        for (attribute, protects) in [("filter", "lfs"), ("lockable", "set")] {
+            let was = self.check_attr_in_tree(&before, attribute, &files, cancel);
+            let was = match was.await {
+                // The rules of this computer outrank both: nothing can be told.
+                Err(GitError::AttributesOverridden { .. }) => return Ok(None),
+                other => other?,
+            };
+            let is = self
+                .check_attr_in_tree(&after, attribute, &files, cancel)
+                .await?;
+            let both = files.iter().zip(was.iter().zip(&is));
+            lost.extend(
+                both.filter(|(_, (was, is))| *was == protects && *is != protects)
+                    .map(|(file, _)| file),
+            );
+        }
+        let types: BTreeSet<String> = lost.iter().map(|file| type_of(file)).collect();
+        Ok((!lost.is_empty()).then(|| Warning::Unprotected {
+            path: rules,
+            types: types.into_iter().collect(),
+            files: lost.len(),
+        }))
     }
 
     async fn staged_contents(&self, cancel: &CancellationToken) -> Result<Vec<Staged>, GitError> {
@@ -153,6 +230,15 @@ fn has_file_with(folder: &Path, endings: &[&str]) -> bool {
             endings.iter().any(|x| ending.eq_ignore_ascii_case(x))
         })
     })
+}
+
+/// `.uasset`, or the name of a file without an ending.
+fn type_of(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(at) => name[at..].to_lowercase(),
+        None => name.to_owned(),
+    }
 }
 
 /// The line of the first sign, when all three are there in their order. One
