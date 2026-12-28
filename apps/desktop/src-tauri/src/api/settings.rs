@@ -171,6 +171,24 @@ pub async fn apply_large_repo_settings(state: &AppState, repo: u64) -> Result<()
     Ok(result?)
 }
 
+/// Whether [`apply_large_repo_settings`] holds for the open repository.
+pub async fn large_repo_settings(state: &AppState, repo: u64) -> Result<bool, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.has_large_repo_settings(&repo.cancel).await?)
+}
+
+/// Takes [`apply_large_repo_settings`] back.
+pub async fn remove_large_repo_settings(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "large_repo_settings").await?;
+    let result = repo.git.remove_large_repo_settings(&repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e.kind().as_str().to_owned(),
+    };
+    journal(state, &repo, "large_repo_settings", "off".into(), outcome).await;
+    Ok(result?)
+}
+
 /// Whether git has the filter that hands files to Git LFS.
 pub async fn lfs_ready(state: &AppState, repo: u64) -> Result<bool, ApiError> {
     let repo = state.repo(repo).await?;

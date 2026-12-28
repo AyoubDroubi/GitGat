@@ -163,6 +163,17 @@ async fn large_repo_settings_are_written_locally() {
             "missing {k}={v} in:\n{local}"
         );
     }
+    assert!(cli.has_large_repo_settings(&cancel).await.unwrap());
+
+    // Somebody else's value is not ours to take away.
+    repo.git(&["config", "--local", "index.version", "3"]);
+    assert!(!cli.has_large_repo_settings(&cancel).await.unwrap());
+    cli.remove_large_repo_settings(&cancel).await.unwrap();
+    let local = repo.git(&["config", "--local", "--list"]);
+    assert!(local.contains("index.version=3"));
+    for key in ["feature.manyfiles", "core.fsmonitor", "core.untrackedcache"] {
+        assert!(!local.contains(key), "{key} is still in:\n{local}");
+    }
 }
 
 #[tokio::test]

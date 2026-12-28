@@ -323,6 +323,42 @@ impl GitCli {
         }
         Ok(())
     }
+
+    /// Whether all of [`Self::apply_large_repo_settings`] is in the local config.
+    pub async fn has_large_repo_settings(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        for setting in LARGE_REPO_SETTINGS {
+            if !self.has_local_config(setting, cancel).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Takes [`Self::apply_large_repo_settings`] back, and ends the watching
+    /// program of git. A value that somebody else set differently stays.
+    pub async fn remove_large_repo_settings(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        for setting in LARGE_REPO_SETTINGS {
+            if self.has_local_config(setting, cancel).await? {
+                let (key, _) = setting.key_value();
+                self.run_ok(
+                    self.command()
+                        .args(["config", "--local", "--unset-all", key]),
+                    "git config",
+                    cancel,
+                )
+                .await?;
+            }
+        }
+        // It fails when none is running, and one that stays does no harm.
+        let _ = run(self.command().args(["fsmonitor--daemon", "stop"]), cancel).await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -613,6 +613,19 @@ pub async fn apply_large_repo_settings(
 }
 
 #[tauri::command]
+pub async fn large_repo_settings(state: State<'_, AppState>, repo: u64) -> Result<bool, ApiError> {
+    settings::large_repo_settings(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn remove_large_repo_settings(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<(), ApiError> {
+    settings::remove_large_repo_settings(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn get_setting(
     state: State<'_, AppState>,
     key: String,

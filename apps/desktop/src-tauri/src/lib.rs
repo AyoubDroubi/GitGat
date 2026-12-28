@@ -116,6 +116,8 @@ pub fn run() {
             commands::lfs_ready,
             commands::set_up_lfs,
             commands::apply_large_repo_settings,
+            commands::large_repo_settings,
+            commands::remove_large_repo_settings,
             commands::get_setting,
             commands::set_setting,
             commands::repo_files,
