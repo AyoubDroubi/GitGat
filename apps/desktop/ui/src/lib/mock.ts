@@ -734,7 +734,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const leftOver = paths.filter((p) => leftOverOf(r)?.files.some((f) => f.path === p));
     const out = [...conflicts, ...nested, ...leftOver];
     handlers.stage_paths({ paths: paths.filter((p) => !out.includes(p)) });
-    return { conflicts, nested, leftOver } satisfies LeftOut;
+    return { conflicts, nested, leftOver, replaced: [] } satisfies LeftOut;
   },
 
   stage_paths(args) {
@@ -763,7 +763,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       e.unstaged = null;
       e.indexOid = e.staged === "D" ? null : mockOid();
     }
-    return null;
+    return [];
+  },
+
+  undo_stage() {
+    repoOrFail();
+    return [];
   },
 
   unstage_paths(args) {

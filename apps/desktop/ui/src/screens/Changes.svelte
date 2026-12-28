@@ -20,7 +20,7 @@
   import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
   import { explorerItem, openItem } from "../lib/outside";
-  import { leftOverStep } from "../lib/messages";
+  import { isRestorable, leftOverStep } from "../lib/messages";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
@@ -753,13 +753,23 @@
                   title={changes.gitLocked ? LOCKED : undefined}
                   onclick={() => changes.selected && void changes.stage([changes.selected.path])}>Stage file</button
                 >{/if}
-                <button
-                  type="button"
-                  class="action danger"
-                  disabled={changes.busy || noDiscard !== null}
-                  title={noDiscard ?? undefined}
-                  onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard</button
-                >
+                {#if selectedLeftOver && isRestorable(selectedLeftOver)}
+                  <button
+                    type="button"
+                    class="action"
+                    disabled={changes.busy || changes.gitLocked}
+                    title={changes.gitLocked ? LOCKED : undefined}
+                    onclick={() => changes.selected && void askDiscard([changes.selected.path], true)}>Restore</button
+                  >
+                {:else}
+                  <button
+                    type="button"
+                    class="action danger"
+                    disabled={changes.busy || noDiscard !== null}
+                    title={noDiscard ?? undefined}
+                    onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard</button
+                  >
+                {/if}
               {/if}
             {/snippet}
             {#snippet notice()}

@@ -11,6 +11,7 @@ import type {
   LicenceId,
   RepoFileId,
   RepoFilesView,
+  Replaced,
   RulePreview,
   SuggestOptions,
   Suspect,
@@ -135,7 +136,9 @@ export const removeRecent = (path: string) => call<null>("remove_recent", { path
 // ---- changes ---------------------------------------------------------------
 
 export const getStatus = () => callRepo<StatusView>("get_status");
-export const stagePaths = (paths: string[]) => callRepo<null>("stage_paths", { paths });
+export const stagePaths = (paths: string[]) => callRepo<Replaced[]>("stage_paths", { paths });
+/** Stages the replaced versions again; resolves with the files that have another one by now. */
+export const undoStage = (files: Replaced[]) => callRepo<string[]>("undo_stage", { files });
 /** Stages `paths` except files with conflicts and nested repositories; resolves with those. */
 export const stageAll = (paths: string[]) => callRepo<LeftOut>("stage_all", { paths });
 export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths", { paths });

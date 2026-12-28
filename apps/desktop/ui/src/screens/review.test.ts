@@ -175,6 +175,18 @@ describe("what to do about left-over files", () => {
     ]);
   });
 
+  it("offers Restore for the file itself, and Discard only where it may be somebody's own work", async () => {
+    const { getByRole } = render(Changes);
+    const names = () =>
+      within(getByRole("region", { name: "Diff" })).getAllByRole("button").map(text).filter((n) => /^(Restore|Discard)$/.test(n));
+    changes.select({ path: "Content/Materials/M_Water.uasset", side: "unstaged" });
+    await waitFor(() => expect(names()).toEqual(["Restore"]));
+    await fireEvent.click(within(getByRole("region", { name: "Diff" })).getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(text(document.querySelector("dialog[open]")!)).toContain("Restore 1 left-over file?"));
+    changes.select({ path: "Content/Audio/A_River.uasset", side: "unstaged" });
+    await waitFor(() => expect(names()).toEqual(["Discard"]));
+  });
+
   it("is said beside the file itself", async () => {
     const { getByRole } = render(Changes);
     const pane = () => text(getByRole("region", { name: "Diff" }));

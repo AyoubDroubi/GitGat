@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import type { AffectedFile, ChangeEntry, FileDiff, Side, StatusView, Suspect } from "../types";
+import type { AffectedFile, ChangeEntry, FileDiff, Replaced, Side, StatusView, Suspect } from "../types";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
@@ -437,7 +437,20 @@ class ChangesStore {
   }
 
   stage(paths: string[]): Promise<void> {
-    return this.mutate(() => api.stagePaths(paths));
+    return this.mutate(async () => this.offerStaged(await api.stagePaths(paths)));
+  }
+
+  /** The replaced versions may exist nowhere else. */
+  private offerStaged(files: Replaced[]): void {
+    if (files.length === 0) return;
+    const count = files.length === 1 ? "1 file" : `${files.length.toLocaleString("en")} files`;
+    toasts.undoBriefly(`Replaced the staged version of ${count}.`, () => {
+      void this.mutate(async () => {
+        const left = await api.undoStage(files);
+        if (left.length === 1) toasts.info("Left 1 file as it is: another version is staged by now.");
+        else if (left.length > 1) toasts.info(`Left ${left.length} files as they are: other versions are staged by now.`);
+      });
+    });
   }
 
   /**
@@ -449,7 +462,8 @@ class ChangesStore {
   stageAll(entries: ChangeEntry[]): Promise<void> {
     return this.mutate(async () => {
       const paths = entries.filter((e) => !e.conflicted).map((e) => e.path);
-      const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [], leftOver: [] };
+      const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [], leftOver: [], replaced: [] };
+      this.offerStaged(found.replaced);
       const left = entries.length - paths.length + found.conflicts.length;
       if (left > 0) {
         toasts.info(

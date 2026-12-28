@@ -24,6 +24,8 @@ export interface ErrorOptions {
 
 /** Errors have no time: they stay until dismissed, for whoever reads late or slowly. */
 const LIFETIME_MS = { info: 4000, success: 4000 } as const;
+/** Long enough to read it and get there. */
+const UNDO_MS = 10_000;
 /** An error that the notice in Changes now says too goes after this. */
 const BESIDE_NOTICE_MS = 8000;
 /** An identical background error (same kind and message) within this window shows once. */
@@ -164,7 +166,7 @@ class ToastStore {
 
   /** Stays until it is used, closed, or `dropUndo`: there is only one. */
   undo(message: string, run: () => void): void {
-    this.dropUndo();
+    for (const t of this.items) if (t.action && !this.lives.has(t.id)) this.dismiss(t.id);
     const id = this.push("success", message, false, {
       label: "Undo",
       run: () => {
@@ -172,6 +174,18 @@ class ToastStore {
         run();
       },
     });
+  }
+
+  /** For something small: goes by itself, and leaves another Undo alone. */
+  undoBriefly(message: string, run: () => void): void {
+    const id = this.push("success", message, false, {
+      label: "Undo",
+      run: () => {
+        this.dismiss(id);
+        run();
+      },
+    });
+    this.live(id, UNDO_MS);
   }
 
   dropUndo(): void {
