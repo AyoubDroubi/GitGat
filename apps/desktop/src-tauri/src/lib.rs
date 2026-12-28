@@ -84,6 +84,8 @@ pub fn run() {
             commands::get_commit_back,
             commands::pull_choosing,
             commands::combine_preview,
+            commands::update_preview,
+            commands::update_from,
             commands::combine_versions,
             commands::combine,
             commands::push,

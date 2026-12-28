@@ -328,6 +328,28 @@ pub async fn combine_preview(
 }
 
 #[tauri::command]
+pub async fn update_preview(
+    state: State<'_, AppState>,
+    repo: u64,
+    from: String,
+) -> Result<CombineView, ApiError> {
+    branches::update_preview(&state, repo, &from).await
+}
+
+#[tauri::command]
+pub async fn update_from(
+    state: State<'_, AppState>,
+    repo: u64,
+    from: String,
+    ours: String,
+    theirs: String,
+    choices: Option<BTreeMap<String, Side>>,
+) -> Result<(), ApiError> {
+    let choices = choices.unwrap_or_default();
+    branches::update_from(&state, repo, &from, &ours, &theirs, &choices).await
+}
+
+#[tauri::command]
 pub async fn combine_versions(
     state: State<'_, AppState>,
     repo: u64,

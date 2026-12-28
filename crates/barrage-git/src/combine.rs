@@ -80,7 +80,35 @@ impl GitCli {
     /// what the last fetch or pull brought. With new commits only on the server
     /// it tells what stands in the way of a pull; there is nothing to combine.
     pub async fn combine_preview(&self, cancel: &CancellationToken) -> Result<Combine, GitError> {
-        Ok(self.plan_combine(&BTreeMap::new(), cancel).await?.combine)
+        let plan = self.plan_combine(None, &BTreeMap::new(), cancel).await?;
+        Ok(plan.combine)
+    }
+
+    /// What [`Self::update_from`] will do.
+    pub async fn update_preview(
+        &self,
+        from: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Combine, GitError> {
+        let plan = self
+            .plan_combine(Some(from), &BTreeMap::new(), cancel)
+            .await?;
+        Ok(plan.combine)
+    }
+
+    /// Brings the new commits of another branch, `main` or `origin/main`, into
+    /// the one that is checked out: like a combine, or without a new commit when
+    /// the branch has none of its own.
+    pub async fn update_from(
+        &self,
+        from: &str,
+        ours: &str,
+        theirs: &str,
+        choices: &BTreeMap<String, Side>,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let work = self.combine_impl(Some(from), ours, theirs, choices, cancel);
+        self.interruptible("combine", work).await
     }
 
     /// Makes one commit that joins the branch and its upstream, and returns its
@@ -105,12 +133,13 @@ impl GitCli {
         choices: &BTreeMap<String, Side>,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        let work = self.combine_impl(ours, theirs, choices, cancel);
+        let work = self.combine_impl(None, ours, theirs, choices, cancel);
         self.interruptible("combine", work).await
     }
 
     async fn combine_impl(
         &self,
+        from: Option<&str>,
         ours: &str,
         theirs: &str,
         choices: &BTreeMap<String, Side>,
@@ -118,8 +147,8 @@ impl GitCli {
     ) -> Result<String, GitError> {
         self.start_file_watcher(cancel).await?;
         let before = self.ready_for_update(cancel).await?;
-        let Plan { combine, tree } = self.plan_combine(choices, cancel).await?;
-        if combine.ours_count == 0 {
+        let Plan { combine, tree } = self.plan_combine(from, choices, cancel).await?;
+        if combine.ours_count == 0 && from.is_none() {
             return Err(GitError::InvalidInput(format!(
                 "only `{}` has new commits: a pull brings them",
                 combine.upstream
@@ -152,7 +181,11 @@ impl GitCli {
                 ),
             ));
         }
-        let commit = self.merge_commit(&combine, &tree, cancel).await?;
+        let commit = if combine.ours_count == 0 {
+            combine.theirs.clone()
+        } else {
+            self.merge_commit(&combine, &tree, from, cancel).await?
+        };
         self.fast_forward("combine", &combine.branch, &commit, &before, cancel)
             .await?;
         Ok(commit)
@@ -163,10 +196,20 @@ impl GitCli {
         &self,
         combine: &Combine,
         tree: &str,
+        from: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
+        let is_local = match from {
+            Some(name) => self.ref_names(cancel).await?.local(name)?,
+            None => false,
+        };
+        let kind = if is_local {
+            "branch"
+        } else {
+            "remote-tracking branch"
+        };
         let message = format!(
-            "Merge remote-tracking branch '{}' into {}\n",
+            "Merge {kind} '{}' into {}\n",
             combine.upstream, combine.branch
         );
         let parents = [combine.ours.as_str(), &combine.theirs];
@@ -204,8 +247,10 @@ impl GitCli {
         Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
     }
 
+    /// With the upstream, or with the branch `from`.
     async fn plan_combine(
         &self,
+        from: Option<&str>,
         choices: &BTreeMap<String, Side>,
         cancel: &CancellationToken,
     ) -> Result<Plan, GitError> {
@@ -217,20 +262,26 @@ impl GitCli {
                 "HEAD is detached: no branch is checked out",
             ));
         };
-        let upstream = self
-            .run_ok(
-                self.command()
-                    .args(["for-each-ref", "--format=%(upstream:short)"])
-                    .arg(&head),
-                "git for-each-ref",
-                cancel,
-            )
-            .await?;
-        let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_owned();
-        let sides = (
-            self.commit_of("HEAD", cancel).await?,
-            self.commit_of("@{upstream}", cancel).await?,
-        );
+        let (upstream, theirs) = match from {
+            Some(name) => (
+                name.to_owned(),
+                self.other_branch(name, branch, cancel).await?,
+            ),
+            None => {
+                let upstream = self
+                    .run_ok(
+                        self.command()
+                            .args(["for-each-ref", "--format=%(upstream:short)"])
+                            .arg(&head),
+                        "git for-each-ref",
+                        cancel,
+                    )
+                    .await?;
+                let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_owned();
+                (upstream, self.commit_of("@{upstream}", cancel).await?)
+            }
+        };
+        let sides = (self.commit_of("HEAD", cancel).await?, theirs);
         let (Some(ours), Some(theirs)) = sides else {
             return Err(GitError::specific(
                 GitErrorKind::NoUpstream,
@@ -362,6 +413,27 @@ impl GitCli {
             },
             tree,
         })
+    }
+
+    /// The last commit of `name`, which is another branch than `current`.
+    async fn other_branch(
+        &self,
+        name: &str,
+        current: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        self.validate_branch_name(name, cancel).await?;
+        if name != current {
+            for place in ["refs/heads", "refs/remotes"] {
+                let tip = self.commit_of(&format!("{place}/{name}"), cancel).await?;
+                if tip.is_some() {
+                    return Ok(tip);
+                }
+            }
+        }
+        Err(GitError::InvalidInput(format!(
+            "`{name}` is not another branch"
+        )))
     }
 
     /// The files of `ours`, with `coming` as they are in `theirs`. Or the paths

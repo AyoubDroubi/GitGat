@@ -478,3 +478,87 @@ async fn the_two_versions_are_told_apart() {
         .await;
     assert_eq!(code(bad), "invalid_input");
 }
+
+/// A branch with a commit of its own, while `main` went on.
+async fn on_a_branch(own_commit: bool) -> (TestRepo, GitCli) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["push"]);
+    repo.git(&["checkout", "-q", "-b", "hero"]);
+    if own_commit {
+        repo.write("hero.txt", b"mine\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-m", "hero"]);
+    }
+    let other = repo.clone_second();
+    other.write("main.txt", b"theirs\n");
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-m", "main goes on"]);
+    other.git(&["push", "origin", "main"]);
+    let cli = repo.cli().await;
+    cli.fetch(&CancellationToken::new()).await.unwrap();
+    (repo, cli)
+}
+
+#[tokio::test]
+async fn a_branch_can_be_brought_up_to_another_one() {
+    let (repo, cli) = on_a_branch(true).await;
+    let cancel = CancellationToken::new();
+    let plan = cli.update_preview("origin/main", &cancel).await.unwrap();
+    assert_eq!(
+        (plan.branch.as_str(), plan.upstream.as_str()),
+        ("hero", "origin/main")
+    );
+    assert_eq!((plan.ours_count, plan.theirs_count), (1, 1));
+    assert_eq!(plan.files, ["main.txt"]);
+    cli.update_from(
+        "origin/main",
+        &plan.ours,
+        &plan.theirs,
+        &BTreeMap::new(),
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s"]).trim(),
+        "Merge remote-tracking branch 'origin/main' into hero"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    // Nothing is left to bring.
+    let result = cli.update_preview("origin/main", &cancel).await;
+    assert_eq!(code(result), "invalid_input");
+}
+
+/// Without commits of its own the branch only moves on.
+#[tokio::test]
+async fn a_branch_that_is_only_behind_gets_no_new_commit() {
+    let (repo, cli) = on_a_branch(false).await;
+    let cancel = CancellationToken::new();
+    let plan = cli.update_preview("origin/main", &cancel).await.unwrap();
+    assert_eq!(plan.ours_count, 0);
+    let id = cli
+        .update_from(
+            "origin/main",
+            &plan.ours,
+            &plan.theirs,
+            &BTreeMap::new(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(id, plan.theirs);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), plan.theirs);
+    assert!(repo.work.path().join("main.txt").exists());
+}
+
+#[tokio::test]
+async fn an_update_takes_only_the_name_of_a_branch() {
+    let (_repo, cli) = on_a_branch(true).await;
+    for name in ["", "--output=x", "HEAD~1", "origin/nowhere", "hero"] {
+        let result = cli.update_preview(name, &CancellationToken::new()).await;
+        assert!(result.is_err(), "{name}");
+    }
+}

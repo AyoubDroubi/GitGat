@@ -282,29 +282,64 @@ impl From<barrage_git::ChangedOnBoth> for ChangedOnBothView {
 /// Changes nothing.
 pub async fn combine_preview(state: &AppState, repo: u64) -> Result<CombineView, ApiError> {
     let repo = state.repo(repo).await?;
-    let c = repo.git.combine_preview(&repo.cancel).await?;
-    Ok(CombineView {
-        branch: c.branch,
-        upstream: c.upstream,
-        ours: c.ours,
-        theirs: c.theirs,
-        ours_count: c.ours_count,
-        theirs_count: c.theirs_count,
-        commits: c
-            .commits
-            .into_iter()
-            .map(|c| IncomingCommit {
-                id: c.id,
-                summary: c.summary,
-                author_name: c.author_name,
-                time: c.time,
-            })
-            .collect(),
-        files: c.files,
-        both: c.both.into_iter().map(Into::into).collect(),
-        choosable: c.choosable,
-        in_the_way: c.in_the_way.into_iter().map(Into::into).collect(),
-    })
+    Ok(repo.git.combine_preview(&repo.cancel).await?.into())
+}
+
+/// What [`update_from`] will do. Asks nothing of the server.
+pub async fn update_preview(
+    state: &AppState,
+    repo: u64,
+    from: &str,
+) -> Result<CombineView, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.update_preview(from, &repo.cancel).await?.into())
+}
+
+/// Brings the new commits of the branch `from` into the current one.
+pub async fn update_from(
+    state: &AppState,
+    repo: u64,
+    from: &str,
+    ours: &str,
+    theirs: &str,
+    choices: &BTreeMap<String, Side>,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let _worktree = state.begin_as(Worktree, "combine", &repo.git)?;
+    let result = repo
+        .git
+        .update_from(from, ours, theirs, choices, &repo.cancel)
+        .await;
+    record(state, &repo, "update_from", from, &result).await;
+    result?;
+    Ok(())
+}
+
+impl From<barrage_git::Combine> for CombineView {
+    fn from(c: barrage_git::Combine) -> Self {
+        CombineView {
+            branch: c.branch,
+            upstream: c.upstream,
+            ours: c.ours,
+            theirs: c.theirs,
+            ours_count: c.ours_count,
+            theirs_count: c.theirs_count,
+            commits: c
+                .commits
+                .into_iter()
+                .map(|c| IncomingCommit {
+                    id: c.id,
+                    summary: c.summary,
+                    author_name: c.author_name,
+                    time: c.time,
+                })
+                .collect(),
+            files: c.files,
+            both: c.both.into_iter().map(Into::into).collect(),
+            choosable: c.choosable,
+            in_the_way: c.in_the_way.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// The two versions of a file that was changed on both sides.
