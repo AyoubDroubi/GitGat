@@ -71,6 +71,9 @@ describe("the menu of a changed file", () => {
     // Gate opens text and pictures only.
     expect(theirs.path).toMatch(/\.(uasset|umap)$/);
     expect(labels()).not.toContain("Open");
+    await pick("Copy Unreal path");
+    expect(writeText.mock.lastCall![0]).toMatch(/^\/Game\/[^.]+$/);
+    await fireEvent.contextMenu(row(container, `unstaged:${theirs.path}`));
     expect(why("Stage")).toBe(`Locked by ${theirs.lockOwner!.name.split(" ")[0]}`);
   });
 

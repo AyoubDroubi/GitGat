@@ -33,7 +33,12 @@ describe("copying", () => {
     expect(unrealPath("Content/Maps/L_Hero.umap")).toBe("/Game/Maps/L_Hero");
     expect(unrealPath("Plugins/X/Content/Y.uasset")).toBe("/X/Y");
     expect(unrealPath("Plugins/Group/X/Content/A/Y.uasset")).toBe("/X/A/Y");
-    expect(unrealPath("Game/Content/Maps/L.umap")).toBeNull();
+    // The project may be in a folder of its own.
+    expect(unrealPath("Game/Content/Maps/L.umap")).toBe("/Game/Maps/L");
+    expect(unrealPath("Work/Castle/Content/Old/Content/L.umap")).toBe("/Game/Old/Content/L");
+    expect(unrealPath("Castle/Plugins/Group/X/Content/A/Y.uasset")).toBe("/X/A/Y");
+    expect(unrealPath("Content/Plugins/Y.uasset")).toBe("/Game/Plugins/Y");
+    expect(unrealPath("Castle/MyContent/Y.uasset")).toBeNull();
     expect(unrealPath("Content/Maps/readme.txt")).toBeNull();
     expect(unrealPath("Source/X.cpp")).toBeNull();
   });

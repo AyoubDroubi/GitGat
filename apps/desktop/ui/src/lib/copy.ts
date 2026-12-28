@@ -27,20 +27,26 @@ export function copyPath(path: string, full = false): void {
   void copyText(full && root ? fullPath(root, path) : path, full ? "Full path copied" : "Path copied");
 }
 
-/** The two entries that every file has in its menu. */
-export const pathItems = (path: string): MenuItem[] => [
-  { label: "Copy path", keys: "Ctrl+C", run: () => copyPath(path) },
-  { label: "Copy full path", keys: "Ctrl+Shift+C", run: () => copyPath(path, true) },
-];
+/** What every file has in its menu; an asset has one more. */
+export function pathItems(path: string): MenuItem[] {
+  const unreal = unrealPath(path);
+  return [
+    { label: "Copy path", keys: "Ctrl+C", run: () => copyPath(path) },
+    { label: "Copy full path", keys: "Ctrl+Shift+C", run: () => copyPath(path, true) },
+    ...(unreal ? [{ label: "Copy Unreal path", run: () => void copyText(unreal, "Unreal path copied") }] : []),
+  ];
+}
 
-/** What Unreal calls an asset, or null for what is not one of its content folders. */
+/**
+ * What Unreal calls an asset, or null for what is not in a content folder. The
+ * first `Content` counts: below it the name is only a folder.
+ */
 export function unrealPath(path: string): string | null {
-  const asset = /^(.+)\.(?:uasset|umap)$/i.exec(path)?.[1];
-  if (!asset) return null;
-  const game = /^Content\/(.+)$/i.exec(asset);
-  if (game) return `/Game/${game[1]}`;
-  const plugin = /^Plugins\/(?:.+?\/)?([^/]+)\/Content\/(.+)$/i.exec(asset);
-  return plugin ? `/${plugin[1]}/${plugin[2]}` : null;
+  const found = /^((?:[^/]+\/)*?)Content\/(.+)\.(?:uasset|umap)$/i.exec(path);
+  if (!found) return null;
+  const folders = found[1].split("/").filter(Boolean);
+  const isPlugin = folders.slice(0, -1).some((f) => f.toLowerCase() === "plugins");
+  return `/${isPlugin ? folders.at(-1) : "Game"}/${found[2]}`;
 }
 
 /**

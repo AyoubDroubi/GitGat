@@ -7,7 +7,7 @@
   import LockBadge from "../lib/components/LockBadge.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
-  import { copyKey, copyPath, copyText, pathItems, unrealPath } from "../lib/copy";
+  import { copyKey, copyPath, copyText, pathItems } from "../lib/copy";
   import { formatBytes, splitPath } from "../lib/format";
   import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
@@ -126,7 +126,6 @@
     const level = levelOf(row);
     const path = row.type === "asset" ? row.path : row.level;
     const change = row.type === "asset" ? row.change : null;
-    const unreal = path ? unrealPath(path) : null;
     return [
       level !== null && {
         label: row.actors?.expanded ? "Hide actors" : "Show actors",
@@ -138,7 +137,6 @@
       path ? explorerItem(path) : null,
       "line",
       ...(path ? pathItems(path) : []),
-      unreal ? { label: "Copy Unreal path", run: () => void copyText(unreal, "Unreal path copied") } : null,
     ];
   }
 
