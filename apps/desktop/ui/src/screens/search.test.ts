@@ -4,6 +4,7 @@ import { MOCK_ROOT, answerMock, failMock, holdMock, mockCalls, resetMock } from 
 import { finder } from "../lib/stores/finder.svelte";
 import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
+import { toasts } from "../lib/stores/toast.svelte";
 import History from "./History.svelte";
 
 const MERGE = "Merge PR 142: Archer AI patrol routes";
@@ -87,5 +88,33 @@ describe("the search in History", () => {
     await fireEvent.keyDown(container.querySelector(".panes")!, { key: "Escape" });
     expect(title()).toBeUndefined();
     expect(finder.path).toBeNull();
+  });
+
+  it("puts the version of a commit back in the folder, after a question, with Undo", async () => {
+    toasts.clear();
+    const path = "Source/Shafaq/HeroDoor.h";
+    await finder.openFile(path);
+    const view = render(History);
+    const row = view.container.querySelector<HTMLElement>("[data-row-button]")!;
+    row.focus();
+    await fireEvent.contextMenu(row);
+    await fireEvent.click(await view.findByRole("menuitem", { name: "Put this version in the folder…" }));
+    const dialog = document.querySelector("dialog.put-version") as HTMLElement;
+    await waitFor(() => expect(dialog.textContent).toContain("HeroDoor.h goes back to how"));
+    expect(mockCalls.some((c) => c.command === "put_old_version")).toBe(false);
+    await fireEvent.click(view.getByRole("button", { name: "Put it in the folder" }));
+    await waitFor(() => expect(toasts.items.map((t) => t.message)).toContain("The old version is in the folder."));
+    const sent = mockCalls.find((c) => c.command === "put_old_version")!;
+    expect(sent.args).toMatchObject({ path, id: finder.rows[0].id, then: finder.rows[0].path ?? path });
+    expect(toasts.items.at(-1)!.action!.label).toBe("Undo");
+  });
+
+  it("offers no version of a file in a search", async () => {
+    const { findByRole, queryByRole } = await type("archer PATROL");
+    const row = await findByRole("button", { name: new RegExp(MERGE) });
+    row.focus();
+    await fireEvent.contextMenu(row);
+    await findByRole("menuitem", { name: /Copy commit ID/ });
+    expect(queryByRole("menuitem", { name: /Put this version/ })).toBeNull();
   });
 });

@@ -12,10 +12,13 @@
   let {
     onenter,
     onrevert,
+    onput,
   }: {
     /** Enter on a row: to its details. */
     onenter: () => void;
     onrevert: (row: FoundCommit) => void;
+    /** The listed file as a commit had it, back in the folder. */
+    onput: (path: string, row: FoundCommit) => void;
   } = $props();
 
   let listEl: HTMLDivElement | undefined = $state();
@@ -52,10 +55,12 @@
       const row = finder.rows[at];
       if (!row) return null;
       finder.select(at);
+      const path = finder.path;
       return {
         items: [
           { label: "Copy commit ID", keys: "Ctrl+C", run: () => void copyText(row.id, "Commit ID copied") },
           "line",
+          path !== null && { label: "Put this version in the folder…", run: () => onput(path, row) },
           { label: "Revert this commit…", why: row.parents.length > 1 ? "it is a merge" : undefined, run: () => onrevert(row) },
         ],
       };

@@ -7,6 +7,7 @@
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
+  import PutVersionDialog from "../lib/components/PutVersionDialog.svelte";
   import RevertDialog from "../lib/components/RevertDialog.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
   import Splitter from "../lib/components/Splitter.svelte";
@@ -23,7 +24,7 @@
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
   import { view } from "../lib/view.svelte";
-  import type { HistoryRow } from "../lib/types";
+  import type { FoundCommit, HistoryRow } from "../lib/types";
 
   /** Lanes beyond this many are clipped (the column would crowd the message). */
   const MAX_LANES = 9;
@@ -36,6 +37,7 @@
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
   let revertDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
+  let putDialog: { ask(path: string, row: FoundCommit): Promise<void> } | undefined = $state();
   let found: { focusRow(i: number): Promise<void> } | undefined = $state();
   let searchInput: HTMLInputElement | undefined = $state();
   let visible = $state.raw({ first: 0, last: 1 });
@@ -216,6 +218,7 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <RevertDialog bind:this={revertDialog} />
+<PutVersionDialog bind:this={putDialog} />
 
 {#if !repo.summary}
   <NoRepository icon="history" body="Open a local Git repository to see its history." />
@@ -264,6 +267,7 @@
           <FoundList
             bind:this={found}
             onenter={() => details?.focus()}
+            onput={(path, row) => void putDialog?.ask(path, row)}
             onrevert={(row) => void revertDialog?.ask({ ...row, refs: [], graph: { column: 0, parentColumns: [], width: 1 } })}
           />
         {:else if history.error && !history.loaded}

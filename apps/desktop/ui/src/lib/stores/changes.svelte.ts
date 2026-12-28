@@ -631,6 +631,17 @@ class ChangesStore {
     });
   }
 
+  /** What the file held is kept: Undo brings it back. */
+  putOldVersion(path: string, id: string, then: string): Promise<void> {
+    return this.mutate(async () => {
+      const here = repo.here();
+      const { discarded, failed } = await api.putOldVersion(path, id, then);
+      if (failed) toasts.error(failed);
+      else if (!discarded) toasts.info(here.say("The folder has this version already."));
+      if (discarded) this.offerUndo("The old version is in the folder.", discarded.id, here);
+    });
+  }
+
   takeVersion(path: string, side: "mine" | "theirs"): Promise<void> {
     return this.mutate(async () => {
       const { failed } = await api.takeVersion(path, side);

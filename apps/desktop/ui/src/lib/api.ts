@@ -185,6 +185,9 @@ export const undoDiscardOver = (id: string) => callRepo<DiscardResult>("undo_dis
 export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
 /** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */
 export const takeVersion = (path: string, side: "mine" | "theirs") => callRepo<DiscardResult>("take_version", { path, side });
+/** Puts `path` in the folder as commit `id` had it, there under the name `then`. */
+export const putOldVersion = (path: string, id: string, then: string) =>
+  callRepo<DiscardResult>("put_old_version", { path, id, then });
 /** Opens a conflict again that was marked as resolved. */
 export const unresolve = (path: string) => callRepo<void>("unresolve", { path });
 /** Files of LFS that never arrived. */
