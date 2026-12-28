@@ -124,11 +124,6 @@
     color: var(--fg-1);
     line-height: 1.5;
   }
-  small {
-    display: block;
-    color: var(--fg-1);
-    font-size: var(--fs-sm);
-  }
   .error {
     color: var(--err);
   }

@@ -3,7 +3,7 @@ import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Toast from "../lib/components/Toast.svelte";
 import TopBar from "../lib/components/TopBar.svelte";
-import { failMock, MOCK_ROOT, mockCalls, mockClean, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
+import { failMock, holdMock, MOCK_ROOT, mockCalls, mockClean, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
@@ -145,6 +145,22 @@ describe("files left by a switch or pull that did not finish", () => {
     await waitFor(() => expect(changes.stagedTotal).toBe(0));
     expect(commits()).toEqual([false, false, true]);
     await waitFor(() => expect(input(container).value).toBe(""));
+  });
+
+  it("says that nothing was committed when another screen is shown by then", async () => {
+    await openIn("switch-stopped");
+    const { container, getByRole, unmount } = render(Changes);
+    const release = holdMock("commit");
+    await fireEvent.input(input(container), { target: { value: "Water" } });
+    await fireEvent.submit(getByRole("form", { name: "Commit" }));
+    await waitFor(() => expect(changes.committing).toBe(true));
+    unmount();
+    release();
+    await waitFor(() => expect(changes.committing).toBe(false));
+    expect(toasts.items.map((t) => t.message)).toEqual([
+      "Nothing was committed: some staged files are left over. Commit on Changes to look at them.",
+    ]);
+    expect(changes.stagedLeftOver).toBe(1);
   });
 
   it("Stage all leaves them out and says so", async () => {

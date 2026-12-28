@@ -35,6 +35,7 @@
   import type { Selection } from "../lib/stores/changes.svelte";
   import { historyItem } from "../lib/stores/finder.svelte";
   import { repo } from "../lib/stores/repo.svelte";
+  import { toasts } from "../lib/stores/toast.svelte";
   import { view } from "../lib/view.svelte";
   import WhyIgnoredDialog from "../lib/components/WhyIgnoredDialog.svelte";
   import { ignored } from "../lib/stores/ignored.svelte";
@@ -929,6 +930,7 @@
             onretry={() => void changes.loadDiff(false)}
             instead={selectedEntry?.conflicted ? conflict : undefined}
             {lineWork}
+            onspaces={() => void changes.loadDiff(changes.diffFull)}
           >
             {#snippet actions()}
               {#if merge && selectedEntry && merge.solved.includes(selectedEntry.path)}

@@ -12,6 +12,7 @@ function view(root: string, generation: number, n: number): StatusView {
     root,
     generation,
     unfinished: null,
+    merging: null,
     lfsMissing: false,
     unfinishedError: null,
     lockability: { state: "ok" },
