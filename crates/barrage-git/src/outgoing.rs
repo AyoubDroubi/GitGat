@@ -18,6 +18,8 @@ pub struct Outgoing {
     pub files: usize,
     /// Every new version, LFS files with their real size. Not compressed.
     pub bytes: u64,
+    /// New versions that are not on this computer: `bytes` lacks them.
+    pub unmeasured: usize,
 }
 
 /// An LFS pointer is smaller than this.
@@ -62,7 +64,7 @@ impl GitCli {
             return Err(GitError::Parse("too many new files to count".to_owned()));
         }
         let (root, cancel) = (self.root().to_path_buf(), cancel.clone());
-        let (files, bytes) =
+        let (files, bytes, unmeasured) =
             tokio::task::spawn_blocking(move || measure(&root, &listed.stdout, &cancel))
                 .await
                 .map_err(|e| GitError::Gix(format!("the new files could not be read: {e}")))??;
@@ -70,6 +72,7 @@ impl GitCli {
             commits,
             files,
             bytes,
+            unmeasured,
         })
     }
 }
@@ -79,7 +82,7 @@ fn measure(
     root: &std::path::Path,
     listed: &[u8],
     cancel: &CancellationToken,
-) -> Result<(usize, u64), GitError> {
+) -> Result<(usize, u64, usize), GitError> {
     let mut ids = Vec::new();
     let mut paths = HashSet::new();
     for line in String::from_utf8_lossy(listed).lines() {
@@ -87,13 +90,30 @@ fn measure(
         ids.push(id.to_owned());
         paths.insert(path.to_owned());
     }
-    let mut bytes = 0;
+    let (mut bytes, mut unmeasured) = (0, 0);
     for blob in read_blobs(root, &ids, LARGEST_POINTER, cancel)? {
         bytes += match blob {
-            BlobRead::Missing => 0,
+            BlobRead::Missing => {
+                unmeasured += 1;
+                0
+            }
             BlobRead::Large(size) => size,
             BlobRead::Small(text) => size_in_pointer(&text).unwrap_or(text.len() as u64),
         };
     }
-    Ok((paths.len(), bytes))
+    Ok((paths.len(), bytes, unmeasured))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_that_is_not_here_is_counted_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        gix::init(dir.path()).unwrap();
+        let listed = format!("{} Content/A b.uasset\n", "1".repeat(40));
+        let measured = measure(dir.path(), listed.as_bytes(), &CancellationToken::new());
+        assert_eq!(measured.unwrap(), (1, 0, 1));
+    }
 }

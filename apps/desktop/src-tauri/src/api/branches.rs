@@ -592,6 +592,8 @@ pub struct PushSize {
     pub commits: usize,
     pub files: usize,
     pub bytes: u64,
+    /// Files whose size is not known here: `bytes` lacks them.
+    pub unmeasured: usize,
 }
 
 /// Measures a push of `branch`. Reads this computer only and waits for nothing.
@@ -602,6 +604,7 @@ pub async fn push_size(state: &AppState, repo: u64, branch: &str) -> Result<Push
         commits: new.commits,
         files: new.files,
         bytes: new.bytes,
+        unmeasured: new.unmeasured,
     })
 }
 

@@ -18,6 +18,7 @@ async fn a_push_is_measured_before_it_starts() {
         commits: 0,
         files: 0,
         bytes: 0,
+        unmeasured: 0,
     };
     assert_eq!(git.outgoing("main", &cancel).await.unwrap(), nothing);
 
@@ -33,6 +34,7 @@ async fn a_push_is_measured_before_it_starts() {
         commits: 2,
         files: 2,
         bytes: 12_004,
+        unmeasured: 0,
     };
     assert_eq!(git.outgoing("main", &cancel).await.unwrap(), expected);
 
