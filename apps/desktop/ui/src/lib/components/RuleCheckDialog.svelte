@@ -14,6 +14,8 @@
   let found = $state.raw<RuleCheck | null>(null);
   let error = $state<string | null>(null);
   let removing = $state(false);
+  /** Closed, it holds no words that a search on the screen would find. */
+  let opened = $state(false);
   let asked = 0;
 
   const SHOWN = 100;
@@ -21,6 +23,7 @@
   export async function open(): Promise<void> {
     const mine = ++asked;
     found = error = null;
+    opened = true;
     setOpen(dialog, true);
     await tick();
     close?.focus();
@@ -34,6 +37,7 @@
 
   function shut() {
     asked++;
+    opened = false;
     setOpen(dialog, false);
   }
 
@@ -73,38 +77,40 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="check-title" onclose={shut}>
-  <h2 id="check-title">Check the rules in <bdi dir="ltr">.gitignore</bdi></h2>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if found}
-    <p>
-      {#if found.faults.length === 0}
-        {found.rules === 1 ? "The rule does" : `All ${found.rules} rules do`} what {found.rules === 1 ? "it says" : "they say"}.
-      {:else}
-        {found.faults.length} of {found.rules} {found.rules === 1 ? "rule" : "rules"} {found.faults.length === 1 ? "does" : "do"} not do what {found.faults.length === 1 ? "it seems" : "they seem"} to.
+  {#if opened}
+    <h2 id="check-title">Check the rules in <bdi dir="ltr">.gitignore</bdi></h2>
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if found}
+      <p>
+        {#if found.faults.length === 0}
+          {found.rules === 1 ? "The rule does" : `All ${found.rules} rules do`} what {found.rules === 1 ? "it says" : "they say"}.
+        {:else}
+          {found.faults.length} of {found.rules} {found.rules === 1 ? "rule" : "rules"} {found.faults.length === 1 ? "does" : "do"} not do what {found.faults.length === 1 ? "it seems" : "they seem"} to.
+        {/if}
+      </p>
+      {#if found.faults.length > 0}
+        <ul>
+          {#each found.faults.slice(0, SHOWN) as f (f.line)}
+            <li><b>Line {f.line} · <bdi class="mono" dir="ltr">{f.rule}</bdi></b><span>{why(f)}</span></li>
+          {/each}
+          {#if found.faults.length > SHOWN}<li>and {found.faults.length - SHOWN} more</li>{/if}
+        </ul>
       {/if}
-    </p>
-    {#if found.faults.length > 0}
-      <ul>
-        {#each found.faults.slice(0, SHOWN) as f (f.line)}
-          <li><b>Line {f.line} · <bdi class="mono" dir="ltr">{f.rule}</bdi></b><span>{why(f)}</span></li>
-        {/each}
-        {#if found.faults.length > SHOWN}<li>and {found.faults.length - SHOWN} more</li>{/if}
-      </ul>
+      {#if found.idle.length > 0}
+        <h3>Match nothing now, which is no mistake</h3>
+        <pre dir="ltr">{found.idle.slice(0, SHOWN).join("\n")}</pre>
+      {/if}
+    {:else if !error}
+      <p aria-live="polite">Asking Git about every rule…</p>
     {/if}
-    {#if found.idle.length > 0}
-      <h3>Match nothing now, which is no mistake</h3>
-      <pre dir="ltr">{found.idle.slice(0, SHOWN).join("\n")}</pre>
-    {/if}
-  {:else if !error}
-    <p aria-live="polite">Asking Git about every rule…</p>
+    <div class="actions">
+      <button type="button" bind:this={close} onclick={shut}>Close</button>
+      <button type="button" onclick={() => void openFile(".gitignore")}>Open <bdi dir="ltr">.gitignore</bdi></button>
+      {#if extra}
+        <button type="button" class="go" disabled={removing} onclick={() => void remove()}>{removing ? "Removing…" : `Remove line ${extra.line}`}</button>
+      {/if}
+    </div>
   {/if}
-  <div class="actions">
-    <button type="button" bind:this={close} onclick={shut}>Close</button>
-    <button type="button" onclick={() => void openFile(".gitignore")}>Open <bdi dir="ltr">.gitignore</bdi></button>
-    {#if extra}
-      <button type="button" class="go" disabled={removing} onclick={() => void remove()}>{removing ? "Removing…" : `Remove line ${extra.line}`}</button>
-    {/if}
-  </div>
 </dialog>
 
 <style>
