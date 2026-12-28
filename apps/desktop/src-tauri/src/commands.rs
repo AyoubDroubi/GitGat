@@ -348,6 +348,14 @@ pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError>
 }
 
 #[tauri::command]
+pub async fn recent_branches(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<String>, ApiError> {
+    branches::recent(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn switch_with(
     state: State<'_, AppState>,
     repo: u64,

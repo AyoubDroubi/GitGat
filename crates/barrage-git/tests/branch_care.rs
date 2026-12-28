@@ -117,3 +117,18 @@ async fn a_rename_never_takes_the_place_of_another_branch() {
     }
     assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "here");
 }
+
+#[tokio::test]
+async fn the_branches_checked_out_last_come_first() {
+    let repo = TestRepo::new();
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    assert!(cli.recent_branches(&cancel).await.unwrap().is_empty());
+    repo.git(&["checkout", "-q", "-b", "one"]);
+    repo.git(&["checkout", "-q", "-b", "two"]);
+    repo.git(&["checkout", "-q", "main"]);
+    assert_eq!(
+        cli.recent_branches(&cancel).await.unwrap(),
+        ["main", "two", "one"]
+    );
+}

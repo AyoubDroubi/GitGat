@@ -175,6 +175,12 @@ pub async fn switch(state: &AppState, repo: u64, name: &str) -> Result<(), ApiEr
     Ok(result?)
 }
 
+/// The branches that were checked out last, also ones that are gone.
+pub async fn recent(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.recent_branches(&repo.cancel).await?)
+}
+
 /// What a switch does with open changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

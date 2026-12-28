@@ -85,6 +85,7 @@ pub fn run() {
             commands::delete_branch,
             commands::fetch,
             commands::pull,
+            commands::recent_branches,
             commands::switch_with,
             commands::asides,
             commands::bring_aside,

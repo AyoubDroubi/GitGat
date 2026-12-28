@@ -14,7 +14,42 @@ pub struct MergedBranch {
     pub time: i64,
 }
 
+/// Entries of the reflog that are read to find them.
+const LOOK_BACK: &str = "300";
+
 impl GitCli {
+    /// The branches that were checked out last, the latest first, by whatever
+    /// program. Some may not exist any more.
+    pub async fn recent_branches(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        if self.commit_of("HEAD", cancel).await?.is_none() {
+            return Ok(Vec::new());
+        }
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["--no-optional-locks", "log", "-g", "--format=%gs", "-n"])
+                    .args([LOOK_BACK, "HEAD", "--"]),
+                "git log",
+                cancel,
+            )
+            .await?;
+        let mut names: Vec<String> = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let moved = line
+                .strip_prefix("checkout: moving from ")
+                .and_then(|moved| moved.split_once(" to "));
+            let Some((from, to)) = moved else { continue };
+            for name in [to, from] {
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        Ok(names)
+    }
     /// Gives a local branch another name. The branch on the server keeps the old
     /// one, so the renamed branch counts as not published.
     pub async fn rename_branch(
