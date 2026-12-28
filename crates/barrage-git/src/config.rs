@@ -218,7 +218,7 @@ impl GitCli {
             self.network_command(QUIET_FETCH, cancel)
                 .await?
                 .args(["remote", "set-head", "origin", "--auto"])
-                .timeout(crate::cli::LONG_OPERATION_TIMEOUT),
+                .timeout(self.read_limit),
             "git remote set-head",
             cancel,
         )

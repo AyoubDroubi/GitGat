@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use barrage_process::{Output, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError, cli::LONG_OPERATION_TIMEOUT};
+use crate::{GitCli, GitError};
 
 /// `true` for a 40- (sha1) or 64-digit (sha256) hex object id.
 fn is_oid(s: &str) -> bool {
@@ -269,7 +269,7 @@ impl GitCli {
             .run_ok(
                 self.command()
                     .args(["ls-tree", "-r", "-d", "--name-only", "-z", tree_oid])
-                    .timeout(LONG_OPERATION_TIMEOUT),
+                    .timeout(self.read_limit),
                 "git ls-tree",
                 cancel,
             )
@@ -342,7 +342,7 @@ impl GitCli {
             .arg(attr)
             .stdin(stdin)
             // Hundreds of thousands of paths on a slow disk.
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.read_limit);
         let out = self.run_ok(spec, "git check-attr", cancel).await?;
 
         // `truncated` may accompany complete data; the record count decides.

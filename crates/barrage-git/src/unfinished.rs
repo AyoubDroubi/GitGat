@@ -17,7 +17,7 @@ use barrage_process::{ProcessError, run};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError, OperationSlot, cli::LONG_OPERATION_TIMEOUT};
+use crate::{GitCli, GitError, OperationSlot};
 
 const HEADER: &str = "barrage unfinished 1";
 /// Stands for "no such file" where a blob id is expected.
@@ -459,7 +459,7 @@ impl GitCli {
                 self.command()
                     .args(["diff-tree", "-r", "-z", "--raw", "--no-renames"])
                     .args(["--no-abbrev", from, to])
-                    .timeout(LONG_OPERATION_TIMEOUT),
+                    .timeout(self.read_limit),
                 "git diff-tree",
                 cancel,
             )
@@ -548,7 +548,7 @@ impl GitCli {
             self.command()
                 .args(["hash-object", "--stdin-paths"])
                 .stdin(lines.into_bytes())
-                .timeout(LONG_OPERATION_TIMEOUT),
+                .timeout(self.work_limit),
             cancel,
         )
         .await?;

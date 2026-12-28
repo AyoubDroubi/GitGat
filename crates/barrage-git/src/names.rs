@@ -11,10 +11,7 @@ use std::{path::PathBuf, time::Duration};
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    GitCli, GitError, GitErrorKind,
-    cli::{LONG_OPERATION_TIMEOUT, QUIET_FETCH},
-};
+use crate::{GitCli, GitError, GitErrorKind, cli::QUIET_FETCH};
 
 /// How long opening a branch waits for the server to name its branches.
 const ASK_SERVER: Duration = Duration::from_secs(15);
@@ -202,7 +199,7 @@ impl GitCli {
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<bool, GitError> {
-        let heads = self.server_heads(LONG_OPERATION_TIMEOUT, cancel).await?;
+        let heads = self.server_heads(self.read_limit, cancel).await?;
         known(heads.iter().map(String::as_str), name)
     }
 

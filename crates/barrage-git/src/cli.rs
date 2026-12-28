@@ -22,12 +22,17 @@ use crate::{
 const REQUIRED_GIT: &str = "2.45";
 const MIN_VERSION: (u32, u32) = (2, 45);
 
-/// Timeout for operations that can run for a long time on large LFS repos:
-/// network transfers (fetch/push/pull) and every index- or worktree-writing
-/// command. `git switch`/`git restore` run the git-lfs smudge filter (which
-/// may download gigabytes) and `git add` runs the clean filter (hashing big
-/// binaries). User aborts go through the cancellation token instead.
-pub(crate) const LONG_OPERATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// For questions to git or the server that are slow only in a very large
+/// repository. They move no file contents.
+const READ_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// For everything that moves file contents: fetch, pull and push, and what
+/// writes the index or the files. `git switch`/`git restore` run the git-lfs
+/// smudge filter (which may download gigabytes), `git add` the clean filter,
+/// and a commit runs hooks. No clock can tell slow from stuck, so this only
+/// ends what nobody waits for any more. Silence on HTTP(S) and in git-lfs has
+/// limits of its own, and the person has `Cancel`.
+const WORK_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Seconds without a single byte after which an HTTP(S) transfer is given up.
 /// A server at work keeps talking (git servers send a sign of life every few
@@ -143,6 +148,10 @@ pub struct GitCli {
     git: PathBuf,
     /// Extra environment applied to every git invocation (see `with_env`).
     env: Vec<(OsString, OsString)>,
+    /// See [`READ_LIMIT`].
+    pub(crate) read_limit: Duration,
+    /// See [`WORK_LIMIT`].
+    pub(crate) work_limit: Duration,
 }
 
 /// Parses `git version 2.53.0.windows.1` / `git version 2.45.0` into
@@ -260,6 +269,8 @@ impl GitCli {
             common_dir,
             git,
             env: Vec::new(),
+            read_limit: READ_LIMIT,
+            work_limit: WORK_LIMIT,
         })
     }
 
@@ -296,6 +307,15 @@ impl GitCli {
     pub fn with_env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.env
             .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+
+    /// Other limits than the real ones, which no test can wait for.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_limits(mut self, read: Duration, work: Duration) -> Self {
+        self.read_limit = read;
+        self.work_limit = work;
         self
     }
 
@@ -422,7 +442,7 @@ impl GitCli {
             .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
             .stdin(stdin)
             // Every caller writes the index or worktree and may run LFS filters.
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.work_limit);
         let what = format!("git {}", subcommand[0]);
         self.run_ok(spec, &what, cancel).await?;
         Ok(())
@@ -712,7 +732,7 @@ impl GitCli {
             .args(["commit", "-F", "-"])
             .stdin(message.as_bytes().to_vec())
             // Hooks and LFS clean filters can take a long time.
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.work_limit);
         // git reports "nothing to commit" on stdout with exit 1; keep that text.
         // stdout (status, hook output) is not redacted by the runner, so
         // redact it before it can reach an error message.
@@ -994,7 +1014,7 @@ impl GitCli {
             let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             self.writing_command().arg("branch").arg(name).arg(sha)
         };
-        self.run_ok(spec.timeout(LONG_OPERATION_TIMEOUT), "git branch", cancel)
+        self.run_ok(spec.timeout(self.read_limit), "git branch", cancel)
             .await?;
         Ok(())
     }
@@ -1044,7 +1064,7 @@ impl GitCli {
                 before: &before,
             };
             // Checkout runs the LFS smudge filter, which may download gigabytes.
-            self.update_files(&update, spec.timeout(LONG_OPERATION_TIMEOUT), cancel)
+            self.update_files(&update, spec.timeout(self.work_limit), cancel)
                 .await
         })
         .await
@@ -1072,7 +1092,7 @@ impl GitCli {
                     .args(["for-each-ref", "--contains", "HEAD", "--count=1"])
                     .args(["--format=%(refname)", "refs/heads", "refs/remotes"])
                     .arg("refs/tags")
-                    .timeout(LONG_OPERATION_TIMEOUT),
+                    .timeout(self.read_limit),
                 "git for-each-ref",
                 cancel,
             )
@@ -1122,7 +1142,7 @@ impl GitCli {
             self.network_command(QUIET_FETCH, cancel)
                 .await?
                 .args(["fetch", "--prune", "origin"])
-                .timeout(LONG_OPERATION_TIMEOUT),
+                .timeout(self.work_limit),
             "git fetch",
             cancel,
         )
@@ -1181,7 +1201,7 @@ impl GitCli {
         let spec = spec
             .arg("origin")
             .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.work_limit);
         self.run_ok(spec, "git push", cancel).await?;
         Ok(())
     }

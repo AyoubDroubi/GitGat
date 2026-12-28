@@ -10,10 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    CommitSummary, GitCli, GitError, GitErrorKind, cli::LONG_OPERATION_TIMEOUT, history,
-    update::name_files,
-};
+use crate::{CommitSummary, GitCli, GitError, GitErrorKind, history, update::name_files};
 
 /// Most commits of the server a preview lists; it counts them all.
 const LISTED_COMMITS: usize = 50;
@@ -152,7 +149,7 @@ impl GitCli {
         let spec = spec
             .args(["-p", &combine.ours, "-p", &combine.theirs, "-F", "-", tree])
             .stdin(message.into_bytes())
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.read_limit);
         // Named after what the person knows: the same reasons make both fail.
         let made = self.run_ok(spec, "git commit", cancel).await?;
         Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
@@ -393,7 +390,7 @@ impl GitCli {
                 ours,
                 theirs,
             ])
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.read_limit);
         let out = run(spec, cancel).await?;
         if out.code == 1 {
             let text = String::from_utf8_lossy(&out.stdout).into_owned();

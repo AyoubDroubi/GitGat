@@ -3,7 +3,7 @@
 use barrage_core::RepoPath;
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError, attrs::require_oid, cli::LONG_OPERATION_TIMEOUT};
+use crate::{GitCli, GitError, attrs::require_oid};
 
 /// A file (or symlink) of a tree; submodules are not files and are left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +124,7 @@ impl GitCli {
         let spec = self
             .command()
             .args(["ls-tree", "-r", "-z", "--full-tree", tree_oid])
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.read_limit);
         let out = self.run_ok(spec, "git ls-tree", cancel).await?;
         let mut files = Vec::new();
         for record in records(&out.stdout, out.truncated, "ls-tree")? {
@@ -144,7 +144,7 @@ impl GitCli {
             .command()
             .args(["--no-optional-locks", "ls-files", "-z"])
             .args(["--cached", "--others", "--exclude-standard"])
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.read_limit);
         let out = self.run_ok(spec, "git ls-files", cancel).await?;
         Ok(Listing::collect(
             records(&out.stdout, out.truncated, "ls-files")?

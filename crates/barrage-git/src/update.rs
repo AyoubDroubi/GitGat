@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AffectedFile, FileState, GitCli, GitError, GitErrorKind,
-    cli::{LONG_OPERATION_TIMEOUT, QUIET_FETCH},
+    cli::QUIET_FETCH,
     unfinished::{ABSENT, Versions},
 };
 
@@ -366,7 +366,7 @@ impl GitCli {
             self.network_command(QUIET_FETCH, cancel)
                 .await?
                 .args(["-c", "fetch.all=false", "fetch"])
-                .timeout(LONG_OPERATION_TIMEOUT),
+                .timeout(self.work_limit),
             "git pull",
             cancel,
         )
@@ -467,7 +467,7 @@ impl GitCli {
             .arg(target)
             // Hooks and the reflog see what a `git pull` shows them.
             .env("GIT_REFLOG_ACTION", format!("{operation} --ff-only"))
-            .timeout(LONG_OPERATION_TIMEOUT);
+            .timeout(self.work_limit);
         self.update_files(&update, merge, cancel).await
     }
 
