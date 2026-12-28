@@ -131,6 +131,23 @@
     }
   }
 
+  // What the filter hides is not marked: its diff would stand beside a list without it.
+  $effect(() => {
+    void changes.filter;
+    untrack(() => {
+      if (changes.selected && !changes.entry(changes.selected)) changes.select(null);
+    });
+  });
+
+  async function commit(message: string): Promise<boolean> {
+    const done = await changes.commit(message, confirmLeftOver);
+    await tick();
+    const active = document.activeElement;
+    // On to the next file, unless the person went elsewhere meanwhile.
+    if (done && (active === document.body || active?.closest("form[aria-label=Commit]"))) await focusSelected(changes.selected);
+    return done;
+  }
+
   /** Stages or unstages one row. The keyboard goes where the mark goes. */
   async function toggleRow(sel: Selection) {
     changes.select(sel);
@@ -353,6 +370,12 @@
           aria-label="Filter files"
           placeholder="Filter files"
           onkeydown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              const first = changes.rows()[0] ?? null;
+              changes.select(first);
+              void focusSelected(first);
+            }
             if (e.key !== "Escape") return;
             if (changes.filter) changes.filter = "";
             else void focusSelected(changes.selected ?? changes.move(1));
@@ -481,7 +504,7 @@
           branch={repo.summary.branch}
           busy={changes.committing}
           blocked={changes.gitLocked ? LOCKED : null}
-          oncommit={(message) => changes.commit(message, confirmLeftOver)}
+          oncommit={commit}
         >
           {#snippet status()}
             {#if repo.summary?.detachedAt}

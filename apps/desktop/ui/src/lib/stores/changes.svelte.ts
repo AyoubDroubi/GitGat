@@ -17,8 +17,12 @@ const keyOf = (s: Selection) => `${s.side}:${s.path}`;
 const signature = (e: ChangeEntry) =>
   `${e.staged}|${e.unstaged}|${e.conflicted}|${e.renamedFrom}|${e.headOid}|${e.indexOid}|${e.worktreeStamp}`;
 
-function matches(e: ChangeEntry, filter: string): boolean {
-  return !filter || e.path.toLowerCase().includes(filter.toLowerCase());
+/** What to look for in the paths: also a path as Explorer copies it, whole and in quotes. */
+function needle(filter: string): string {
+  const text = (s: string) => s.replaceAll("\\", "/").toLowerCase();
+  const wanted = text(filter.trim().replace(/^"(.*)"$/, "$1"));
+  const root = `${text(repo.summary?.root ?? "").replace(/\/$/, "")}/`;
+  return root !== "/" && wanted.startsWith(root) ? wanted.slice(root.length) : wanted;
 }
 
 /** Status of the open repository, the selection and its diff. */
@@ -42,12 +46,11 @@ class ChangesStore {
   /** The staged contents that `suspected` is about. */
   private searched = "";
 
-  staged = $derived(
-    (this.view?.entries ?? []).filter((e) => e.staged !== null && matches(e, this.filter)),
-  );
+  private wanted = $derived(needle(this.filter));
+  staged = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null && this.matches(e)));
   unstaged = $derived(
     (this.view?.entries ?? []).filter(
-      (e) => (e.unstaged !== null || e.conflicted) && matches(e, this.filter),
+      (e) => (e.unstaged !== null || e.conflicted) && this.matches(e),
     ),
   );
   /** Staged files that look as if they hold a password, without those the person said are fine. */
@@ -102,6 +105,10 @@ class ChangesStore {
     });
     // A repository opened before this store existed still gets its status.
     if (repo.summary) void this.refresh();
+  }
+
+  private matches(e: ChangeEntry): boolean {
+    return e.path.toLowerCase().includes(this.wanted);
   }
 
   /** Selectable rows in display order: staged section, then changes. */

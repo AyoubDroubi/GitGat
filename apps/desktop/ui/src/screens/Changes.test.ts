@@ -53,6 +53,62 @@ describe("Changes screen", () => {
     expect(getByText("Changes · 4")).toBeTruthy();
   });
 
+  describe("the filter", () => {
+    const shown = (container: HTMLElement) => section(container, /^Changes/);
+    async function type(text: string) {
+      const view = render(Changes);
+      const input = view.getByLabelText("Filter files");
+      await fireEvent.input(input, { target: { value: text } });
+      return { ...view, input };
+    }
+
+    it.each([
+      ["spaces around it", "  M_Stone ", ["M_Stone.uasset"]],
+      ["a path from Explorer", "Content\\Materials", ["M_Stone.uasset"]],
+      ["a whole path", `${MOCK_ROOT}\\Content\\Materials\\M_Stone.uasset`, ["M_Stone.uasset"]],
+      ["a path from Copy as path", `"${MOCK_ROOT.toLowerCase()}\\Content\\Materials\\M_Stone.uasset"`, ["M_Stone.uasset"]],
+      ["an Arabic name", "الكهف", ["مستوى_الكهف.md"]],
+    ])("finds a file by %s", async (_, text, names) => {
+      const { container } = await type(text);
+      expect(shown(container)).toEqual(names);
+    });
+
+    it("only spaces hide nothing", async () => {
+      const { container } = await type("  ");
+      expect(shown(container).length).toBe(5);
+    });
+
+    it("Down goes to the first file", async () => {
+      const { container, input } = await type("M_Stone");
+      input.focus();
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+      await waitFor(() => expect(document.activeElement?.closest("[data-key]")).toBe(container.querySelector("[data-row=file]")));
+      expect(changes.selected?.path).toBe("Content/Materials/M_Stone.uasset");
+    });
+
+    it("leaves nothing marked when it hides the marked file", async () => {
+      changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+      await type("M_Stone");
+      expect(changes.selected).toBeNull();
+      expect(changes.diff).toBeNull();
+    });
+
+    it("opens with the keyboard in Arabic", async () => {
+      const { getByLabelText } = render(Changes);
+      await fireEvent.keyDown(window, { key: "ن", code: "KeyK", ctrlKey: true });
+      expect(document.activeElement).toBe(getByLabelText("Filter files"));
+    });
+  });
+
+  it("the keyboard goes to the list after a commit", async () => {
+    const { getByLabelText } = render(Changes);
+    const summary = getByLabelText("Summary");
+    summary.focus();
+    await fireEvent.input(summary, { target: { value: "fix: door" } });
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(document.activeElement?.matches("[data-row-button]")).toBe(true));
+  });
+
   describe("the keyboard stays with the marked file", () => {
     const focused = () => document.activeElement?.closest<HTMLElement>("[data-key]")?.dataset.key;
     const marked = () => changes.selected && `${changes.selected.side}:${changes.selected.path}`;
