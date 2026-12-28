@@ -46,15 +46,13 @@
   /** The files that the dialog names, and no others, stop being tracked. */
   let stopping = $state<string[]>([]);
 
-  let path = $state("");
+  /** A file, a folder or a rule: one field asks for all of them. */
+  let asked = $state("");
   let reason = $state<{ path: string; answer: IgnoreReason } | null>(null);
-  let whyError = $state<string | null>(null);
-  let rule = $state("");
-  let tried = $state<RulePreview | null>(null);
-  let ruleError = $state<string | null>(null);
+  let tried = $state<{ rule: string; met: RulePreview } | null>(null);
+  let askError = $state<string | null>(null);
   let loads = 0;
-  let whySeq = 0;
-  let trySeq = 0;
+  let askSeq = 0;
 
   const done = $derived(repoFiles.done);
   const found = $derived(reason?.answer.rule);
@@ -62,6 +60,10 @@
   const rareFound = $derived(pick(RARE).filter((f) => f.state !== "missing"));
   const rareMissing = $derived(pick(RARE).filter((f) => f.state === "missing"));
   const count = (n: number, what = "file") => (n === 1 ? `1 ${what}` : `${n.toLocaleString("en")} ${what}s`);
+  /** Rules go to the end of a `.gitignore` that is there. */
+  const canAdd = $derived(view?.files.find((f) => f.id === "gitignore")?.state === "found");
+  /** A list inside the repository, and not the one of this computer only. */
+  const isHere = (source: string) => !/^([a-z]:|\/|~)/i.test(source) && !/(^|\/)info\/exclude$/.test(source);
   const text = (e: unknown) => friendlyMessage(api.toApiError(e));
 
   $effect(() => {
@@ -71,9 +73,8 @@
       creating = adding = licence = null;
       choosing = false;
       busy = false;
-      path = rule = "";
+      asked = "";
       forgetWhy();
-      forgetTry();
       closeStop();
       if (repo.summary) void load();
     });
@@ -251,32 +252,46 @@
   }
 
   function forgetWhy() {
-    whySeq++;
-    reason = whyError = null;
+    askSeq++;
+    reason = tried = askError = null;
   }
 
-  function forgetTry() {
-    trySeq++;
-    tried = ruleError = null;
-  }
+  /** Only a rule can look like this; everything else may be the name of a file. */
+  const isRule = (text: string) => /^[!/]|[*?[]/.test(text);
 
   async function ask(e: SubmitEvent) {
     e.preventDefault();
     forgetWhy();
-    const wanted = path.trim().replaceAll("\\", "/");
-    if (wanted) await answer(wanted);
+    const wanted = asked.trim();
+    if (wanted) await (isRule(wanted) ? tryRule(wanted) : answer(wanted.replaceAll("\\", "/")));
   }
 
   /** The answer before stays on screen until the new one is there. */
   async function answer(wanted: string) {
-    const mine = ++whySeq;
+    const mine = ++askSeq;
     try {
       const next = await api.whyIgnored(wanted);
-      if (mine === whySeq) reason = { path: wanted, answer: next };
+      if (mine !== askSeq) return;
+      reason = { path: wanted, answer: next };
+      tried = askError = null;
+      // It can be meant as a rule too, such as a folder that is not hidden yet.
+      if (next.rule || next.tracked) return;
+      const met = await api.previewRules(wanted);
+      if (mine === askSeq && met.hidden.total > 0) tried = { rule: wanted, met };
     } catch (err) {
-      if (mine !== whySeq) return;
+      if (mine !== askSeq || reason?.path === wanted) return;
       reason = null;
-      whyError = text(err);
+      askError = text(err);
+    }
+  }
+
+  async function tryRule(rule: string) {
+    const mine = ++askSeq;
+    try {
+      const met = await api.previewRules(rule);
+      if (mine === askSeq) tried = { rule, met };
+    } catch (err) {
+      if (mine === askSeq) askError = text(err);
     }
   }
 
@@ -303,19 +318,6 @@
       };
     });
   });
-
-  async function tryRule(e: SubmitEvent) {
-    e.preventDefault();
-    forgetTry();
-    const mine = trySeq;
-    if (!rule.trim()) return;
-    try {
-      const answer = await api.previewRules(rule);
-      if (mine === trySeq) tried = answer;
-    } catch (err) {
-      if (mine === trySeq) ruleError = text(err);
-    }
-  }
 </script>
 
 {#snippet list(source: string)}
@@ -406,56 +408,52 @@
         </div>
         <aside>
           <form onsubmit={ask}>
-            <h2>Why is this file ignored?</h2>
-            <label for="why-path">File or folder</label>
+            <h2>Try a file or a rule</h2>
+            <label for="try">File, folder or rule</label>
             <div class="line">
-              <input id="why-path" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={path} oninput={forgetWhy} />
-              <button type="submit">Ask</button>
-            </div>
-            <div class="answer" aria-live="polite">
-              {#if whyError}
-                <span class="error">{whyError}</span>
-              {:else if reason}
-                {#if !found}
-                  No rule hides it.
-                {:else if !found.ignores}
-                  Line {found.line} of {@render list(found.source)} keeps it visible.
-                {:else if reason.answer.tracked}
-                  It is in Git already, so line {found.line} of {@render list(found.source)} does nothing for it.
-                {:else}
-                  <span>Ignored by line {found.line} of {@render list(found.source)}</span>
-                {/if}
-                {#if found}<code dir="ltr">{found.pattern}</code>{/if}
-              {:else}
-                Gate names the file and the line that hide it.
-              {/if}
-            </div>
-          </form>
-          <form onsubmit={tryRule}>
-            <h2>Try a rule</h2>
-            <label for="try-rule">Rule</label>
-            <div class="line">
-              <input id="try-rule" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={rule} oninput={forgetTry} />
+              <input id="try" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={asked} oninput={forgetWhy} />
               <button type="submit">Try</button>
             </div>
             <div class="answer" aria-live="polite">
-              {#if ruleError}
-                <span class="error">{ruleError}</span>
-              {:else if tried}
-                <b>Would hide {count(tried.hidden.total, "new file")}</b>
-                {#each tried.hidden.paths.slice(0, 2) as p (p)}<bdi class="mono" dir="ltr">{p}</bdi>{/each}
-                {#if tried.hidden.total > 2}<span>and {(tried.hidden.total - 2).toLocaleString("en")} more</span>{/if}
+              {#if askError}
+                <span class="error">{askError}</span>
+              {:else if !reason && !tried}
+                A file: which line hides it. A rule: what it would hide. Nothing is written.
+              {/if}
+              {#if reason}
+                {#if !found}
+                  <span>No rule hides it.</span>
+                {:else if !found.ignores}
+                  <span>Line {found.line} of {@render list(found.source)} keeps it visible.</span>
+                {:else if reason.answer.tracked}
+                  <span>It is in Git already, so line {found.line} of {@render list(found.source)} does nothing for it.</span>
+                {:else}
+                  <b>Ignored by line {found.line} of {@render list(found.source)}</b>
+                {/if}
+                {#if found}
+                  <code dir="ltr">{found.pattern}</code>
+                  {#if isHere(found.source)}
+                    <button type="button" onclick={() => void openFile(found.source)}>Open <bdi dir="ltr">{found.source}</bdi></button>
+                  {/if}
+                {/if}
+              {/if}
+              {#if tried}
+                {@const { hidden, tracked } = tried.met}
+                <b>{reason ? "As a rule it would hide" : "Would hide"} {count(hidden.total, "new file")}</b>
+                {#each hidden.paths.slice(0, 2) as p (p)}<bdi class="mono" dir="ltr">{p}</bdi>{/each}
+                {#if hidden.total > 2}<span>and {(hidden.total - 2).toLocaleString("en")} more</span>{/if}
                 <span>
-                  {#if tried.tracked.total === 0}
+                  {#if tracked.total === 0}
                     No file that is already in Git matches.
-                  {:else if tried.tracked.total === 1}
+                  {:else if tracked.total === 1}
                     1 file that is already in Git matches too. The rule does nothing for it.
                   {:else}
-                    {count(tried.tracked.total)} that are already in Git match too. The rule does nothing for them.
+                    {count(tracked.total)} that are already in Git match too. The rule does nothing for them.
                   {/if}
                 </span>
-              {:else}
-                Shows what it would hide. Nothing is written.
+                {#if hidden.total > 0 && canAdd}
+                  <button type="button" disabled={busy} onclick={() => (adding = [tried!.rule])}>Add to .gitignore…</button>
+                {/if}
               {/if}
             </div>
           </form>
@@ -647,6 +645,12 @@
     color: var(--fg-1);
     font-size: var(--fs-sm);
     line-height: 1.45;
+  }
+  .answer button {
+    justify-self: start;
+  }
+  .answer b {
+    color: var(--fg-0);
   }
   .answer code {
     padding: 6px 9px;

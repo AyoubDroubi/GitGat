@@ -349,7 +349,7 @@ describe("Repository files", () => {
     const { view, dialog } = await openCreate();
     await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
     await waitFor(() => expect(view.getByText(/It is not committed/)).toBeTruthy());
-    const field = view.getByLabelText("File or folder");
+    const field = view.getByLabelText("File, folder or rule");
     const ask = async (path: string) => {
       await fireEvent.input(field, { target: { value: path } });
       await fireEvent.submit(field.closest("form") as HTMLFormElement);
@@ -364,7 +364,7 @@ describe("Repository files", () => {
 
   it("says whose list a rule outside the repository is in, without the folder", async () => {
     const view = await screen();
-    const field = view.getByLabelText("File or folder");
+    const field = view.getByLabelText("File, folder or rule");
     const ask = async (source: string) => {
       answerMock("why_ignored")({ tracked: false, rule: { source, line: 3, pattern: "*.bak", ignores: true } });
       await fireEvent.input(field, { target: { value: "a.bak" } });
@@ -384,7 +384,7 @@ describe("Repository files", () => {
 
   it("shows only the answer to the last question", async () => {
     const view = await screen();
-    const field = view.getByLabelText("File or folder");
+    const field = view.getByLabelText("File, folder or rule");
     const first = holdMock("why_ignored");
     await fireEvent.input(field, { target: { value: "README.md" } });
     await fireEvent.submit(field.closest("form") as HTMLFormElement);
@@ -398,12 +398,40 @@ describe("Repository files", () => {
 
   it("tries a rule without writing it", async () => {
     const view = await screen();
-    const field = view.getByLabelText("Rule");
+    const field = view.getByLabelText("File, folder or rule");
     await fireEvent.input(field, { target: { value: "/Game/Saved/" } });
     await fireEvent.submit(field.closest("form") as HTMLFormElement);
     await waitFor(() => expect(view.getByText("Would hide 1 new file")).toBeTruthy());
     expect(view.getByText(/2 files that are already in Git match/)).toBeTruthy();
     expect(sent("create_repo_file")).toEqual([]);
+  });
+
+  it("offers to add a rule that was tried, or to open the file with the line", async () => {
+    const { view, dialog } = await openCreate();
+    await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(view.getByText(/It is not committed/)).toBeTruthy());
+    const field = view.getByLabelText("File, folder or rule");
+    const ask = async (value: string) => {
+      await fireEvent.input(field, { target: { value } });
+      await fireEvent.submit(field.closest("form") as HTMLFormElement);
+    };
+    await ask("Game/Saved/new.sav");
+    await fireEvent.click(await view.findByRole("button", { name: "Open .gitignore" }));
+    expect(sent("open_file").at(-1)!.args).toEqual({ path: ".gitignore" });
+
+    answerMock("preview_rules")({ hidden: { total: 37, paths: ["a.tmp", "b.tmp"] }, tracked: { total: 0, paths: [] } });
+    await ask("*.tmp");
+    await view.findByText("Would hide 37 new files");
+    expect(sent("why_ignored")).toHaveLength(1);
+    await fireEvent.click(view.getByRole("button", { name: "Add to .gitignore…" }));
+    const rules = within(view.container.querySelector("dialog.rules") as HTMLElement);
+    expect(rules.getByRole("checkbox", { name: /\*\.tmp/ })).toBeTruthy();
+
+    answerMock("why_ignored")({ tracked: false, rule: null });
+    answerMock("preview_rules")({ hidden: { total: 3, paths: ["Drafts/a", "Drafts/b"] }, tracked: { total: 0, paths: [] } });
+    await ask("Drafts/");
+    await view.findByText("As a rule it would hide 3 new files");
+    expect(view.getByText("No rule hides it.")).toBeTruthy();
   });
 
   it("says when the files could not be read, and tries again", async () => {
@@ -420,7 +448,7 @@ describe("Repository files", () => {
 
     it("reads them again, and asks again why a file is ignored", async () => {
       const view = await screen();
-      const field = view.getByLabelText("File or folder");
+      const field = view.getByLabelText("File, folder or rule");
       await fireEvent.input(field, { target: { value: "Game/Saved/new.sav" } });
       await fireEvent.submit(field.closest("form") as HTMLFormElement);
       await waitFor(() => expect(view.getByText(/No rule hides it/)).toBeTruthy());
