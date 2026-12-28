@@ -25,6 +25,8 @@ const width = (value: unknown) =>
 /** How the person left the window. The screens and the panes open that way again. */
 class ViewStore {
   private kept = $state<Kept>({});
+  /** For both diffs, until the window closes: kept longer, it would hide changes from someone who forgot it. */
+  ignoreSpaces = $state(false);
 
   constructor() {
     const kept = read();
@@ -77,6 +79,7 @@ class ViewStore {
   }
 
   reset(): void {
+    this.ignoreSpaces = false;
     this.keep({ screen: undefined, diff: undefined, files: undefined, details: undefined });
   }
 }

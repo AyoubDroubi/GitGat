@@ -1,6 +1,7 @@
 import { fireEvent, render } from "@testing-library/svelte";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiffLine, FileDiff } from "../types";
+import { view } from "../view.svelte";
 import DiffView, { type LineWork } from "./DiffView.svelte";
 
 const textDiff: FileDiff = {
@@ -23,6 +24,27 @@ const textDiff: FileDiff = {
     ],
   },
 };
+
+describe("Spaces left out", () => {
+  afterEach(() => view.reset());
+
+  it("asks again, and gives no work on single lines meanwhile", async () => {
+    const onspaces = vi.fn();
+    const lineWork: LineWork = { staged: false, disabled: false, run: vi.fn() };
+    const { getByRole, queryAllByRole, rerender, getByText } = render(DiffView, { diff: textDiff, lineWork, onspaces });
+    expect(queryAllByRole("button", { name: /^Stage/ }).length).toBeGreaterThan(0);
+    await fireEvent.click(getByRole("button", { name: "Ignore spaces" }));
+    expect(onspaces).toHaveBeenCalledTimes(1);
+    expect(view.ignoreSpaces).toBe(true);
+    expect(queryAllByRole("button", { name: /^Stage/ })).toHaveLength(0);
+
+    // Nothing else changed: the way back stays.
+    await rerender({ diff: { path: "a.ini", kind: { type: "text", truncated: false, hunks: [] } } });
+    expect(getByText(/No changes other than spaces\./)).toBeTruthy();
+    await fireEvent.click(getByRole("button", { name: "Ignore spaces" }));
+    expect(view.ignoreSpaces).toBe(false);
+  });
+});
 
 describe("The bar over the lines", () => {
   const line = (kind: DiffLine["kind"], no: number, text: string): DiffLine => ({

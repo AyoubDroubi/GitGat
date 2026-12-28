@@ -358,6 +358,7 @@
               loading={history.fileDiffLoading}
               fullLoading={history.fileDiffLoading && !history.fileDiffFull}
               onshowfull={() => void history.showFullFileDiff()}
+              onspaces={() => void history.reloadFileDiff()}
               failed={history.fileDiffFailed}
               onretry={() => history.selectedFile && void history.selectFile(history.selectedFile)}
             >

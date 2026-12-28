@@ -92,6 +92,7 @@
   import Icon from "./Icon.svelte";
   import VirtualList from "./VirtualList.svelte";
   import WrappedList from "./WrappedList.svelte";
+  import { view } from "../view.svelte";
 
   let {
     diff,
@@ -105,7 +106,8 @@
     actions,
     notice,
     instead,
-    lineWork = null,
+    lineWork: lines = null,
+    onspaces,
   }: {
     diff: FileDiff | null;
     /** Header path while no diff is loaded yet. */
@@ -125,7 +127,12 @@
     instead?: Snippet;
     /** `null`: this file goes as a whole. */
     lineWork?: LineWork | null;
+    /** Asks for the diff again, after `view.ignoreSpaces` changed. */
+    onspaces?: () => void;
   } = $props();
+
+  // Without the spaces it is no patch: git could not find its lines.
+  const lineWork = $derived(view.ignoreSpaces ? null : lines);
 
   const ROW = 22;
 
@@ -276,6 +283,20 @@
     kind === "added" ? "+" : kind === "deleted" ? "−" : kind === "noNewline" ? "" : " ";
 </script>
 
+{#snippet spaces()}
+  {#if onspaces}
+    <button
+      type="button"
+      aria-pressed={view.ignoreSpaces}
+      title={lines && !view.ignoreSpaces ? "Meanwhile this file can only be staged as a whole" : undefined}
+      onclick={() => {
+        view.ignoreSpaces = !view.ignoreSpaces;
+        onspaces();
+      }}>Ignore spaces</button
+    >
+  {/if}
+{/snippet}
+
 {#snippet block(hunk: Hunk)}
   <div class={["hunk", at?.hunk === hunk && !at.line && "here"]}>
     <span>{hunk.header}</span>
@@ -365,6 +386,7 @@
         title={canWrap ? undefined : "This diff is too long to wrap its lines"}
         onclick={() => (look.wrap = !look.wrap)}>Wrap lines</button
       >
+      {@render spaces()}
       <button type="button" title={chosen.size > 0 ? "Copy the chosen lines" : "Copy this change, without line numbers and signs"} onclick={copy}>Copy</button>
     </div>
   {/if}
@@ -428,7 +450,10 @@
       </div>
     {/if}
     {#if text.hunks.length === 0}
-      <p class="placeholder" tabindex="-1" data-focus-target>No line changes (mode, rename or empty file).</p>
+      <p class="placeholder" tabindex="-1" data-focus-target>
+        {view.ignoreSpaces ? "No changes other than spaces." : "No line changes (mode, rename or empty file)."}
+        {#if view.ignoreSpaces}{@render spaces()}{/if}
+      </p>
     {:else}
       <!-- The keys of the lines in it, which has the focus. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->

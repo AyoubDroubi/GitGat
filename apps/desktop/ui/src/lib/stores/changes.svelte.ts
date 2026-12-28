@@ -1,3 +1,4 @@
+import { view } from "../view.svelte";
 import * as api from "../api";
 import { shortId } from "../format";
 import type { AffectedFile, ChangeEntry, CommitWarning, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
@@ -465,7 +466,7 @@ class ChangesStore {
     // A background reload swaps the content in place: no busy flicker.
     if (!background) this.diffLoading = true;
     try {
-      const diff = await api.fileDiff(sel.path, sel.side === "staged", full);
+      const diff = await api.fileDiff(sel.path, sel.side === "staged", full, view.ignoreSpaces);
       if (seq !== this.diffSeq) return;
       this.diff = diff;
       this.diffFailed = false;

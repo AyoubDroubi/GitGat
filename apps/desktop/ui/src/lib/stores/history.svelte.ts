@@ -1,3 +1,4 @@
+import { view } from "../view.svelte";
 import * as api from "../api";
 import { isRefused, toApiError } from "../api";
 import { GraphLayout } from "../graph";
@@ -343,6 +344,10 @@ class HistoryStore {
     }
   }
 
+  reloadFileDiff(): Promise<void> {
+    return this.loadFileDiff(this.fileDiffFull);
+  }
+
   private async loadFileDiff(full: boolean): Promise<void> {
     const id = this.filesFor;
     const path = this.selectedFile;
@@ -351,7 +356,7 @@ class HistoryStore {
     this.fileDiffLoading = true;
     this.fileDiffFailed = false;
     try {
-      const diff = await api.commitFileDiff(id, path, full);
+      const diff = await api.commitFileDiff(id, path, full, view.ignoreSpaces);
       if (seq !== this.diffSeq) return;
       this.fileDiff = diff;
       this.fileDiffFull = full;
