@@ -1,11 +1,13 @@
 //! Whether git hands large files to Git LFS. Without the filter in its config
 //! git stores the files themselves, and says nothing.
 
+use std::path::PathBuf;
+
 use barrage_core::{ChangeKind, FileChange};
 use barrage_process::{CommandSpec, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{AffectedFile, GitCli, GitError, GitErrorKind, update::name_files};
+use crate::{AffectedFile, GitCli, GitError, GitErrorKind, cli::QUIET_PUSH, update::name_files};
 
 /// Whether git, started as `git` says, has a filter for LFS in any config.
 pub async fn lfs_is_set_up(git: CommandSpec, cancel: &CancellationToken) -> Result<bool, GitError> {
@@ -20,6 +22,18 @@ pub async fn lfs_is_set_up(git: CommandSpec, cancel: &CancellationToken) -> Resu
     }))
 }
 
+/// A line of .gitattributes that sends files to LFS.
+const RULE: &str = r"^[^#].*[[:space:]]filter=lfs([[:space:]]|$)";
+
+/// Whether a `pre-push` hook sends the large files. One that starts another
+/// script may do it too, but that can't be seen here.
+fn calls_lfs(hook: &str) -> bool {
+    hook.lines().map(str::trim_start).any(|line| {
+        !line.starts_with('#')
+            && (line.contains("git lfs pre-push") || line.contains("git-lfs pre-push"))
+    })
+}
+
 impl GitCli {
     pub async fn lfs_ready(&self, cancel: &CancellationToken) -> Result<bool, GitError> {
         lfs_is_set_up(self.command(), cancel).await
@@ -30,7 +44,6 @@ impl GitCli {
         if self.lfs_ready(cancel).await? {
             return Ok(false);
         }
-        const RULE: &str = r"^[^#].*[[:space:]]filter=lfs([[:space:]]|$)";
         // The file at the root may be new; those in folders count once tracked.
         let root = std::fs::read_to_string(self.root().join(".gitattributes")).unwrap_or_default();
         if root.lines().any(|line| {
@@ -52,7 +65,69 @@ impl GitCli {
     /// `git lfs install --local`: the filter and the hooks, here only.
     pub async fn set_up_lfs(&self, cancel: &CancellationToken) -> Result<(), GitError> {
         let spec = self.command().args(["lfs", "install", "--local"]);
-        self.run_ok(spec, "git lfs install", cancel).await?;
+        let Err(e) = self.run_ok(spec, "git lfs install", cancel).await else {
+            return Ok(());
+        };
+        // LFS leaves a hook of somebody else alone, but its filter is set by then.
+        let (path, hook) = self.pre_push_hook(cancel).await?;
+        if hook.is_none_or(|h| calls_lfs(&h)) || !self.lfs_ready(cancel).await? {
+            return Err(e);
+        }
+        Err(GitError::about(
+            GitErrorKind::Process,
+            format!(
+                "Git LFS is set up, but this repository has a pre-push hook of its own, and LFS did not change it. Barrage Gate sends the large files itself. A push with another program leaves them out until this line is in {}: git lfs pre-push \"$@\"",
+                path.display()
+            ),
+            Vec::new(),
+        ))
+    }
+
+    /// Where git looks for the `pre-push` hook, and what is in it.
+    async fn pre_push_hook(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(PathBuf, Option<String>), GitError> {
+        let spec = self.command().args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "hooks/pre-push",
+        ]);
+        let out = self.run_ok(spec, "git rev-parse", cancel).await?;
+        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end());
+        let hook = std::fs::read(&path).ok();
+        Ok((path, hook.map(|h| String::from_utf8_lossy(&h).into_owned())))
+    }
+
+    /// Sends the large files of `branch` when the hook of LFS is not there to
+    /// do it. git would push the commits without them and report success. It
+    /// has to come first: LFS leaves out what the server has commits for.
+    pub(crate) async fn send_large_files(
+        &self,
+        branch: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let (_, hook) = self.pre_push_hook(cancel).await?;
+        if hook.is_some_and(|h| calls_lfs(&h)) || !self.lfs_ready(cancel).await? {
+            return Ok(());
+        }
+        let rules = self
+            .command()
+            .args(["grep", "-q", "-E", "-e", RULE])
+            .arg(format!("refs/heads/{branch}"))
+            .args(["--", ":(top,glob)**/.gitattributes"])
+            .timeout(self.read_limit);
+        if run(rules, cancel).await?.code != 0 {
+            return Ok(());
+        }
+        let spec = self
+            .network_command(QUIET_PUSH, cancel)
+            .await?
+            .args(["lfs", "push", "origin"])
+            .arg(format!("refs/heads/{branch}"))
+            .timeout(self.work_limit);
+        self.run_ok(spec, "git lfs push", cancel).await?;
         Ok(())
     }
 

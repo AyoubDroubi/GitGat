@@ -101,7 +101,12 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
     let has = |needles: &[&str]| needles.iter().any(|n| s.contains(n));
     let network = matches!(
         what,
-        "git fetch" | "git pull" | "git push" | "git ls-remote" | "git remote set-head"
+        "git fetch"
+            | "git pull"
+            | "git push"
+            | "git lfs push"
+            | "git ls-remote"
+            | "git remote set-head"
     );
     if has(&["index.lock': file exists"]) {
         return IndexLocked;

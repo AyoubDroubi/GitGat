@@ -31,15 +31,15 @@ const READ_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// writes the index or the files. `git switch`/`git restore` run the git-lfs
 /// smudge filter (which may download gigabytes), `git add` the clean filter,
 /// and a commit runs hooks. No clock can tell slow from stuck, so this only
-/// ends what nobody waits for any more. Silence on HTTP(S) and in git-lfs has
-/// limits of its own, and the person has `Cancel`.
+/// ends what nobody waits for any more. Silence on HTTP(S), over ssh and in
+/// git-lfs has limits of its own, and the person has `Cancel`.
 const WORK_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Seconds without a single byte after which an HTTP(S) transfer is given up.
 /// A server at work keeps talking (git servers send a sign of life every few
 /// seconds). After a push it may check the received files in silence.
 pub(crate) const QUIET_FETCH: u32 = 60;
-const QUIET_PUSH: u32 = 300;
+pub(crate) const QUIET_PUSH: u32 = 300;
 
 /// `true` if `<git_dir>/index.lock` exists (git left it behind after being
 /// killed, and will refuse index writes until it is removed).
@@ -356,7 +356,7 @@ impl GitCli {
 
     /// A command that talks to the remote. HTTP(S) transfers end after `quiet`
     /// seconds without progress, unless the person's own configuration sets a
-    /// limit. This does not cover SSH, nor LFS files: git-lfs has a limit of
+    /// limit. This does not cover SSH (see `ssh_command`), nor LFS files: git-lfs has a limit of
     /// its own (`lfs.activitytimeout`).
     pub(crate) async fn network_command(
         &self,
@@ -1216,6 +1216,7 @@ impl GitCli {
         {
             self.require_own_name_on_server(branch, cancel).await?;
         }
+        self.send_large_files(branch, cancel).await?;
         let mut spec = self.network_command(QUIET_PUSH, cancel).await?.arg("push");
         if set_upstream {
             spec = spec.arg("-u");

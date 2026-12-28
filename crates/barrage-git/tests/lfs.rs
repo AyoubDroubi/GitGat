@@ -76,3 +76,56 @@ async fn rules_in_a_folder_count_and_a_deleted_asset_can_be_staged() {
         .await
         .unwrap();
 }
+
+/// The large files that the server has.
+fn on_the_server(repo: &TestRepo) -> usize {
+    fn files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |all| {
+            all.flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        files(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        })
+    }
+    files(&repo.remote.path().join("lfs/objects"))
+}
+
+/// LFS does not touch a hook of somebody else. git then pushes the commits
+/// without the files, and says that all went well.
+#[tokio::test]
+async fn a_push_takes_the_large_files_along_beside_an_own_hook() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let own = "#!/bin/sh\n# git lfs pre-push is not here\nexit 0\n";
+    repo.write(".git/hooks/pre-push", own.as_bytes());
+    repo.write(".gitattributes", RULE);
+    repo.write("Hero.uasset", b"asset");
+
+    let said = cli.set_up_lfs(&cancel).await.unwrap_err().to_string();
+    assert!(
+        said.contains("hooks/pre-push: git lfs pre-push \"$@\""),
+        "{said}"
+    );
+    let hook = std::fs::read_to_string(repo.work.path().join(".git/hooks/pre-push")).unwrap();
+    assert_eq!(hook, own);
+
+    cli.stage(&[rp(".gitattributes"), rp("Hero.uasset")], &cancel)
+        .await
+        .unwrap();
+    repo.git(&["commit", "-q", "-m", "asset"]);
+    cli.push("main", false, &cancel).await.unwrap();
+    assert_eq!(on_the_server(&repo), 1);
+
+    // With hooks in a folder that has none for a push, too.
+    repo.git(&["config", "core.hooksPath", "no-hooks"]);
+    repo.write("Hero.uasset", b"asset, changed");
+    repo.git(&["commit", "-q", "-a", "-m", "again"]);
+    let _ = std::fs::remove_file(repo.work.path().join("no-hooks/pre-push"));
+    cli.push("main", false, &cancel).await.unwrap();
+    assert_eq!(on_the_server(&repo), 2);
+}
