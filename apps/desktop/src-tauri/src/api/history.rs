@@ -284,6 +284,7 @@ const SEARCH_STEP: usize = 5000;
 pub struct FoundCommit {
     pub id: String,
     pub short_id: String,
+    pub parents: Vec<String>,
     pub summary: String,
     pub author_name: String,
     /// Committer time, unix seconds.
@@ -297,6 +298,7 @@ impl FoundCommit {
         Self {
             short_id: commit.id.chars().take(SHORT_ID).collect(),
             id: commit.id,
+            parents: commit.parents,
             summary: commit.summary,
             author_name: commit.author_name,
             time: commit.time,
