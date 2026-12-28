@@ -639,6 +639,16 @@ class ChangesStore {
     });
   }
 
+  /** After a file was marked as resolved: its conflict can be opened again. */
+  offerUnresolve(path: string): void {
+    const here = repo.here();
+    const now = this.view?.entries.find((e) => e.path === path);
+    if (now?.conflicted || this.view?.merging?.what !== "merge") return;
+    toasts.undoBriefly("Marked 1 file as resolved.", () => {
+      if (here.isOpen()) void this.mutate(() => api.unresolve(path));
+    });
+  }
+
   abortMerge(): Promise<void> {
     this.choosing = null;
     return this.mutate(async () => {

@@ -991,6 +991,13 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return { discarded: { id: "1", files: 1 }, failed: null } satisfies DiscardResult;
   },
 
+  unresolve(args) {
+    const e = repoOrFail().entries.find((x) => x.path === str(args, "path"));
+    if (!merging || !e) return fail("invalid_input", "no merge is open here");
+    Object.assign(e, { conflicted: true, staged: null, unstaged: "U" });
+    merging.solved = merging.solved.filter((p) => p !== e.path);
+  },
+
   abort_merge() {
     const r = repoOrFail();
     const before = r.entries.length;

@@ -474,7 +474,10 @@
     const path = resolving?.path;
     hide(resolveDialog);
     resolving = null;
-    if (path) await toggleRow({ path, side: "unstaged" });
+    if (!path) return;
+    const here = repo.here();
+    await toggleRow({ path, side: "unstaged" });
+    if (here.isOpen()) changes.offerUnresolve(path);
   }
 
   async function askDiscard(paths: string[], leftOver = false) {

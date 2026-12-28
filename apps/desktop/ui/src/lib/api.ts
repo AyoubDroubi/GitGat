@@ -185,6 +185,8 @@ export const undoDiscardOver = (id: string) => callRepo<DiscardResult>("undo_dis
 export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
 /** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */
 export const takeVersion = (path: string, side: "mine" | "theirs") => callRepo<DiscardResult>("take_version", { path, side });
+/** Opens a conflict again that was marked as resolved. */
+export const unresolve = (path: string) => callRepo<void>("unresolve", { path });
 /** Files of LFS that never arrived. */
 export const missingAssets = () => callRepo<string[]>("missing_assets");
 /** Downloads them; returns those that the server lacks too. */

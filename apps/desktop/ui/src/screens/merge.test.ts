@@ -60,6 +60,18 @@ describe("a merge that is not finished", () => {
     expect(pane.getByRole("button", { name: "Keep feature/hero-level" })).toBeTruthy();
   });
 
+  it("opens a conflict again that was marked as resolved", async () => {
+    await screen.show(INI);
+    await fireEvent.click(within(screen.pane()).getByRole("button", { name: "Mark as resolved…" }));
+    const ask = document.querySelector("dialog[open]") as HTMLElement;
+    await fireEvent.click(within(ask).getByRole("button", { name: "Mark as resolved" }));
+    await waitFor(() => expect(text(screen.notice())).toContain("1 file still has a conflict."));
+    await waitFor(() => expect(toasts.items.map((t) => t.message)).toContain("Marked 1 file as resolved."));
+    toasts.items.find((t) => t.message === "Marked 1 file as resolved.")!.action!.run();
+    await waitFor(() => expect(sent("unresolve")).toEqual([expect.objectContaining({ path: INI })]));
+    await waitFor(() => expect(text(screen.notice())).toContain("2 files still have a conflict."));
+  });
+
   it("asks to keep or delete a file that one side deleted", async () => {
     screen.view.unmount();
     screen = await openIn("merge-deleted");
