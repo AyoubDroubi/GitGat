@@ -38,7 +38,7 @@ describe("The list of repositories", () => {
     await waitFor(() => expect(sent("remove_recent")).toEqual([{ path: old }]));
     expect(repo.summary).not.toBeNull();
     // A folder that is there has no such button.
-    await waitFor(() => expect(view.queryAllByRole("button", { name: "Locate…" })).toHaveLength(0));
+    expect(view.queryAllByRole("button", { name: "Locate…" })).toHaveLength(0);
   });
 });
 

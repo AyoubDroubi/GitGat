@@ -308,6 +308,11 @@ export const openFile = (path: string) => callRepo<null>("open_file", { path });
 /** A path that is gone shows the nearest folder; null is the repository. */
 export const showInExplorer = (path: string | null) => callRepo<null>("show_in_explorer", { path });
 export const openTerminal = () => callRepo<null>("open_terminal");
+/** Folders without a file in them: Git does not keep those. */
+export const emptyFolders = () => callRepo<string[]>("empty_folders");
+/** Puts a `.gitkeep` into them; returns those that got one. */
+export const keepFolders = (folders: string[]) => callRepo<string[]>("keep_folders", { folders });
+export const undoKeepFolders = (folders: string[]) => callRepo<null>("undo_keep_folders", { folders });
 /** Adds lines to the end of the `.gitignore`; returns what was added. */
 export const addRules = (rules: string[]) => callRepo<string>("add_rules", { rules });
 /** Ignores new files, in the `.gitignore` or only on this computer. */

@@ -1532,6 +1532,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   missing_ignore: () => noIgnore,
 
+  empty_folders: () => ["Content/Audio/Voice", "Content/Characters/Boss", "Content/Tests"],
+  keep_folders: (args) => clone(args.folders as string[]),
+  undo_keep_folders: () => null,
+
   undo_repo_file(args) {
     const f = repoFilesOf(repoOrFail());
     const id = str(args, "id") as RepoFileId;

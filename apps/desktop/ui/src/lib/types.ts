@@ -577,6 +577,8 @@ export interface RepoFilesView {
   missingRules: string[];
   /** Usual rules that are not offered: the line `keeps` (with `!`) keeps what the rule would hide. */
   leftOutRules: { rule: string; keeps: string }[];
+  /** Rules that hide files only on this computer. */
+  ownRules: string[];
 }
 
 export type LicenceId = "mit" | "apache2" | "gpl3";

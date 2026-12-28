@@ -91,6 +91,7 @@ export function viewOf(f: MockFiles): RepoFilesView {
     trackedIgnored: met(f.texts.gitignore ?? "", f.tracked),
     kind: kindOf(f),
     missingRules: lacking.filter((p) => !own.includes(`!${p}`)),
+    ownRules: [],
     leftOutRules: lacking.filter((p) => own.includes(`!${p}`)).map((rule) => ({ rule, keeps: `!${rule}` })),
   };
 }

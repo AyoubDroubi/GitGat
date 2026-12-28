@@ -4,6 +4,8 @@ import { repo } from "./repo.svelte";
 
 type Done =
   | { what: "created"; file: RepoFileView; text: string }
+  /** Folders that got a `.gitkeep`. */
+  | { what: "kept"; folders: string[] }
   | { what: "repaired"; file: RepoFileView; how: Repair }
   /** Rules at the end of the `.gitignore`. */
   | { what: "added"; count: number; text: string };
@@ -23,7 +25,7 @@ class RepoFilesStore {
   async check(): Promise<void> {
     const asked = this.done;
     // The files themselves say whether a repair still holds.
-    if (!asked || asked.what === "repaired") return;
+    if (!asked || asked.what === "repaired" || asked.what === "kept") return;
     const id = asked.what === "created" ? asked.file.id : "gitignore";
     try {
       const can = await api.canUndoRepoFile(id, asked.text, asked.what === "added");
@@ -37,6 +39,7 @@ class RepoFilesStore {
     const asked = this.done;
     if (!asked) return;
     if (asked.what === "repaired") await api.undoRepairRepoFile(asked.file.id, $state.snapshot(asked.how));
+    else if (asked.what === "kept") await api.undoKeepFolders(asked.folders);
     else if (asked.what === "created") await api.undoRepoFile(asked.file.id, asked.text);
     else await api.undoAddRules(asked.text);
     if (this.done === asked) this.done = null;

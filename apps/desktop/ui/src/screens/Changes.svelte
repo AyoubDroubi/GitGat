@@ -245,6 +245,7 @@
     }
     const whyNot = why ?? (entry.lockOwner ? `Locked by ${entry.lockOwner.name.split(" ")[0]}` : undefined);
     return [
+      personalItem(path, why),
       entry.conflicted
         ? { label: "Mark as resolved…", keys: "Space", why: whyNot, run: () => void askResolve(entry) }
         : { label: "Stage", keys: "Space", why: whyNot, run: () => void toggleRow({ path, side }) },
@@ -256,6 +257,20 @@
       "line",
       ...place,
     ];
+  }
+
+  /** Settings of one person: each has their own, so they stay out of the repository. */
+  function personalItem(path: string, why: string | undefined): MenuEntry {
+    const entry = changes.unstaged.find((e) => e.path === path);
+    if (entry?.unstaged !== "?") return null;
+    const target: IgnoreTarget | null = /\.user$/i.test(path)
+      ? "kind"
+      : /(^|\/)\.(vscode|idea)\/[^/]+$/.test(path)
+        ? "folder"
+        : /(^|\/)(\.(vscode|idea)\/|\.claude\/settings\.local\.json$)/.test(path)
+          ? "file"
+          : null;
+    return target && { label: "Ignore only on this computer", why, run: () => void changes.ignore([path], target, true) };
   }
 
   /** Ignoring does something only for files that Git does not hold. */

@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetQuiet } from "../lib/components/NoIgnoreNotice.svelte";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, mockNoIgnore, resetMock } from "../lib/mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, answerMock, mockCalls, mockNoIgnore, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import Changes from "./Changes.svelte";
@@ -53,5 +53,38 @@ describe("A repository file that Git can't read", () => {
     await view.findByRole("button", { name: "Save .gitignore as UTF-8" });
     await fireEvent.click(view.getByRole("button", { name: "Rename .gitattributes.txt to .gitattributes" }));
     await view.findByText(/Renamed \.gitattributes\.txt to \.gitattributes\./);
+  });
+});
+
+describe("Empty folders and the rules of this computer", () => {
+  beforeEach(async () => {
+    resetMock();
+    await repo.open(MOCK_ROOT);
+  });
+
+  it("keeps the folders that were ticked, with Undo", async () => {
+    const view = render(RepoFiles);
+    await fireEvent.click(await view.findByRole("button", { name: "Keep empty folders…" }));
+    const dialog = within(view.container.querySelector("dialog.empty-folders") as HTMLElement);
+    await fireEvent.click(await dialog.findByRole("checkbox", { name: "Content/Tests/" }));
+    const go = dialog.getByRole("button", { name: "Keep 1 folder" });
+    await fireEvent.submit(go.closest("form")!);
+    await view.findByText(/1 empty folder has a \.gitkeep now\./);
+    const sent = (command: string) => mockCalls.filter((c) => c.command === command).map((c) => c.args);
+    expect(sent("keep_folders")).toEqual([{ folders: ["Content/Tests"] }]);
+    await fireEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(sent("undo_keep_folders")).toEqual([{ folders: ["Content/Tests"] }]));
+  });
+
+  it("lists the rules that nobody else gets, and nothing when there are none", async () => {
+    const view = render(RepoFiles);
+    await view.findByText(".gitignore");
+    expect(view.queryByText(/only on this computer/)).toBeNull();
+    view.unmount();
+    const { repoFiles } = await import("../lib/api");
+    answerMock("repo_files")({ ...(await repoFiles()), ownRules: ["*.user", "/notes/"] });
+    const again = render(RepoFiles);
+    await again.findByText("2 rules only on this computer");
+    expect(again.getByText("/notes/")).toBeTruthy();
   });
 });

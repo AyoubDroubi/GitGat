@@ -3,6 +3,7 @@
   import * as api from "../lib/api";
   import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
+  import EmptyFoldersDialog from "../lib/components/EmptyFoldersDialog.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import LicenceDialog from "../lib/components/LicenceDialog.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
@@ -38,6 +39,7 @@
   let failed = $state<string | null>(null);
   let creating = $state<RepoFileView | null>(null);
   let choosing = $state(false);
+  let keeping = $state(false);
   let licence = $state<{ id: LicenceId; year: number; holder: string } | null>(null);
   /** The rules offered in the dialog; null while it is closed. */
   let adding = $state<string[] | null>(null);
@@ -71,7 +73,7 @@
     untrack(() => {
       view = null;
       creating = adding = licence = null;
-      choosing = false;
+      choosing = keeping = false;
       busy = false;
       asked = "";
       forgetWhy();
@@ -186,6 +188,7 @@
   const said = $derived.by(() => {
     if (!done) return "";
     if (done.what === "created") return `Created ${done.file.name}.`;
+    if (done.what === "kept") return `${done.folders.length === 1 ? "1 empty folder has" : `${done.folders.length} empty folders have`} a .gitkeep now.`;
     if (done.what === "added") return `Added ${count(done.count, "rule")} to .gitignore.`;
     return done.how.kind === "renamed" ? `Renamed ${done.how.from} to ${done.file.name}.` : `Saved ${done.file.name} as UTF-8.`;
   });
@@ -208,7 +211,7 @@
   }
 
   async function showInChanges() {
-    const path = done && done.what !== "added" ? done.file.name : ".gitignore";
+    const path = !done || done.what === "added" ? ".gitignore" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
     const here = repo.here();
     changes.filter = "";
     route.go("changes");
@@ -402,6 +405,20 @@
           {/if}
           {@render rows("Git reads these", [...pick(FOR_GIT), ...rareFound])}
           {@render rows("For your team", pick(FOR_TEAM))}
+          {#if view.ownRules.length > 0}
+            <details class="own">
+              <summary>{count(view.ownRules.length, "rule")} only on this computer</summary>
+              <p class="note">They stand in <bdi class="mono" dir="ltr">.git/info/exclude</bdi>. Your team does not get them.</p>
+              <ul>
+                {#each view.ownRules.slice(0, SHOWN) as r, i (i)}<li><bdi class="mono" dir="ltr">{r}</bdi></li>{/each}
+                {#if view.ownRules.length > SHOWN}<li>and {(view.ownRules.length - SHOWN).toLocaleString("en")} more</li>{/if}
+              </ul>
+            </details>
+          {/if}
+          <p class="note keep">
+            <span>Git keeps no empty folders, so your team does not get them.</span>
+            <button type="button" disabled={busy} onclick={() => (keeping = true)}>Keep empty folders…</button>
+          </p>
           {#if rareMissing.length > 0}
             <p class="note">Not in this repository, and not needed: {rareMissing.map((f) => f.name).join(", ")}</p>
           {/if}
@@ -473,6 +490,14 @@
 />
 
 <LicenceDialog open={choosing} onclose={() => (choosing = false)} onchoose={onChosen} />
+<EmptyFoldersDialog
+  open={keeping}
+  onclose={() => (keeping = false)}
+  onkept={(folders) => {
+    keeping = false;
+    repoFiles.done = folders.length > 0 ? { what: "kept", folders } : null;
+  }}
+/>
 <AddRulesDialog rules={adding} onclose={() => (adding = null)} onadded={onAdded} />
 
 <dialog bind:this={stopDialog} class="stop" aria-labelledby="stop-title">
@@ -544,6 +569,25 @@
     gap: 12px;
     margin: 0;
     padding: 20px 28px;
+  }
+  .keep {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .keep span {
+    flex: 1;
+  }
+  .own summary {
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  .own .note {
+    margin: 8px 0;
+  }
+  .own ul {
+    margin: 0;
+    padding-inline-start: 18px;
   }
   .group ul,
   .stop ul {

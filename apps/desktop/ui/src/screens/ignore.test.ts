@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeMenu } from "../lib/menu";
-import { MOCK_ROOT, answerMock, mockCalls, resetMock } from "../lib/mock";
+import { MOCK_ROOT, answerMock, mockAddFile, mockCalls, resetMock } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
@@ -96,5 +96,25 @@ describe("Ignore from the menu of a new file", () => {
     });
     await fireEvent.contextMenu(row);
     expect(labels(boxes()[0])).not.toContain("Ignore");
+  });
+});
+
+describe("the personal files of a tool", () => {
+  it.each([
+    ["Game/Game.vcxproj.user", "kind"],
+    [".vscode/settings.json", "folder"],
+    [".idea/runConfigurations/Game.xml", "file"],
+    [".claude/settings.local.json", "file"],
+  ])("%s is first offered to be ignored only here", async (path, target) => {
+    mockAddFile(path);
+    await changes.refresh();
+    changes.filter = path;
+    const view = render(Changes);
+    const row = () => view.container.querySelector<HTMLElement>(`[data-key="unstaged:${path}"] [data-row-button]`)!;
+    await waitFor(() => expect(row()).toBeTruthy());
+    await fireEvent.contextMenu(row());
+    expect(labels(boxes()[0])[0]).toBe("Ignore only on this computer");
+    await fireEvent.click(item(boxes()[0], "Ignore only on this computer"));
+    await waitFor(() => expect(sent("ignore")).toEqual([{ paths: [path], target, onlyHere: true }]));
   });
 });
