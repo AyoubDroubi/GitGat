@@ -7,6 +7,8 @@ type Done =
   /** Folders that got a `.gitkeep`. */
   | { what: "kept"; folders: string[] }
   | { what: "repaired"; file: RepoFileView; how: Repair }
+  /** Rules for LFS at the end of the `.gitattributes`. */
+  | { what: "protected"; count: number; text: string; created: boolean }
   /** Rules at the end of the `.gitignore`. */
   | { what: "added"; count: number; text: string };
 
@@ -26,9 +28,9 @@ class RepoFilesStore {
     const asked = this.done;
     // The files themselves say whether a repair still holds.
     if (!asked || asked.what === "repaired" || asked.what === "kept") return;
-    const id = asked.what === "created" ? asked.file.id : "gitignore";
+    const id = asked.what === "created" ? asked.file.id : asked.what === "protected" ? "gitattributes" : "gitignore";
     try {
-      const can = await api.canUndoRepoFile(id, asked.text, asked.what === "added");
+      const can = await api.canUndoRepoFile(id, asked.text, asked.what !== "created");
       if (!can && this.done === asked) this.done = null;
     } catch {
       // Undo looks again by itself, and says why it can't.
@@ -41,6 +43,7 @@ class RepoFilesStore {
     if (asked.what === "repaired") await api.undoRepairRepoFile(asked.file.id, $state.snapshot(asked.how));
     else if (asked.what === "kept") await api.undoKeepFolders(asked.folders);
     else if (asked.what === "created") await api.undoRepoFile(asked.file.id, asked.text);
+    else if (asked.what === "protected") await api.undoProtect({ added: asked.text, created: asked.created });
     else await api.undoAddRules(asked.text);
     if (this.done === asked) this.done = null;
   }

@@ -604,6 +604,22 @@ export interface RemovedRecent {
 /** How a file was made readable for Git, for its Undo. */
 export type Repair = { kind: "renamed"; from: string } | { kind: "recoded"; big_endian: boolean };
 
+/** Files of one type that no rule sends to LFS. */
+export interface Unprotected {
+  /** With its dot. */
+  ending: string;
+  files: number;
+  bytes: number;
+  /** So many of them are in Git already, as they are. */
+  inGit: number;
+}
+
+/** What `protect` wrote, for its Undo. */
+export interface Protected {
+  added: string;
+  created: boolean;
+}
+
 /** What the person may regret about the staged files. */
 export type CommitWarning =
   | { kind: "large"; path: string; bytes: number }

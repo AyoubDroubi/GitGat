@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import * as api from "../lib/api";
   import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
+  import ProtectDialog from "../lib/components/ProtectDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
   import EmptyFoldersDialog from "../lib/components/EmptyFoldersDialog.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -16,7 +17,7 @@
   import { repo } from "../lib/stores/repo.svelte";
   import { repoFiles } from "../lib/stores/repoFiles.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
-  import type { IgnoreReason, LicenceId, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
+  import type { IgnoreReason, LicenceId, Protected, RepoFileId, RepoFilesView, RepoFileView, RulePreview, Unprotected } from "../lib/types";
 
   const FOR_GIT: RepoFileId[] = ["gitignore", "gitattributes"];
   const FOR_TEAM: RepoFileId[] = ["readme", "editorconfig", "license", "contributing", "codeowners"];
@@ -43,6 +44,9 @@
   let licence = $state<{ id: LicenceId; year: number; holder: string } | null>(null);
   /** The rules offered in the dialog; null while it is closed. */
   let adding = $state<string[] | null>(null);
+  /** Types that no rule protects, and those that the dialog offers. */
+  let open = $state.raw<Unprotected[]>([]);
+  let protecting = $state.raw<Unprotected[] | null>(null);
   let busy = $state(false);
   let stopDialog: HTMLDialogElement | undefined = $state();
   /** The files that the dialog names, and no others, stop being tracked. */
@@ -72,7 +76,8 @@
     void repo.opened;
     untrack(() => {
       view = null;
-      creating = adding = licence = null;
+      creating = adding = licence = protecting = null;
+      open = [];
       choosing = keeping = false;
       busy = false;
       asked = "";
@@ -97,12 +102,20 @@
     void repoFiles.check();
     try {
       const next = await api.repoFiles();
-      if (mine === loads) view = next;
+      if (mine !== loads) return;
+      view = next;
+      void lookForTypes(mine);
     } catch (e) {
       if (mine !== loads || api.isRefused(e)) return;
       if (view) toasts.error(e, { background: true });
       else failed = text(e);
     }
+  }
+
+  /** Asks git about every file, so it comes after the page. Without an answer there is only no button. */
+  async function lookForTypes(mine: number) {
+    const next = await api.unprotected().catch(() => []);
+    if (mine === loads) open = next;
   }
 
   function note(f: RepoFileView): string {
@@ -149,6 +162,12 @@
     void load();
   }
 
+  function onProtected(n: number, made: Protected) {
+    protecting = null;
+    repoFiles.done = made.added ? { what: "protected", count: n, text: made.added, created: made.created } : null;
+    void load();
+  }
+
   function onCreated(file: RepoFileView, written: string) {
     creating = null;
     repoFiles.done = { what: "created", file, text: written };
@@ -189,6 +208,7 @@
     if (!done) return "";
     if (done.what === "created") return `Created ${done.file.name}.`;
     if (done.what === "kept") return `${done.folders.length === 1 ? "1 empty folder has" : `${done.folders.length} empty folders have`} a .gitkeep now.`;
+    if (done.what === "protected") return `Written for ${count(done.count, "type")}. Protection starts for your team when this is merged.`;
     if (done.what === "added") return `Added ${count(done.count, "rule")} to .gitignore.`;
     return done.how.kind === "renamed" ? `Renamed ${done.how.from} to ${done.file.name}.` : `Saved ${done.file.name} as UTF-8.`;
   });
@@ -211,7 +231,7 @@
   }
 
   async function showInChanges() {
-    const path = !done || done.what === "added" ? ".gitignore" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
+    const path = !done || done.what === "added" ? ".gitignore" : done.what === "protected" ? ".gitattributes" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
     const here = repo.here();
     changes.filter = "";
     route.go("changes");
@@ -358,6 +378,9 @@
           {:else if f.id === "gitignore" && f.state === "found" && (view?.missingRules.length ?? 0) > 0}
             <button type="button" aria-label="Add rules to .gitignore" disabled={busy} onclick={() => (adding = [...(view?.missingRules ?? [])])}>Add rules…</button>
           {/if}
+          {#if f.id === "gitattributes" && (f.state === "found" || f.state === "missing") && open.length > 0}
+            <button type="button" disabled={busy} onclick={() => (protecting = open)}>Protect file types…</button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -498,6 +521,7 @@
     repoFiles.done = folders.length > 0 ? { what: "kept", folders } : null;
   }}
 />
+<ProtectDialog types={protecting} onclose={() => (protecting = null)} ondone={onProtected} />
 <AddRulesDialog rules={adding} onclose={() => (adding = null)} onadded={onAdded} />
 
 <dialog bind:this={stopDialog} class="stop" aria-labelledby="stop-title">

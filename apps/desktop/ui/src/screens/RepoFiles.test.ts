@@ -2,7 +2,7 @@ import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as api from "../lib/api";
 import { kept } from "../lib/components/CreateFileDialog.svelte";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, answerMock, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, answerMock, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, mockUnprotected, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
@@ -36,6 +36,34 @@ describe("Repository files", () => {
     toasts.clear();
     await repo.open(MOCK_ROOT);
     mockCalls.length = 0;
+  });
+
+  it("protects the types that are chosen, asks first about files that are in Git, and offers Undo", async () => {
+    mockUnprotected([
+      { ending: ".fbx", files: 48, bytes: 2_040_109_466, inGit: 0 },
+      { ending: ".uasset", files: 9116, bytes: 7_408_818_586, inGit: 212 },
+    ]);
+    const view = await screen();
+    await fireEvent.click(await view.findByRole("button", { name: "Protect file types…" }));
+    const dialog = within(document.querySelector("dialog[aria-labelledby=protect-title]") as HTMLElement);
+    await waitFor(() => expect(dialog.getByText("9,116 files, 6.9 GB")).toBeTruthy());
+    expect((dialog.getByRole("checkbox", { name: /\.uasset/ }) as HTMLInputElement).checked).toBe(true);
+    expect((dialog.getByRole("checkbox", { name: /\.fbx/ }) as HTMLInputElement).checked).toBe(false);
+    await fireEvent.click(dialog.getByRole("button", { name: "Write 1 rule" }));
+    await waitFor(() => expect(dialog.getByText("212 assets are already in Git without LFS")).toBeTruthy());
+    expect(sent("protect")).toEqual([]);
+    await fireEvent.click(dialog.getByRole("button", { name: "Only write the rules" }));
+    await waitFor(() => expect(view.getByText(/Written for 1 type\./)).toBeTruthy());
+    expect(sent("protect")[0].args).toMatchObject({ endings: [".uasset"] });
+    await fireEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(sent("undo_protect")).toHaveLength(1));
+    expect(sent("undo_protect")[0].args).toMatchObject({ created: true });
+  });
+
+  it("offers no protection where every type has its rule", async () => {
+    const view = await screen();
+    await waitFor(() => expect(sent("unprotected")).toHaveLength(1));
+    expect(view.queryByRole("button", { name: "Protect file types…" })).toBeNull();
   });
 
   it("says of each file whether it is there", async () => {

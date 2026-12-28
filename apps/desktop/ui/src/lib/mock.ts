@@ -21,6 +21,7 @@ import type {
   ChangeEntry,
   CommitFile,
   CommitWarning,
+  Unprotected,
   RemovedRecent,
   Repair,
   CommitFiles,
@@ -476,6 +477,7 @@ export function resetMock(): void {
   assetsCase = null;
   gitCase = null;
   warned = [];
+  unprotectedTypes = [];
   noIgnore = null;
   notArrived = notOnServer = [];
   merging = null;
@@ -1636,6 +1638,25 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  unprotected() {
+    repoOrFail();
+    return unprotectedTypes;
+  },
+
+  protect(args) {
+    const f = repoFilesOf(repoOrFail());
+    const added = (args.endings as string[]).map((e) => `*${e} filter=lfs diff=lfs merge=lfs -text lockable\n`).join("");
+    const created = f.texts.gitattributes === undefined;
+    f.texts.gitattributes = (f.texts.gitattributes ?? "") + added;
+    unprotectedTypes = unprotectedTypes.filter((t) => !(args.endings as string[]).includes(t.ending));
+    return { added, created };
+  },
+
+  undo_protect() {
+    repoOrFail();
+    return null;
+  },
+
   undo_add_rules(args) {
     const f = repoFilesOf(repoOrFail());
     const added = str(args, "added");
@@ -1748,6 +1769,7 @@ export type MockGitCase =
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let warned: CommitWarning[] = [];
+let unprotectedTypes: Unprotected[] = [];
 let noIgnore: number | null = null;
 const optimised = new WeakSet<object>();
 const forgotten: RecentEntry[] = [];
@@ -1770,6 +1792,11 @@ export function mockMissingAssets(missing: string[], lacking: string[] = []): vo
 }
 
 /** What `staged_warnings` says while the files are staged. */
+/** What no rule of `.gitattributes` protects. */
+export function mockUnprotected(types: Unprotected[]): void {
+  unprotectedTypes = types;
+}
+
 export function mockWarnings(warnings: CommitWarning[]): void {
   warned = warnings;
 }

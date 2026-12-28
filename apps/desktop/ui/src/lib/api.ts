@@ -52,6 +52,8 @@ import type {
   RevertView,
   FoundCommit,
   SearchPage,
+  Protected,
+  Unprotected,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -334,6 +336,10 @@ export const ignoreFolders = (folders: string[]) => callRepo<Ignored>("ignore_fo
 export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =>
   callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
+export const unprotected = () => callRepo<Unprotected[]>("unprotected");
+/** Writes the rules that keep files with these endings in LFS. */
+export const protect = (endings: string[]) => callRepo<Protected>("protect", { endings });
+export const undoProtect = (made: Protected) => callRepo<null>("undo_protect", { ...made });
 export const undoAddRules = (added: string) => callRepo<null>("undo_add_rules", { added });
 /** Staged files that look as if they hold a password. */
 export const stagedSecrets = () => callRepo<Suspect[]>("staged_secrets");
