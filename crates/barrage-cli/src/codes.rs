@@ -178,7 +178,7 @@ impl Code {
                 }
                 InvalidRefName => "Check the name. `barrage branches` lists the ones that exist.",
                 InvalidInput => {
-                    "Paths start at the root of the repository, use `/` and never `..`."
+                    "The message says what does not fit. Paths start at the root of the repository, use `/` and never `..`."
                 }
                 BranchNotFound => {
                     "`barrage branches` and `barrage branches --remote` list the ones that exist."

@@ -1086,7 +1086,11 @@ async fn suspects(repo: &Repo<'_>) -> Option<Vec<SuspectFile>> {
 }
 
 fn write_suspects(out: &mut String, suspects: Option<&[SuspectFile]>, advice: &str) {
-    for s in suspects.into_iter().flatten() {
+    let Some(suspects) = suspects else {
+        out.push_str("\n  The check for passwords could not run.");
+        return;
+    };
+    for s in suspects {
         let _ = write!(out, "\n  {}. {advice}", s.says);
     }
 }
@@ -1136,6 +1140,11 @@ async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
         },
         |s| {
             let mut out = format!("Staged {}", s.paths.len());
+            if s.left_over.is_none() {
+                out.push_str(
+                    "\n  The check for files that a stopped switch or pull left could not run.",
+                );
+            }
             for f in s.left_over.iter().flatten() {
                 let is = match f.state {
                     FileState::Unknown => "may be half a file",
@@ -1222,11 +1231,8 @@ async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answ
         ));
     }
     if !with_left_over {
-        let files = match staged_left_over(repo).await {
-            Err(e) if e.kind() == GitErrorKind::Cancelled => return Err(e.into()),
-            // Not known: `status` says so.
-            found => found.unwrap_or_default(),
-        };
+        // When it cannot be told, nothing is committed: `--with-left-over` does.
+        let files = staged_left_over(repo).await?;
         if !files.is_empty() {
             let message = "the commit would contain files that a stopped switch or pull left, which would undo or repeat somebody's work";
             return Err(Failure {

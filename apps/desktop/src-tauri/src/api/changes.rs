@@ -223,6 +223,11 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
         Ok(found) => (found, None),
         Err(e) => (None, Some(e.user_message())),
     };
+    let (merging, unfinished_error) = match merging {
+        Ok(merging) => (merging, unfinished_error),
+        // Not told as "no merge": the files would look like plain changes.
+        Err(e) => (None, unfinished_error.or_else(|| Some(e.user_message()))),
+    };
     let root = repo.root.clone();
     let stamps = tokio::task::spawn_blocking(move || worktree_stamps(&root, &paths))
         .await
@@ -253,8 +258,7 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
         lfs_missing,
         unfinished,
         unfinished_error,
-        // It can end between two looks: the next status tells.
-        merging: merging.unwrap_or_default(),
+        merging,
     })
 }
 
