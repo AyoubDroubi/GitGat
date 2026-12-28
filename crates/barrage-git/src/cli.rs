@@ -1216,7 +1216,10 @@ impl GitCli {
         {
             self.require_own_name_on_server(branch, cancel).await?;
         }
-        self.send_large_files(branch, cancel).await?;
+        // Without the branch, git says so below.
+        if names.local(branch)? {
+            self.send_large_files(branch, cancel).await?;
+        }
         let mut spec = self.network_command(QUIET_PUSH, cancel).await?.arg("push");
         if set_upstream {
             spec = spec.arg("-u");

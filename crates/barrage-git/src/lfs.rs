@@ -100,16 +100,16 @@ impl GitCli {
         Ok((path, hook.map(|h| String::from_utf8_lossy(&h).into_owned())))
     }
 
-    /// Sends the large files of `branch` when the hook of LFS is not there to
-    /// do it. git would push the commits without them and report success. It
-    /// has to come first: LFS leaves out what the server has commits for.
+    /// Sends the large files of `branch`. The hook of LFS does that too, but a
+    /// hook of somebody else may stand in its place, and git would push the
+    /// commits without the files and report success. It has to come first: LFS
+    /// leaves out what the server has commits for.
     pub(crate) async fn send_large_files(
         &self,
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        let (_, hook) = self.pre_push_hook(cancel).await?;
-        if hook.is_some_and(|h| calls_lfs(&h)) || !self.lfs_ready(cancel).await? {
+        if !self.lfs_ready(cancel).await? {
             return Ok(());
         }
         let rules = self
@@ -118,9 +118,12 @@ impl GitCli {
             .arg(format!("refs/heads/{branch}"))
             .args(["--", ":(top,glob)**/.gitattributes"])
             .timeout(self.read_limit);
-        if run(rules, cancel).await?.code != 0 {
+        let found = run(rules, cancel).await?;
+        // Anything but this is a failure, and says nothing about the rules.
+        if found.code == 1 {
             return Ok(());
         }
+        found.ensure_success("git grep")?;
         let spec = self
             .network_command(QUIET_PUSH, cancel)
             .await?

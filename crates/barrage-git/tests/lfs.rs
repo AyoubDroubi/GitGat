@@ -121,6 +121,19 @@ async fn a_push_takes_the_large_files_along_beside_an_own_hook() {
     cli.push("main", false, &cancel).await.unwrap();
     assert_eq!(on_the_server(&repo), 1);
 
+    // Nothing is pushed when they cannot be sent. Nobody listens there.
+    let before = repo.git(&["ls-remote", "origin", "refs/heads/main"]);
+    repo.git(&["config", "lfs.url", "http://127.0.0.1:1/lfs"]);
+    repo.git(&["config", "lfs.transfer.maxretries", "1"]);
+    repo.write("Hero.uasset", b"asset, not sent");
+    repo.git(&["commit", "-q", "-a", "-m", "not sent"]);
+    cli.push("main", false, &cancel).await.unwrap_err();
+    let after = repo.git(&["ls-remote", "origin", "refs/heads/main"]);
+    assert_eq!(after, before);
+    assert_eq!(on_the_server(&repo), 1);
+    repo.git(&["config", "--unset", "lfs.url"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+
     // With hooks in a folder that has none for a push, too.
     repo.git(&["config", "core.hooksPath", "no-hooks"]);
     repo.write("Hero.uasset", b"asset, changed");
