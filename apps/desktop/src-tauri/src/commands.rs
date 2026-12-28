@@ -11,7 +11,9 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
-        branches::{self, BranchView, CombineView, PushSize, RemoteBranchView, RevertView},
+        branches::{
+            self, BranchView, CombineView, MergedBranchView, PushSize, RemoteBranchView, RevertView,
+        },
         changes::{self, DiscardView, LeftOut, StatusView},
         files::{
             self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
@@ -293,6 +295,33 @@ pub async fn fetch(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError
 #[tauri::command]
 pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     branches::pull(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn rename_branch(
+    state: State<'_, AppState>,
+    repo: u64,
+    old: String,
+    new: String,
+) -> Result<(), ApiError> {
+    branches::rename(&state, repo, &old, &new).await
+}
+
+#[tauri::command]
+pub async fn merged_branches(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<MergedBranchView>, ApiError> {
+    branches::merged(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn delete_merged(
+    state: State<'_, AppState>,
+    repo: u64,
+    names: Vec<String>,
+) -> Result<(), ApiError> {
+    branches::delete_merged(&state, repo, &names).await
 }
 
 #[tauri::command]

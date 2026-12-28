@@ -1254,7 +1254,7 @@ impl GitCli {
 
     /// Whether the upstream of `branch` is the branch of the same name on
     /// origin, letter for letter.
-    async fn tracks_its_own_name(
+    pub(crate) async fn tracks_its_own_name(
         &self,
         branch: &str,
         cancel: &CancellationToken,

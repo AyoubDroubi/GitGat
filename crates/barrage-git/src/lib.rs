@@ -5,6 +5,7 @@
 
 mod attrs;
 mod blobs;
+mod branch_care;
 mod cli;
 mod combine;
 mod commit;
@@ -33,6 +34,7 @@ mod unfinished;
 mod update;
 
 pub use blobs::{BlobRead, read_blobs};
+pub use branch_care::MergedBranch;
 pub use cli::{Branch, GitCli, RefEntry};
 pub use combine::{ChangedOnBoth, Combine};
 pub use commit::{CommitFile, CommitFiles, MAX_COMMIT_FILES};

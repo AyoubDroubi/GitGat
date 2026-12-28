@@ -183,6 +183,44 @@ pub async fn delete(state: &AppState, repo: u64, name: &str) -> Result<(), ApiEr
     Ok(result?)
 }
 
+/// Renames a local branch. The server keeps the old name.
+pub async fn rename(state: &AppState, repo: u64, old: &str, new: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
+    let result = repo.git.rename_branch(old, new, &repo.cancel).await;
+    record(state, &repo, "rename_branch", new, &result).await;
+    Ok(result?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedBranchView {
+    pub name: String,
+    /// Committer time of the last commit, unix seconds.
+    pub time: i64,
+}
+
+/// Local branches whose commits are all in the default branch of the server.
+pub async fn merged(state: &AppState, repo: u64) -> Result<Vec<MergedBranchView>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let merged = repo.git.merged_branches(&repo.cancel).await?;
+    Ok(merged
+        .into_iter()
+        .map(|b| MergedBranchView {
+            name: b.name,
+            time: b.time,
+        })
+        .collect())
+}
+
+/// Deletes branches of [`merged`]; none when one of them is not merged by now.
+pub async fn delete_merged(state: &AppState, repo: u64, names: &[String]) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
+    let result = repo.git.delete_merged(names, &repo.cancel).await;
+    let detail = format!("{} branch(es)", names.len());
+    record(state, &repo, "delete_merged", &detail, &result).await;
+    Ok(result?)
+}
+
 /// Deleted branches and commits that were taken back, the latest first.
 pub async fn kept_commits(state: &AppState, repo: u64) -> Result<Vec<KeptCommit>, ApiError> {
     let repo = state.repo(repo).await?;
