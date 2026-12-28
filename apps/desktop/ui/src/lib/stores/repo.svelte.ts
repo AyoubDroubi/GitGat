@@ -2,6 +2,7 @@ import * as api from "../api";
 import { route } from "../route.svelte";
 import type { BranchView, RecentEntry, RemovedRecent, RepoSummary, Startable } from "../types";
 import { friendly, friendlyMessage } from "../messages";
+import { drafts } from "./drafts.svelte";
 import { toasts } from "./toast.svelte";
 
 type OpenListener = (summary: RepoSummary | null) => void;
@@ -126,12 +127,30 @@ class RepoStore {
   async locate(old: string): Promise<boolean> {
     if (!(await this.pickAndOpen())) return false;
     try {
-      if (this.summary?.root.toLowerCase() !== old.toLowerCase()) await api.removeRecent(old);
+      const root = this.summary?.root;
+      if (root && root.toLowerCase() !== old.toLowerCase()) await this.moveRecent(old, root);
     } catch (e) {
       toasts.error(e);
     }
     await this.loadRecents();
     return true;
+  }
+
+  /** Takes the old entry off the list. A commit message typed there goes along. */
+  private async moveRecent(old: string, root: string): Promise<void> {
+    const removed = await api.removeRecent(old);
+    const typed = removed.find((r) => r.summary || r.description);
+    if (!typed) return;
+    const draft = drafts.of(root);
+    const kept = await api.typedMessage(root);
+    if (draft.summary || draft.description || kept.summary || kept.description) {
+      // The new place has a message of its own: neither of the two is thrown away.
+      await api.putBackRecent(removed);
+      return;
+    }
+    draft.summary = typed.summary;
+    draft.description = typed.description;
+    draft.typed();
   }
 
   /**
