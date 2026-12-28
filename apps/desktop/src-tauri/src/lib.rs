@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use barrage_store::{Store, StoreError};
 use tauri::{Emitter, Manager, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub use state::AppState;
 
@@ -44,7 +45,13 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                close_soon(window.clone());
+                let running = window
+                    .try_state::<AppState>()
+                    .and_then(|state| state.stops_half_way());
+                match running {
+                    Some(what) => ask_to_close(window, what),
+                    None => close_soon(window.clone()),
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -164,6 +171,28 @@ fn close_soon(window: Window) {
     std::thread::spawn(move || {
         if let (Some((place, screens)), Some(state)) = (place, window.try_state::<AppState>()) {
             let store = state.store();
+/// Git ends together with the window. Escape and the corner keep it open.
+fn ask_to_close(window: &Window, what: &str) {
+    let closing = window.clone();
+    window
+        .dialog()
+        .message(format!(
+            "{what} is still running. If Gate closes now, it stops half way. Gate names what is left to do when you open it again."
+        ))
+        .title("Barrage Gate")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Close anyway".to_owned(),
+            "Keep open".to_owned(),
+        ))
+        .parent(window)
+        .show(move |close| {
+            if close {
+                close_soon(closing);
+            }
+        });
+}
+
             place::keep(
                 &store.lock().unwrap_or_else(|p| p.into_inner()),
                 place,

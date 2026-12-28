@@ -428,6 +428,22 @@ impl Inner {
         Ok(())
     }
 
+    /// What closing the program now would stop half way, in words for the
+    /// person. A fetch is left out: the next one goes on where it stopped.
+    pub fn stops_half_way(&self) -> Option<&'static str> {
+        lock(&self.busy).iter().find_map(|h| match h.operation {
+            "push" => Some("A push"),
+            "pull" => Some("A pull"),
+            "switch" => Some("A switch"),
+            "combine" => Some("A combine"),
+            "download" => Some("A download of assets"),
+            "revert" => Some("A revert"),
+            "discard" => Some("A discard"),
+            "commit" => Some("A commit"),
+            _ => None,
+        })
+    }
+
     /// The generation of the open repository.
     pub fn current_generation(&self) -> u64 {
         self.open_generation.load(Ordering::SeqCst)
@@ -639,6 +655,19 @@ mod tests {
         assert!(hold(&state, Network, "a", "network").is_ok());
         assert!(hold(&state, Network, "b", "network").is_err());
         drop(other);
+    }
+
+    #[test]
+    fn closing_asks_only_for_what_would_stop_half_way() {
+        let state = AppState::new(Store::open_in_memory().unwrap());
+        assert_eq!(state.stops_half_way(), None);
+        let fetch = hold(&state, Network, "a", "network").unwrap();
+        assert_eq!(state.stops_half_way(), None);
+        let pull = hold(&state, Worktree, "a", "pull").unwrap();
+        assert_eq!(state.stops_half_way(), Some("A pull"));
+        drop((fetch, pull));
+        let _push = hold(&state, Network, "b", "push").unwrap();
+        assert_eq!(state.stops_half_way(), Some("A push"));
     }
 
     #[test]

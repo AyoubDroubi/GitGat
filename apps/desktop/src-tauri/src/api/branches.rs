@@ -579,7 +579,7 @@ pub async fn push(
     branch: &str,
     set_upstream: bool,
 ) -> Result<(), ApiError> {
-    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let (repo, _busy) = state.operate(repo, Network, "push").await?;
     let result = repo.git.push(branch, set_upstream, &repo.cancel).await;
     record(state, &repo, "push", branch, &result).await;
     Ok(result?)
