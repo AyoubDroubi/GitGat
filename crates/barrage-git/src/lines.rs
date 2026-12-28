@@ -235,7 +235,7 @@ impl GitCli {
             return Err(whole_only(path));
         }
         let diff = self
-            .raw_diff(path, action == LineAction::Unstage, cancel)
+            .raw_diff(path, action == LineAction::Unstage, false, cancel)
             .await?;
         let base = if action == LineAction::Discard {
             std::fs::read(self.root().join(path.as_str())).map_err(|_| changed())?

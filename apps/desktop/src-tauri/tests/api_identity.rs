@@ -115,12 +115,12 @@ async fn commands_for_the_repository_before_do_not_touch_the_open_one() {
     refused(changes::merge_versions(&state, old, FILE).await);
     refused(branches::revert_preview(&state, old, "x").await);
     refused(branches::can_undo_commit(&state, old, "x").await);
-    refused(changes::diff(&state, old, FILE, false, false).await);
+    refused(changes::diff(&state, old, FILE, false, false, false).await);
     refused(branches::list(&state, old).await);
     refused(branches::list_remote(&state, old).await);
     refused(history::page(&state, old, 0, 10).await);
     refused(history::files(&state, old, &id).await);
-    refused(history::file_diff(&state, old, &id, FILE, false).await);
+    refused(history::file_diff(&state, old, &id, FILE, false, false).await);
     refused(assets::load(&state, old).await);
     refused(assets::page(&state, old, assets::AssetQuery::default(), 0, 10, false).await);
     refused(settings::lock_rules(&state, old).await);

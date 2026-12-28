@@ -452,6 +452,7 @@ async fn every_command_without_a_repo_is_no_repository() {
                 state.current_generation(),
                 &"a".repeat(40),
                 "a.txt",
+                false,
                 false
             )
             .await
@@ -1101,6 +1102,7 @@ async fn commit_files_and_their_diffs() {
         &id,
         "Docs/مستوى.md",
         false,
+        false,
     )
     .await
     .unwrap();
@@ -1110,9 +1112,16 @@ async fn commit_files_and_their_diffs() {
         .await
         .unwrap_err();
     assert_eq!(bad.kind, "invalid_input");
-    let bad = history::file_diff(&state, state.current_generation(), &id, "../x", false)
-        .await
-        .unwrap_err();
+    let bad = history::file_diff(
+        &state,
+        state.current_generation(),
+        &id,
+        "../x",
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(bad.kind, "invalid_input");
 }
 

@@ -1381,7 +1381,21 @@ impl GitCli {
         max_lines: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<FileDiff, GitError> {
-        let raw = self.raw_diff(path, staged, cancel).await?;
+        self.diff_file_with(path, staged, max_lines, false, cancel)
+            .await
+    }
+
+    /// [`Self::diff_file_with_limit`], where `ignore_spaces` leaves out lines
+    /// that differ only in spaces. Such a diff is to read: it is no patch.
+    pub async fn diff_file_with(
+        &self,
+        path: &RepoPath,
+        staged: bool,
+        max_lines: Option<usize>,
+        ignore_spaces: bool,
+        cancel: &CancellationToken,
+    ) -> Result<FileDiff, GitError> {
+        let raw = self.raw_diff(path, staged, ignore_spaces, cancel).await?;
         let rel = path.as_str();
         let mut diff = parse_unified(path, &raw, max_lines.unwrap_or(usize::MAX))?;
         if let DiffKind::Binary { is_lfs: false, .. } = diff.kind {
@@ -1411,6 +1425,7 @@ impl GitCli {
         &self,
         path: &RepoPath,
         staged: bool,
+        ignore_spaces: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, GitError> {
         let rel = path.as_str();
@@ -1456,6 +1471,9 @@ impl GitCli {
                 .args(DIFF_PREFIXES);
             if staged {
                 spec = spec.arg("--cached");
+            }
+            if ignore_spaces {
+                spec = spec.arg("--ignore-all-space");
             }
             self.run_ok(spec.args(["--", rel]), "git diff", cancel)
                 .await?

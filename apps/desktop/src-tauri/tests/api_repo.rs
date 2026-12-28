@@ -110,10 +110,17 @@ async fn commands_without_an_open_repo_fail_with_no_repository() {
         "no_repository"
     );
     assert_eq!(
-        changes::diff(&state, state.current_generation(), "a.txt", false, false)
-            .await
-            .unwrap_err()
-            .kind,
+        changes::diff(
+            &state,
+            state.current_generation(),
+            "a.txt",
+            false,
+            false,
+            false
+        )
+        .await
+        .unwrap_err()
+        .kind,
         "no_repository"
     );
 }
@@ -475,16 +482,30 @@ async fn diff_is_capped_unless_full_is_requested() {
     let state = state_for(&repo);
     repo::open(&state, &path_str(&repo)).await.unwrap();
 
-    let cut = changes::diff(&state, state.current_generation(), "big.txt", false, false)
-        .await
-        .unwrap();
+    let cut = changes::diff(
+        &state,
+        state.current_generation(),
+        "big.txt",
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
     let json = serde_json::to_value(&cut).unwrap();
     assert_eq!(json["kind"]["type"], "text");
     assert_eq!(json["kind"]["truncated"], true);
 
-    let full = changes::diff(&state, state.current_generation(), "big.txt", false, true)
-        .await
-        .unwrap();
+    let full = changes::diff(
+        &state,
+        state.current_generation(),
+        "big.txt",
+        false,
+        true,
+        false,
+    )
+    .await
+    .unwrap();
     let json = serde_json::to_value(&full).unwrap();
     assert_eq!(json["kind"]["truncated"], false);
 }

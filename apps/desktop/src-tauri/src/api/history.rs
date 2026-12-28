@@ -450,13 +450,14 @@ pub async fn file_diff(
     id: &str,
     path: &str,
     full: bool,
+    ignore_spaces: bool,
 ) -> Result<FileDiff, ApiError> {
     let repo = state.repo(repo).await?;
     let path = RepoPath::parse(path)?;
     let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
     Ok(repo
         .git
-        .commit_file_diff(id, &path, limit, &repo.cancel)
+        .commit_file_diff_with(id, &path, limit, ignore_spaces, &repo.cancel)
         .await?)
 }
 

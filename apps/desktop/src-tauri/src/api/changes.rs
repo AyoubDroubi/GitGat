@@ -688,13 +688,14 @@ pub async fn diff(
     path: &str,
     staged: bool,
     full: bool,
+    ignore_spaces: bool,
 ) -> Result<FileDiff, ApiError> {
     let repo = state.repo(repo).await?;
     let path = RepoPath::parse(path)?;
     let limit = if full { None } else { Some(DEFAULT_MAX_LINES) };
     Ok(repo
         .git
-        .diff_file_with_limit(&path, staged, limit, &repo.cancel)
+        .diff_file_with(&path, staged, limit, ignore_spaces, &repo.cancel)
         .await?)
 }
 

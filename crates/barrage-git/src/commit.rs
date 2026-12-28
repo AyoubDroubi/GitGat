@@ -139,10 +139,27 @@ impl GitCli {
         max_lines: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<FileDiff, GitError> {
+        self.commit_file_diff_with(oid, path, max_lines, false, cancel)
+            .await
+    }
+
+    /// The same, where `ignore_spaces` leaves out lines that differ only in
+    /// spaces.
+    pub async fn commit_file_diff_with(
+        &self,
+        oid: &str,
+        path: &RepoPath,
+        max_lines: Option<usize>,
+        ignore_spaces: bool,
+        cancel: &CancellationToken,
+    ) -> Result<FileDiff, GitError> {
         check_oid(oid)?;
         let rel = path.as_str();
         let parent = self.first_parent(oid, cancel).await?;
-        let common = ["--no-color", "--no-ext-diff", "--no-textconv", "-U3"];
+        let mut common = vec!["--no-color", "--no-ext-diff", "--no-textconv", "-U3"];
+        if ignore_spaces {
+            common.push("--ignore-all-space");
+        }
         let spec = match &parent {
             Some(p) => self
                 .command()

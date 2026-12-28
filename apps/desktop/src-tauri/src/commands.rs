@@ -335,8 +335,10 @@ pub async fn file_diff(
     path: String,
     staged: bool,
     full: Option<bool>,
+    ignore_spaces: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
-    changes::diff(&state, repo, &path, staged, full.unwrap_or(false)).await
+    let (full, ignore_spaces) = (full.unwrap_or(false), ignore_spaces.unwrap_or(false));
+    changes::diff(&state, repo, &path, staged, full, ignore_spaces).await
 }
 
 #[tauri::command]
@@ -598,8 +600,10 @@ pub async fn commit_file_diff(
     id: String,
     path: String,
     full: Option<bool>,
+    ignore_spaces: Option<bool>,
 ) -> Result<FileDiff, ApiError> {
-    history::file_diff(&state, repo, &id, &path, full.unwrap_or(false)).await
+    let (full, ignore_spaces) = (full.unwrap_or(false), ignore_spaces.unwrap_or(false));
+    history::file_diff(&state, repo, &id, &path, full, ignore_spaces).await
 }
 
 #[tauri::command]

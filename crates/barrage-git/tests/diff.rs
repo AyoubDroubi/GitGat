@@ -532,3 +532,26 @@ async fn prefix_config_of_the_user_does_not_change_parsing() {
         }
     );
 }
+
+#[tokio::test]
+async fn lines_that_differ_only_in_spaces_can_be_left_out() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    repo.write("a.ini", b"one\ntwo\nthree\n");
+    repo.commit_all("a");
+    repo.write("a.ini", b"  one\ntwo\nTHREE\n");
+    let changed = |diff: &barrage_git::FileDiff| match &diff.kind {
+        DiffKind::Text { hunks, .. } => hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind == LineKind::Added)
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let path = rp("a.ini");
+    let whole = cli.diff_file(&path, false, &cancel).await.unwrap();
+    assert_eq!(changed(&whole), ["  one", "THREE"]);
+    let read = cli.diff_file_with(&path, false, None, true, &cancel).await;
+    assert_eq!(changed(&read.unwrap()), ["THREE"]);
+}
