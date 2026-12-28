@@ -8,11 +8,17 @@ pub mod watch;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use barrage_store::{Store, StoreError};
-use tauri::Manager;
+use tauri::{Emitter, Manager, Window, WindowEvent};
 
 pub use state::AppState;
+
+/// Event emitted when the person closes the window.
+const WINDOW_CLOSING: &str = "window-closing";
+/// So long the program stays after that, out of sight.
+const LAST_WORDS: Duration = Duration::from_millis(500);
 
 /// Builds and runs the Tauri application.
 ///
@@ -29,6 +35,12 @@ pub fn run() {
                 Ok(())
             }
             Err(e) => cannot_start(app, &e.to_string()),
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                close_soon(window.clone());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_repo,
@@ -85,6 +97,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barrage Gate");
+}
+
+/// Lets the page write down what was typed last. It closes also when the page
+/// does not answer.
+fn close_soon(window: Window) {
+    let _ = window.hide();
+    let _ = window.emit(WINDOW_CLOSING, ());
+    std::thread::spawn(move || {
+        std::thread::sleep(LAST_WORDS);
+        let _ = window.destroy();
+    });
 }
 
 /// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or

@@ -2,7 +2,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Changes from "../../screens/Changes.svelte";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, resetMock } from "../mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, mockEmitClosing, resetMock } from "../mock";
 import { SAVE_DRAFT_MS, drafts } from "./drafts.svelte";
 import { repo } from "./repo.svelte";
 
@@ -56,8 +56,9 @@ describe("The commit message", () => {
   it("is written down at once when the window goes away", async () => {
     const { summary } = await screen();
     await fireEvent.input(summary, { target: { value: "half" } });
-    window.dispatchEvent(new Event("pagehide"));
-    await waitFor(() => expect(saves()).toBe(1));
+    mockEmitClosing();
+    // Sooner than the pause after typing: the program ends right after this.
+    await waitFor(() => expect(saves()).toBe(1), { timeout: SAVE_DRAFT_MS / 2 });
   });
 
   it("does not come back after its commit", async () => {

@@ -1520,6 +1520,19 @@ export function mockEmitRepoChanged(generation = state.generation): void {
 /** Replaces the recents list (tests). */
 export function mockSetRecents(recents: RecentEntry[]): void {
   state.recents = recents.map((r) => ({ ...r }));
+const closingListeners = new Set<() => void>();
+
+/** `window-closing` subscription of the mock backend. */
+export function mockListenClosing(handler: () => void): () => void {
+  closingListeners.add(handler);
+  return () => closingListeners.delete(handler);
+}
+
+/** Emits `window-closing` as closing the window would (tests). */
+export function mockEmitClosing(): void {
+  for (const h of closingListeners) h();
+}
+
 }
 
 /** Replaces the `tool_versions` answer (tests). */

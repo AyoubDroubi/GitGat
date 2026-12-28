@@ -247,6 +247,12 @@ export async function onRepoChanged(handler: () => void): Promise<() => void> {
   return listen<number>("repo-changed", (e) => heard(e.payload));
 }
 
+/** The person closes the window: it stays for a moment, for what is not written down yet. */
+export async function onClosing(handler: () => void): Promise<() => void> {
+  if (isMock()) return (await loadMock()).mockListenClosing(handler);
+  return listen("window-closing", handler);
+}
+
 /** Browser preview only: the path to open on start (null in Tauri or with `?empty`). */
 export async function mockAutoOpen(): Promise<string | null> {
   if (!isMock() || !MOCK_ALLOWED) return null;

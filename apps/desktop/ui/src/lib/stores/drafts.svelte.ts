@@ -69,7 +69,8 @@ class Drafts {
   private byRoot = new Map<string, Draft>();
 
   constructor() {
-    window.addEventListener("pagehide", () => {
+    // Not on `pagehide`: a call from there does not arrive any more.
+    void api.onClosing(() => {
       for (const draft of this.byRoot.values()) draft.flush();
     });
   }
