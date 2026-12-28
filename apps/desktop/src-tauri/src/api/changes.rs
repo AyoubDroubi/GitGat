@@ -47,6 +47,8 @@ pub struct ChangeEntry {
     /// missing. With `index_oid` it tells the UI whether a diff it holds is
     /// still current, even when the status letters did not change.
     pub worktree_stamp: Option<String>,
+    /// The level that the file is a part of.
+    pub level: Option<String>,
 }
 
 /// Cheap `stat` of each working-tree file (no content read).
@@ -239,6 +241,7 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
                 .map(|p| p.as_str().to_owned()),
             conflicted: c.conflicted,
             lockable: lockable.get(&c.path).copied().unwrap_or(false),
+            level: barrage_core::level_of(&c.path),
             path: c.path.as_str().to_owned(),
         })
         .collect();

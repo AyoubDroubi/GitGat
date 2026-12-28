@@ -1,8 +1,9 @@
 //! What a person will regret about the next commit: only hints, they stop
 //! nothing. Passwords have a file of their own, `secrets`.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
+use barrage_core::{FileChange, level_of};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +30,26 @@ pub enum Warning {
     ConflictSigns { path: String, line: usize },
     /// Every changed line differs only in how it ends.
     LineEndings { path: String },
+    /// Some changed files of the level `path` are staged, `files` others not.
+    HalfLevel { path: String, files: usize },
+}
+
+/// The levels of which only a part is staged. The others would get a level with
+/// holes, and the names of its actors say nothing to a person.
+pub fn half_levels(changes: &[FileChange]) -> Vec<Warning> {
+    let mut levels: BTreeMap<String, (bool, usize)> = BTreeMap::new();
+    for change in changes {
+        if let Some(level) = level_of(&change.path) {
+            let (staged, left) = levels.entry(level).or_default();
+            *staged |= change.staged.is_some();
+            *left += usize::from(change.unstaged.is_some() || change.conflicted);
+        }
+    }
+    levels
+        .into_iter()
+        .filter(|(_, (staged, left))| *staged && *left > 0)
+        .map(|(path, (_, files))| Warning::HalfLevel { path, files })
+        .collect()
 }
 
 impl GitCli {
@@ -147,6 +168,44 @@ fn conflict_signs(text: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use barrage_core::{ChangeKind, RepoPath};
+
+    #[test]
+    fn a_level_is_half_when_some_of_its_files_stay_behind() {
+        let change = |path: &str, staged: bool, unstaged: bool| FileChange {
+            path: RepoPath::parse(path).unwrap(),
+            staged: staged.then_some(ChangeKind::Modified),
+            unstaged: unstaged.then_some(ChangeKind::Modified),
+            conflicted: false,
+            head_oid: None,
+            index_oid: None,
+        };
+        let town = "Content/Maps/Town.umap";
+        let actor = "Content/__ExternalActors__/Maps/Town/A/BC/X.uasset";
+        let other = "Content/__ExternalActors__/Maps/Cave/A/BC/X.uasset";
+        let half = |changes: &[FileChange]| half_levels(changes);
+        assert_eq!(
+            half(&[change(town, true, false), change(actor, true, false)]),
+            []
+        );
+        assert_eq!(
+            half(&[change(town, false, true), change(actor, false, true)]),
+            []
+        );
+        assert_eq!(
+            half(&[
+                change(town, true, false),
+                change(actor, false, true),
+                change(other, false, true),
+            ]),
+            [Warning::HalfLevel {
+                path: town.to_owned(),
+                files: 1
+            }]
+        );
+        // Saved again after it was staged: the newest is not in the commit.
+        assert_eq!(half(&[change(town, true, true)]).len(), 1);
+    }
 
     #[test]
     fn a_conflict_has_its_three_signs_in_order() {

@@ -309,6 +309,10 @@ fn write_warnings(out: &mut String, warnings: Option<&[Warning]>) {
             Warning::LineEndings { path } => {
                 format!("{}: only the line endings changed.", clean(path))
             }
+            Warning::HalfLevel { path, files } => format!(
+                "{files} more changed files of the level {} are not staged.",
+                clean(path)
+            ),
         };
         let _ = write!(out, "\n{says}");
     }
@@ -361,6 +365,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
         Err(e) if e.kind() == GitErrorKind::Cancelled => return Err(e.into()),
         Err(e) => (None, Some(barrage_process::redact(&e.user_message()))),
     };
+    let half = barrage_git::half_levels(&changes);
     changes.truncate(limit);
 
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
@@ -394,6 +399,10 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
         })
         .collect();
     let warnings = repo.git.staged_warnings(repo.cancel).await.ok();
+    let warnings = warnings.map(|mut found| {
+        found.extend(half);
+        found
+    });
     let detached = branch.is_none() && head.is_some();
     let (upstream, ahead, behind, name) = match branch {
         Some(b) => (b.upstream, b.ahead, b.behind, Some(b.name)),

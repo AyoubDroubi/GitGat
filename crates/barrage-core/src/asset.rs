@@ -152,9 +152,34 @@ pub fn level_of_actor(path: &RepoPath) -> Option<String> {
     Some(format!("{}.umap", parts.join("/")))
 }
 
+/// The level that `path` is a part of: the level file itself, its baked
+/// lighting (`Town_BuiltData.uasset`) or one of its actors.
+pub fn level_of(path: &RepoPath) -> Option<String> {
+    if asset_kind(path) == AssetKind::Level {
+        return Some(path.as_str().to_owned());
+    }
+    path.as_str()
+        .strip_suffix("_BuiltData.uasset")
+        .map(|level| format!("{level}.umap"))
+        .or_else(|| level_of_actor(path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_its_lighting_and_its_actors_belong_together() {
+        let level = Some("Content/Maps/Town.umap".to_owned());
+        for part in [
+            "Content/Maps/Town.umap",
+            "Content/Maps/Town_BuiltData.uasset",
+            "Content/__ExternalActors__/Maps/Town/A/BC/XYZ.uasset",
+        ] {
+            assert_eq!(level_of(&path(part)), level, "{part}");
+        }
+        assert_eq!(level_of(&path("Content/BP_Door.uasset")), None);
+    }
 
     fn path(s: &str) -> RepoPath {
         RepoPath::parse(s).unwrap()
