@@ -1009,7 +1009,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         { id: "3".repeat(40), summary: "chore(level): move the spawn point", authorName: "Sara Haddad", time: now - 2 * day },
       ].slice(0, head.behind),
       files:
-        which === "diverged-both"
+        which === "diverged-both" || which === "diverged-name"
           ? []
           : [
               "Content/Blueprints/AI/BP_Archer.uasset",
@@ -1020,8 +1020,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
             ],
       both:
         which === "diverged-both"
-          ? [{ path: "Content/Maps/L_HeroLevel.umap", authorName: "Omar Saleh", time: now - 2 * day }]
-          : [],
+          ? [{ path: "Content/Maps/L_HeroLevel.umap", yours: null, authorName: "Omar Saleh", time: now - 2 * day }]
+          : which === "diverged-name"
+            ? [{ path: "Config/hero.ini", yours: "Config/Hero.ini", authorName: "Omar Saleh", time: now - 2 * day }]
+            : [],
       inTheWay: which === "diverged-dirty" && r.entries[0] ? [r.entries[0].path] : [],
     } satisfies CombineView;
   },
@@ -1282,6 +1284,7 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
 export type MockGitCase =
   | "diverged"
   | "diverged-both"
+  | "diverged-name"
   | "diverged-dirty"
   | "detached"
   | "detached-commits"
@@ -1517,9 +1520,6 @@ export function mockEmitRepoChanged(generation = state.generation): void {
   for (const h of repoChangedListeners) h(generation);
 }
 
-/** Replaces the recents list (tests). */
-export function mockSetRecents(recents: RecentEntry[]): void {
-  state.recents = recents.map((r) => ({ ...r }));
 const closingListeners = new Set<() => void>();
 
 /** `window-closing` subscription of the mock backend. */
@@ -1533,6 +1533,9 @@ export function mockEmitClosing(): void {
   for (const h of closingListeners) h();
 }
 
+/** Replaces the recents list (tests). */
+export function mockSetRecents(recents: RecentEntry[]): void {
+  state.recents = recents.map((r) => ({ ...r }));
 }
 
 /** Replaces the `tool_versions` answer (tests). */

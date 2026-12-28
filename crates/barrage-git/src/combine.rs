@@ -5,7 +5,7 @@
 //! when no file was changed on both sides. The branch then moves to it like in
 //! a pull, so a combine that cannot be done leaves everything as it was.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
@@ -45,6 +45,8 @@ pub struct Combine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedOnBoth {
     pub path: String,
+    /// Not the same file for git, only for Windows: how it is written here.
+    pub yours: Option<String>,
     /// Who changed it last on the upstream; empty when that is not known.
     pub author_name: String,
     /// Unix seconds; 0 when that is not known.
@@ -55,6 +57,11 @@ pub struct ChangedOnBoth {
 struct Plan {
     combine: Combine,
     tree: Option<String>,
+}
+
+/// The folders that `path` is in.
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..end])
 }
 
 fn names(stdout: &[u8]) -> BTreeSet<String> {
@@ -225,10 +232,17 @@ impl GitCli {
                 Err(paths) => both = paths,
             }
         }
-        let files = match &tree {
-            Some(tree) => self.changed_between(&ours, tree, cancel).await?,
-            None => BTreeSet::new(),
-        };
+        let mut files = BTreeSet::new();
+        let mut other_spelling = BTreeMap::new();
+        if let Some(id) = &tree {
+            files = self.changed_between(&ours, id, cancel).await?;
+            other_spelling = self.same_on_windows(id, &files, cancel).await?;
+        }
+        if !other_spelling.is_empty() {
+            both = other_spelling.keys().cloned().collect();
+            files.clear();
+            tree = None;
+        }
         // Windows takes `A.txt` and `a.txt` for one file.
         let coming: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
         let in_the_way = self
@@ -267,6 +281,7 @@ impl GitCli {
                 (String::new(), 0)
             };
             changed_on_both.push(ChangedOnBoth {
+                yours: other_spelling.remove(&path),
                 path,
                 author_name,
                 time,
@@ -287,6 +302,50 @@ impl GitCli {
             },
             tree,
         })
+    }
+
+    /// Files that come although one of here has that name in another case: git
+    /// keeps both, but a folder on Windows holds only one. Each with the name
+    /// of here. `files` is what changes from here to `tree`.
+    async fn same_on_windows(
+        &self,
+        tree: &str,
+        files: &BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<String, String>, GitError> {
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree]),
+                "git ls-tree",
+                cancel,
+            )
+            .await?;
+        let all = names(&out.stdout);
+        // Also a file that goes: removing it would take the other one along.
+        let changing: HashMap<String, &String> =
+            files.iter().map(|f| (f.to_lowercase(), f)).collect();
+        let mut arriving = HashMap::new();
+        let mut arriving_folders = HashMap::new();
+        for file in files.intersection(&all) {
+            let name = file.to_lowercase();
+            for folder in folders(&name) {
+                arriving_folders.insert(folder.to_owned(), file);
+            }
+            arriving.insert(name, file);
+        }
+        let mut found = BTreeMap::new();
+        for own in all.difference(files) {
+            let name = own.to_lowercase();
+            let other = changing
+                .get(&name)
+                .or_else(|| arriving_folders.get(&name))
+                .or_else(|| folders(&name).find_map(|folder| arriving.get(folder)));
+            if let Some(other) = other {
+                found.insert((*other).clone(), own.clone());
+            }
+        }
+        Ok(found)
     }
 
     /// Paths that differ between two commits or trees.

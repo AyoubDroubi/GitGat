@@ -147,6 +147,69 @@ async fn a_file_where_the_server_has_a_folder_stops_it() {
     assert_eq!(picture(&repo), before);
 }
 
+/// Windows takes both names for one file, git for two: joined, the folder would
+/// hold only one of them.
+#[tokio::test]
+async fn names_that_are_one_file_on_windows_stop_it() {
+    for (mine, theirs) in [
+        ("Hero.txt", "hero.txt"),
+        ("Art/Hero.txt", "art/hero.txt"),
+        ("Thing", "thing/inside.txt"),
+        ("Thing/inside.txt", "thing"),
+    ] {
+        let (repo, cli) = diverged(mine, theirs).await;
+        let before = picture(&repo);
+        let plan = look(&cli).await;
+        assert_eq!(plan.both.len(), 1, "{mine} and {theirs}");
+        assert_eq!(plan.both[0].path, theirs);
+        assert_eq!(plan.both[0].author_name, "Barrage Test B");
+        assert!(format!("{:?}", plan.both[0]).contains(mine));
+        assert!(plan.files.is_empty());
+        let result = cli
+            .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
+            .await;
+        assert_eq!(code(result), "conflicts");
+        assert_eq!(picture(&repo), before);
+        assert_eq!(
+            std::fs::read(repo.work.path().join(mine)).unwrap(),
+            b"mine\n"
+        );
+    }
+}
+
+/// The file here is as old as the last common commit: it counts as well.
+#[tokio::test]
+async fn an_old_file_here_counts_for_names_too() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    let other = repo.clone_second();
+    other.write("BASE.txt", b"theirs\n");
+    // As from a computer where the two are two files: this disk holds one of them.
+    let id = other.git(&["hash-object", "-w", "BASE.txt"]);
+    let entry = format!("100644,{},BASE.txt", id.trim());
+    other.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    other.git(&["commit", "-m", "the same name in capitals"]);
+    other.git(&["push", "origin", "main"]);
+    cli.fetch(&CancellationToken::new()).await.unwrap();
+    let plan = look(&cli).await;
+    assert_eq!(plan.both.len(), 1, "{plan:?}");
+    assert_eq!(plan.both[0].path, "BASE.txt");
+    assert!(format!("{:?}", plan.both[0]).contains("base.txt"));
+}
+
+/// The server changed only the case of a name: nothing of here is lost.
+#[tokio::test]
+async fn a_name_that_changed_its_case_on_the_server_is_no_conflict() {
+    let (repo, cli) = diverged("mine.txt", "theirs.txt").await;
+    let other = repo.clone_second();
+    other.git(&["mv", "base.txt", "Base.txt"]);
+    other.git(&["commit", "-m", "another case"]);
+    other.git(&["push", "origin", "main"]);
+    cli.fetch(&CancellationToken::new()).await.unwrap();
+    let plan = look(&cli).await;
+    assert!(plan.both.is_empty(), "{:?}", plan.both);
+    assert!(plan.files.contains(&"Base.txt".to_owned()));
+}
+
 #[tokio::test]
 async fn open_changes_in_a_file_that_comes_stop_it() {
     for staged in [false, true] {

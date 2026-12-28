@@ -96,6 +96,19 @@ describe("Combine", () => {
     vi.unstubAllGlobals();
   });
 
+  it("says how to go on when two names are one file on Windows, and offers no git command", async () => {
+    const { view } = await pulled("diverged-name");
+    expect(view.getByRole("heading", { name: "Gate can't combine these" })).toBeTruthy();
+    const row = view.getByText("Config/hero.ini").closest("li")!;
+    expect(row.textContent).toContain("yours is Config/Hero.ini");
+    expect(row.textContent).toContain("Omar Saleh");
+    expect(view.getByText(/Give yours another name, commit, and pull again/)).toBeTruthy();
+    // git itself would lose one of the two in the folder.
+    expect(view.queryByText(/^git merge/)).toBeNull();
+    expect(view.queryByRole("button", { name: "Copy command" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Combine" })).toBeNull();
+  });
+
   it("asks to commit first when open changes are in the way, and shows them", async () => {
     const { dialog, view } = await pulled("diverged-dirty");
     expect(view.getByRole("heading", { name: "Commit one file first" })).toBeTruthy();

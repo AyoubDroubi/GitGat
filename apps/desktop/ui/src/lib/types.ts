@@ -242,8 +242,11 @@ export interface CombineView {
   commits: { id: string; summary: string; authorName: string; time: number }[];
   /** Files that change in the folder. */
   files: string[];
-  /** Changed on both sides: Gate does not combine then. */
-  both: { path: string; authorName: string; time: number }[];
+  /**
+   * Changed on both sides: Gate does not combine then. With `yours` the two
+   * are one file only for Windows, and that is how it is written here.
+   */
+  both: { path: string; yours: string | null; authorName: string; time: number }[];
   /** Files with open changes that would have to change as well. */
   inTheWay: string[];
 }

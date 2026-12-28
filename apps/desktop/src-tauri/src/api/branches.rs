@@ -226,6 +226,8 @@ pub struct IncomingCommit {
 #[serde(rename_all = "camelCase")]
 pub struct ChangedOnBothView {
     pub path: String,
+    /// The same file only for Windows: how it is written here.
+    pub yours: Option<String>,
     pub author_name: String,
     pub time: i64,
 }
@@ -257,6 +259,7 @@ pub async fn combine_preview(state: &AppState, repo: u64) -> Result<CombineView,
             .into_iter()
             .map(|f| ChangedOnBothView {
                 path: f.path,
+                yours: f.yours,
                 author_name: f.author_name,
                 time: f.time,
             })

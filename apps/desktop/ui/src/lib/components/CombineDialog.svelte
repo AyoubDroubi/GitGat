@@ -22,6 +22,8 @@
 
   const count = (n: number, one: string, many = `${one}s`) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
   const stops = $derived((plan?.both.length ?? 0) > 0);
+  /** git tells the names apart, Windows does not: git's own merge would lose one. */
+  const sameName = $derived(plan?.both.some((f) => f.yours !== null) ?? false);
   const dirty = $derived(!stops && (plan?.inTheWay.length ?? 0) > 0);
   const commits = $derived(plan?.commits.slice(0, allCommits ? MOST : SHOWN_COMMITS) ?? []);
   const files = $derived(plan?.files.slice(0, allFiles ? MOST : SHOWN_FILES) ?? []);
@@ -81,7 +83,29 @@
   }}
   onclose={close}
 >
-  {#if plan && stops}
+  {#if plan && sameName}
+    <h2 id="combine-title">Gate can't combine these</h2>
+    <p>
+      {plan.both.length === 1 ? "A name" : `${plan.both.length} names`} from the server and {plan.both.length === 1 ? "one" : "some"}
+      of yours differ only in capital letters. Windows takes them for one file. Gate did not change anything.
+    </p>
+    <h3>On the server</h3>
+    <ul>
+      {#each plan.both.slice(0, MOST) as f (f.path)}
+        <li>
+          <bdi class="mono" dir="ltr">{f.path}</bdi>
+          <span title={exactTime(f.time)}>
+            yours is <bdi dir="ltr">{f.yours}</bdi>
+            {#if f.authorName}· <bdi>{f.authorName}</bdi>{/if}
+          </span>
+        </li>
+      {/each}
+    </ul>
+    <p>Give yours another name, commit, and pull again.</p>
+    <div class="actions">
+      <button type="button" bind:this={first} onclick={close}>Close</button>
+    </div>
+  {:else if plan && stops}
     <h2 id="combine-title">Gate can't combine these</h2>
     <p>
       {plan.both.length === 1 ? "One file was" : `${plan.both.length} files were`} changed by you and on the server. Gate
