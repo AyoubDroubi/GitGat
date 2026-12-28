@@ -146,11 +146,21 @@ impl GitCli {
             found.ensure_success("git grep")?;
             return Ok(true);
         }
-        // Rules of this computer only.
-        let own = self.common_dir().join("info/attributes");
-        if std::fs::read(own)
-            .is_ok_and(|text| String::from_utf8_lossy(&text).contains("filter=lfs"))
-        {
+        // Rules of this computer only: of the repository, the person, everybody.
+        let mut own = vec![self.common_dir().join("info/attributes")];
+        for name in ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"] {
+            // It ends with 1 when there is no such file.
+            let out = run(self.command().args(["var", name]), cancel).await?;
+            own.extend(
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(PathBuf::from),
+            );
+        }
+        let has_rule = |file: &PathBuf| {
+            std::fs::read(file).is_ok_and(|t| String::from_utf8_lossy(&t).contains("filter=lfs"))
+        };
+        if own.iter().any(has_rule) {
             return Ok(true);
         }
         // The branch may have had rules before.

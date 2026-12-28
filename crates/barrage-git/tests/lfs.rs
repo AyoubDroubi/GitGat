@@ -160,10 +160,18 @@ async fn a_push_takes_the_large_files_of_earlier_commits_and_of_own_rules() {
     cli.push("main", false, &cancel).await.unwrap();
     assert_eq!(on_the_server(&repo), 1);
 
-    repo.write(".git/info/attributes", RULE);
-    repo.write("Other.uasset", b"another asset");
-    repo.git(&["add", "Other.uasset"]);
-    repo.git(&["commit", "-q", "-m", "own rules"]);
-    cli.push("main", false, &cancel).await.unwrap();
-    assert_eq!(on_the_server(&repo), 2);
+    let own = repo.work.path().join(".git/info/attributes");
+    let of_the_person = repo.home().join("my-attributes");
+    let value = of_the_person.to_str().unwrap().replace('\\', "/");
+    repo.git(&["config", "core.attributesFile", &value]);
+    for (i, file) in [own, of_the_person].iter().enumerate() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, RULE).unwrap();
+        repo.write("Other.uasset", format!("asset {i}").as_bytes());
+        repo.git(&["add", "Other.uasset"]);
+        repo.git(&["commit", "-q", "-m", "own rules"]);
+        cli.push("main", false, &cancel).await.unwrap();
+        assert_eq!(on_the_server(&repo), 2 + i);
+        std::fs::remove_file(file).unwrap();
+    }
 }
