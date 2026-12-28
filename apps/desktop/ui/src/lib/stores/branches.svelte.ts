@@ -40,6 +40,11 @@ class BranchesStore {
   /** Branch a running switch goes to (shown as progress in the top bar). */
   switching = $state<string | null>(null);
 
+  /** The last ones checked out, without the present one. */
+  recent = $state<string[]>([]);
+  /** Asked for from elsewhere: the Branches screen opens its dialog with this name. */
+  wanted = $state<string | null>(null);
+
   private seq = 0;
 
   /** Remote branches without a local branch tracking them. */
@@ -60,6 +65,19 @@ class BranchesStore {
     this.busy = false;
     this.blocked = null;
     this.switching = null;
+    this.recent = [];
+    this.wanted = null;
+  }
+
+  /** Without it the list shows all branches in one part. */
+  async loadRecent(): Promise<void> {
+    const here = repo.here();
+    try {
+      const names = await api.recentBranches();
+      if (here.isOpen()) this.recent = names.filter((n) => this.local.some((b) => b.name === n && !b.isHead)).slice(0, 5);
+    } catch {
+      // As said above.
+    }
   }
 
   async refresh(): Promise<void> {

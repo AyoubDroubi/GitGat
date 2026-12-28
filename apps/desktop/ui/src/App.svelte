@@ -5,6 +5,8 @@
   import KeysDialog, { keysDialog } from "./lib/components/KeysDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
+  import { branchList } from "./lib/components/TopBar.svelte";
+  import { letterOf } from "./lib/keys";
   import { route, routes } from "./lib/route.svelte";
   import { changes } from "./lib/stores/changes.svelte";
   import { repo } from "./lib/stores/repo.svelte";
@@ -36,6 +38,17 @@
     } else if (e.key === "F1" || ((e.key === "?" || e.key === "؟") && !typing)) {
       keysDialog.open = true;
     } else if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      const letter = letterOf(e);
+      if (letter === "o") {
+        e.preventDefault();
+        void repo.pickAndOpen();
+        return;
+      }
+      if (letter === "b" && document.querySelector(".topbar")) {
+        e.preventDefault();
+        branchList.open = !branchList.open;
+        return;
+      }
       const to = routes[Number(/^Digit([1-9])$/.exec(e.code)?.[1]) - 1];
       if (!to) return;
       route.go(to);

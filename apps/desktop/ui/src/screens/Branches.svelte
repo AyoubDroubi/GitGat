@@ -256,8 +256,17 @@
     if (name) await branches.remove(name);
   }
 
-  async function openNew() {
-    newName = "";
+  $effect(() => {
+    const name = branches.wanted;
+    if (name === null || !branches.loaded) return;
+    untrack(() => {
+      branches.wanted = null;
+      void openNew(name);
+    });
+  });
+
+  async function openNew(name = "") {
+    newName = name;
     newError = null;
     newStart = current?.name ?? "";
     newSwitch = true;

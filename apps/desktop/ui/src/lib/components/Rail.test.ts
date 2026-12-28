@@ -69,3 +69,19 @@ it("has no menu while no repository is open", async () => {
   await fireEvent.contextMenu(card(container));
   expect(document.querySelector(".ctx")).toBeNull();
 });
+
+it("the card opens the last repositories, with the open one marked", async () => {
+  const { container } = render(Rail);
+  await repo.loadRecents();
+  await fireEvent.click(card(container));
+  const items = () => [...document.querySelectorAll<HTMLElement>(".ctx .ctx-item")];
+  expect(items().map((e) => e.querySelector("bdi")?.textContent)).toEqual([
+    "ShafaqGame",
+    "ShafaqTools",
+    "Open folder…",
+    "All repositories",
+  ]);
+  expect(items()[0].getAttribute("aria-checked")).toBe("true");
+  await fireEvent.click(items()[1]);
+  await waitFor(() => expect(repo.summary?.name).toBe("ShafaqTools"));
+});

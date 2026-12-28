@@ -1115,6 +1115,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  recent_branches() {
+    return ["feature/hero-level", "main", "gone/branch"];
+  },
+
   rename_branch(args) {
     const r = repoOrFail();
     const [old, name] = [str(args, "old"), str(args, "new")];

@@ -1,9 +1,17 @@
+<script module lang="ts">
+  class Shown {
+    open = $state(false);
+  }
+  /** The list under the branch button. */
+  export const branchList = new Shown();
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { shortId } from "../format";
-  import { route } from "../route.svelte";
   import { branches } from "../stores/branches.svelte";
   import { repo } from "../stores/repo.svelte";
+  import BranchList from "./BranchList.svelte";
   import Icon from "./Icon.svelte";
   import SyncButtons from "./SyncButtons.svelte";
 
@@ -17,6 +25,18 @@
     children?: Snippet;
   } = $props();
 
+  let button: HTMLButtonElement | undefined = $state();
+
+  // Another screen has another bar.
+  $effect(() => () => {
+    branchList.open = false;
+  });
+
+  function close(back: boolean) {
+    branchList.open = false;
+    if (back) button?.focus();
+  }
+
   const detachedAt = $derived(repo.summary?.detachedAt ?? null);
   const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
 </script>
@@ -24,10 +44,13 @@
 <header class="topbar">
   {#if title}<h1>{title}</h1>{/if}
   <button
+    bind:this={button}
     type="button"
     class="branch"
-    title={detachedAt ? `Detached HEAD at ${detachedAt}` : `Branches (on ${repo.summary?.branch ?? "an unknown branch"})`}
-    onclick={() => route.go("branches")}
+    title={detachedAt ? `Detached HEAD at ${detachedAt}` : (repo.summary?.branch ?? "Unknown branch")}
+    aria-haspopup="listbox"
+    aria-expanded={branchList.open}
+    onclick={() => (branchList.open = !branchList.open)}
   >
     <span class="branch-icon"><Icon name="branches" size={14} /></span>
     {#if detachedAt}
@@ -37,6 +60,7 @@
     {/if}
     <Icon name="caret-down" size={12} />
   </button>
+  {#if branchList.open && button}<BranchList anchor={button} onclose={close} />{/if}
   {#if branches.switching}
     <span class="status switching" role="status">
       <span class="spinner" aria-hidden="true"></span>

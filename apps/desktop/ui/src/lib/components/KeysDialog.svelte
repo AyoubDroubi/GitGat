@@ -10,6 +10,8 @@
         { keys: ["?"], does: "The same, when you are not typing" },
         { keys: ["Ctrl 1", "Ctrl 7"], does: "The screens, in the order of the list on the left" },
         { keys: ["F5"], does: "Read the changes again" },
+        { keys: ["Ctrl B"], does: "The list of branches" },
+        { keys: ["Ctrl O"], does: "Open a folder" },
         { keys: ["Ctrl K", "Ctrl F"], does: "The filter, in Changes and Assets" },
         { keys: ["Esc"], does: "Close what is open" },
       ],
@@ -33,6 +35,17 @@
         { keys: ["Shift Up", "Shift Down"], does: "Select several files" },
         { keys: ["Ctrl A"], does: "Select all files of the section" },
         { keys: ["Ctrl Enter"], does: "Commit, while you write the message" },
+        { keys: ["Tab"], does: "Take the suggested summary, while it is empty" },
+        { keys: ["Up"], does: "Your last messages, in an empty summary" },
+      ],
+    },
+    {
+      where: "The lines of a changed file",
+      keys: [
+        { keys: ["Up", "Down"], does: "The block before, the block after" },
+        { keys: ["Enter"], does: "Into the lines of the block, and back with Esc" },
+        { keys: ["Space"], does: "Choose the line" },
+        { keys: ["S"], does: "Stage or unstage the block, or the chosen lines" },
       ],
     },
     {

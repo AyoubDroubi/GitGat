@@ -62,4 +62,13 @@ describe("the keys of the window", () => {
     await fireEvent.click(getByRole("button", { name: "Keyboard shortcuts" }));
     await waitFor(() => expect(list()?.open).toBe(true));
   });
+
+  it("opens the list of branches with Ctrl+B, and closes it again", async () => {
+    const { queryByRole } = render(App);
+    const field = () => queryByRole("combobox", { name: "Find a branch" });
+    expect(await fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true })).toBe(false);
+    await waitFor(() => expect(field()).toBeTruthy());
+    await fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    await waitFor(() => expect(field()).toBeNull());
+  });
 });

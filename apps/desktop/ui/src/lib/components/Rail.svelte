@@ -5,7 +5,7 @@
   import type { Route } from "../route.svelte";
   import { copyText } from "../copy";
   import { remoteHost, shortLocation } from "../format";
-  import { menuOn } from "../menu";
+  import { menuOn, openMenu } from "../menu";
   import { explorerItem, openTerminal } from "../outside";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
@@ -21,6 +21,24 @@
     { id: "repositories", label: "Repositories", icon: "pulls" },
     { id: "settings", label: "Settings", icon: "settings" },
   ]);
+  function openRepositories(e: MouseEvent) {
+    const recents = repo.recents.filter((r) => r.exists).slice(0, 8);
+    if (recents.length === 0) return route.go("repositories");
+    openMenu(
+      e.currentTarget as Element,
+      [
+        ...recents.map((r) => {
+          const isOpen = r.path === repo.summary?.root;
+          return { label: r.name, checked: isOpen, run: () => void (isOpen || repo.open(r.path)) };
+        }),
+        "line",
+        { label: "Open folder…", keys: "Ctrl+O", run: () => void repo.pickAndOpen() },
+        { label: "All repositories", run: () => route.go("repositories") },
+      ],
+      { title: "Recent", keyboard: e.detail === 0 },
+    );
+  }
+
   const host = $derived(repo.summary ? remoteHost(repo.summary.remote) : null);
   let nav: HTMLElement | undefined = $state();
 
@@ -47,7 +65,7 @@
     <span class="brand-name"><span class="brand-family">barrage</span> gate</span>
   </div>
 
-  <button class="repo-card" type="button" title={repo.summary?.root} onclick={() => route.go("repositories")}>
+  <button class="repo-card" type="button" title={repo.summary?.root} aria-haspopup="menu" onclick={openRepositories}>
     <span class={["repo-tile", repo.summary && "has-repo"]} aria-hidden="true">
       {#if repo.summary}{repo.summary.name.slice(0, 1).toUpperCase()}{:else}<Icon name="branch" size={16} />{/if}
     </span>

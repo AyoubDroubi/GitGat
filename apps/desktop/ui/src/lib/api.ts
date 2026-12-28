@@ -194,6 +194,8 @@ export const createBranch = (name: string, start?: string) =>
   callRepo<null>("create_branch", start === undefined ? { name } : { name, start });
 /** The branch on the server keeps its old name. */
 export const renameBranch = (old: string, name: string) => callRepo<null>("rename_branch", { old, new: name });
+/** Those checked out last, the latest first; some may be gone. */
+export const recentBranches = () => callRepo<string[]>("recent_branches");
 export const mergedBranches = () => callRepo<MergedBranch[]>("merged_branches");
 /** Deletes none of them when one is not merged any more. */
 export const deleteMerged = (names: string[]) => callRepo<null>("delete_merged", { names });
