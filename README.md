@@ -45,6 +45,7 @@ barrage skill --install | --remove                           teaches Claude Code
 - Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; `status` names it, and the next write says `index_locked`.
 - After a stopped `switch` or `pull`, `status` lists the leftover files. `unknown` ones may be half written: look at them first. Unstage a staged leftover before you restore or delete it. `commit` refuses leftovers unless you pass `--with-left-over`.
 - A switch or pull that stops half way (a file is open in another program, an LFS download fails) leaves files that look like your changes. The error is `files_in_use` or `partly_updated`, and `status` lists them under `unfinished` until they are restored or deleted. Never commit them.
+- `stage` and `commit` list staged files that look as if they hold a password under `suspects`, with the line and never the password. It is a hint: it stops nothing and misses some.
 - `commit` answers `"detached": true` when no branch holds the new commit. `switch` refuses to leave such a commit behind.
 - Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
 - Lists stop at `--limit` (0 means all) and then say `"truncated": true`.

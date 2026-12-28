@@ -143,6 +143,46 @@ fn status_stage_commit_and_log_keep_unusual_names() {
     assert_eq!(l["truncated"], true);
 }
 
+/// A hint, no refusal: the commit is made, and nothing repeats the password.
+#[test]
+fn a_password_in_a_staged_file_is_named_but_not_shown() {
+    let repo = TestRepo::new();
+    repo.write(
+        "settings.ini",
+        b"# db\ndb = postgres://app:Tr0ub4dor@host/game\n",
+    );
+    repo.write("web/.env", b"A=1\n");
+    repo.write("plain.txt", b"nothing here\n");
+    let expected = serde_json::json!([
+        { "path": "settings.ini", "secret": "password", "line": 2 },
+        { "path": "web/.env", "secret": "name", "line": null },
+    ]);
+
+    let staged = ok(&repo, &["stage", "--all"]);
+    assert_eq!(staged["suspects"], expected);
+    let committed = ok(&repo, &["commit", "-m", "settings"]);
+    assert_eq!(committed["suspects"], expected);
+    assert_eq!(committed["files"].as_array().unwrap().len(), 3);
+    assert!(!format!("{staged}{committed}").contains("Tr0ub4dor"));
+
+    // What the last commit has already is not named again.
+    repo.write("plain.txt", b"more\n");
+    ok(&repo, &["stage", "plain.txt"]);
+    let out = finish(command(&repo, &["commit", "-m", "more"]));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("password"));
+
+    repo.write("token.txt", b"db = postgres://app:n3wOne@host/game\n");
+    ok(&repo, &["stage", "token.txt"]);
+    let out = finish(command(&repo, &["commit", "-m", "token"]));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(
+        text.contains("token.txt seems to hold a password in line 1"),
+        "{text}"
+    );
+    assert!(!text.contains("n3wOne"), "{text}");
+}
+
 #[test]
 fn commit_messages_arrive_unchanged() {
     let repo = TestRepo::new();

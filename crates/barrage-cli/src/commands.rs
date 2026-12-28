@@ -9,7 +9,7 @@ use std::{
 use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
     AffectedFile, Branch, CommitFile, DiffKind, FileDiff, FileState, GitCli, GitError,
-    GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Unfinished,
+    GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Suspect, Unfinished,
     standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
@@ -836,6 +836,47 @@ async fn staged_left_over(repo: &Repo<'_>) -> Result<Vec<AffectedFile>, GitError
     Ok(files)
 }
 
+/// A staged file that looks as if it holds a password. Never what it holds.
+#[derive(Serialize)]
+struct SuspectFile {
+    path: String,
+    /// `name`, `privateKey`, `token` or `password`.
+    secret: &'static str,
+    /// Where it is, from 1. `null` for a name.
+    line: Option<usize>,
+    #[serde(skip)]
+    says: String,
+}
+
+impl From<Suspect> for SuspectFile {
+    fn from(s: Suspect) -> Self {
+        let what = match s.secret {
+            Secret::Name => "looks like a file with passwords",
+            Secret::Password => "seems to hold a password",
+            Secret::PrivateKey | Secret::Token => "seems to hold a secret key",
+        };
+        let place = s.line.map(|l| format!(" in line {l}")).unwrap_or_default();
+        Self {
+            says: format!("{} {what}{place}", clean(&s.path)),
+            path: s.path,
+            secret: s.secret.as_str(),
+            line: s.line,
+        }
+    }
+}
+
+/// Only a hint, so `None` when it could not be told.
+async fn suspects(repo: &Repo<'_>) -> Option<Vec<SuspectFile>> {
+    let found = repo.git.staged_secrets(repo.cancel).await.ok()?;
+    Some(found.into_iter().map(SuspectFile::from).collect())
+}
+
+fn write_suspects(out: &mut String, suspects: Option<&[SuspectFile]>, advice: &str) {
+    for s in suspects.into_iter().flatten() {
+        let _ = write!(out, "\n  {}. {advice}", s.says);
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Staged {
@@ -844,6 +885,9 @@ struct Staged {
     /// Those that are staged now, but were left by a stopped switch or pull.
     /// `null` when that could not be told.
     left_over: Option<Vec<AffectedFile>>,
+    /// Staged files that look as if they hold a password, also ones that were
+    /// staged before. `null` when that could not be told.
+    suspects: Option<Vec<SuspectFile>>,
 }
 
 async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
@@ -869,10 +913,12 @@ async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
     let staged = repo.git.stage(&paths, repo.cancel).await?;
     // They are staged: nothing after this may report a failure.
     let left_over = staged_left_over(repo).await.ok();
+    let suspects = suspects(repo).await;
     Ok(reply(
         Staged {
             paths: staged.iter().map(|p| p.as_str().to_owned()).collect(),
             left_over,
+            suspects,
         },
         |s| {
             let mut out = format!("Staged {}", s.paths.len());
@@ -888,6 +934,7 @@ async fn stage(repo: &Repo<'_>, args: Paths) -> Answer {
                     advice(f)
                 );
             }
+            write_suspects(&mut out, s.suspects.as_deref(), "Unstage it if that is so.");
             out
         },
     ))
@@ -923,6 +970,9 @@ struct Committed {
     /// working in this folder. `null` if it could not be read afterwards.
     files: Option<Vec<CommitFile>>,
     truncated: bool,
+    /// Files of it that look as if they hold a password. `null` when that could
+    /// not be told.
+    suspects: Option<Vec<SuspectFile>>,
 }
 
 async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answer {
@@ -971,6 +1021,7 @@ async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answ
             });
         }
     }
+    let suspects = suspects(repo).await;
     let id = repo.git.commit(message, repo.cancel).await?;
     // The commit exists: nothing after this may report a failure.
     let files = repo.git.commit_files(&id, repo.cancel).await.ok();
@@ -981,6 +1032,7 @@ async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answ
             detached,
             truncated: files.as_ref().is_some_and(|f| f.truncated),
             files: files.map(|f| f.files),
+            suspects,
         },
         |c| {
             let mut out = format!("Committed {}", c.id);
@@ -992,6 +1044,11 @@ async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answ
             for f in c.files.iter().flatten() {
                 let _ = write!(out, "\n{} {}", f.status, clean(&f.path));
             }
+            write_suspects(
+                &mut out,
+                c.suspects.as_deref(),
+                "Do not push it if that is so: once pushed, it must be replaced, not only deleted.",
+            );
             out
         },
     ))
