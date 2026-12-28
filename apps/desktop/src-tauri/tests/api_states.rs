@@ -583,7 +583,11 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
     repo.git(&["init", "-q", "inner"]);
     repo.write("inner/a.txt", b"x\n");
     assert_eq!(
-        kind(changes::stage(&state, state.current_generation(), vec!["inner".into()]).await),
+        kind(
+            changes::stage(&state, state.current_generation(), vec!["inner".into()])
+                .await
+                .map(|_| ())
+        ),
         "nested_repository"
     );
 

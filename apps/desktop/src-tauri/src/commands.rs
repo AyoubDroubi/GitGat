@@ -900,7 +900,7 @@ mod tests {
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 10] = [
+        const NONE: [&str; 11] = [
             "open_repo",
             "start_warning",
             "recent_repos",
@@ -921,6 +921,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 56);
+        assert_eq!(seen, 102);
     }
 }

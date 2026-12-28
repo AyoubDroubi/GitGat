@@ -528,6 +528,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             head_oid: None,
             index_oid: Some("abc".into()),
             worktree_stamp: Some("1:2".into()),
+            level: None,
         }],
         lockability: changes::LockabilityState::Ok,
         unfinished: None,
@@ -543,7 +544,8 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             "entries": [{
                 "path": "a.txt", "staged": "A", "unstaged": null,
                 "conflicted": false, "renamedFrom": null, "lockable": false,
-                "headOid": null, "indexOid": "abc", "worktreeStamp": "1:2"
+                "headOid": null, "indexOid": "abc", "worktreeStamp": "1:2",
+                "level": null
             }],
             "lockability": {"state": "ok"},
             "unfinished": null,
