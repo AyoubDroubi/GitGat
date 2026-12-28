@@ -51,4 +51,13 @@ describe("Git LFS is not set up", () => {
     expect(view.getByRole("alert")).toBeTruthy();
     expect((view.getByRole("button", { name: "Set it up" }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it("reads the state again also after an error: the filter may be there by then", async () => {
+    const view = await opened("no-lfs");
+    failMock("set_up_lfs", { kind: "process", message: "This repository has a pre-push hook of its own" });
+    mockCalls.length = 0;
+    await fireEvent.click(view.getByRole("button", { name: "Set it up" }));
+    await waitFor(() => expect(mockCalls.some((c) => c.command === "get_status")).toBe(true));
+    expect(toasts.items.at(-1)?.message).toContain("pre-push hook");
+  });
 });

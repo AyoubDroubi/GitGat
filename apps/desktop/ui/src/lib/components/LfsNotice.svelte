@@ -12,9 +12,12 @@
     const here = repo.here();
     try {
       await api.setUpLfs();
-      if (here.isOpen()) await changes.refresh();
     } catch (e) {
       here.failed(e);
+    }
+    try {
+      // Also after an error: LFS may be set up all the same, beside a hook that it left alone.
+      if (here.isOpen()) await changes.refresh();
     } finally {
       busy = false;
     }
