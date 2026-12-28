@@ -12,6 +12,7 @@ mod config;
 mod diff;
 mod discarded;
 mod error;
+mod get_back;
 mod history;
 mod ignore;
 mod kind;
@@ -39,6 +40,7 @@ pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use discarded::{Discarded, Kept};
 pub use error::GitError;
+pub use get_back::KeptCommit;
 pub use history::{
     CommitSummary, commit_body, commit_summaries, commit_summary, find_commit, head_oid, history,
     history_from,

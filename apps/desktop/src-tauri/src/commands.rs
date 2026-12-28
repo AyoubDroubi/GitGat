@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use barrage_git::{CommitFiles, Discarded, FileDiff, Kept, Replaced, Side, Versions};
+use barrage_git::{CommitFiles, Discarded, FileDiff, Kept, KeptCommit, Replaced, Side, Versions};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -290,6 +290,23 @@ pub async fn fetch(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError
 #[tauri::command]
 pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     branches::pull(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn kept_commits(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<KeptCommit>, ApiError> {
+    branches::kept_commits(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn get_commit_back(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<String, ApiError> {
+    branches::get_commit_back(&state, repo, &id).await
 }
 
 #[tauri::command]

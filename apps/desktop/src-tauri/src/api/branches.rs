@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use barrage_core::RepoPath;
 use barrage_git::{
-    GitError,
+    GitError, KeptCommit,
     OperationSlot::{Network, Worktree},
     Side, Versions,
 };
@@ -180,6 +180,20 @@ pub async fn delete(state: &AppState, repo: u64, name: &str) -> Result<(), ApiEr
     let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
     let result = repo.git.delete_branch(name, &repo.cancel).await;
     record(state, &repo, "delete_branch", name, &result).await;
+    Ok(result?)
+}
+
+/// Deleted branches and commits that were taken back, the latest first.
+pub async fn kept_commits(state: &AppState, repo: u64) -> Result<Vec<KeptCommit>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.kept_commits(&repo.cancel).await?)
+}
+
+/// Brings one of them back as a branch, and returns the name of it.
+pub async fn get_commit_back(state: &AppState, repo: u64, id: &str) -> Result<String, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
+    let result = repo.git.get_commit_back(id, &repo.cancel).await;
+    record(state, &repo, "get_back", id, &result).await;
     Ok(result?)
 }
 

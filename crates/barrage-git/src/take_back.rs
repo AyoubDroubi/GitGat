@@ -98,8 +98,14 @@ impl GitCli {
             .writing_command()
             .args(["update-ref", "-m", "barrage: undo the last commit"])
             .args(["HEAD", &commit.parents[0], id]);
-        self.interruptible("undo", self.run_ok(spec, "git update-ref", cancel))
-            .await?;
+        let kept = self.remember(None, id, cancel).await?;
+        let undone = self
+            .interruptible("undo", self.run_ok(spec, "git update-ref", cancel))
+            .await;
+        if let Err(e) = undone {
+            self.forget_ref(&kept, cancel).await;
+            return Err(e);
+        }
         let message = format!("{}\n\n{body}", commit.summary);
         Ok(Undone {
             message: message.trim_end().to_owned(),

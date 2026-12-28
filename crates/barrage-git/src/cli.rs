@@ -1199,7 +1199,8 @@ impl GitCli {
         ))
     }
 
-    /// Deletes a fully merged branch (`git branch -d`; never `-D`).
+    /// Deletes a fully merged branch (`git branch -d`; never `-D`). It can be
+    /// brought back with [`Self::get_commit_back`].
     pub async fn delete_branch(
         &self,
         name: &str,
@@ -1211,13 +1212,24 @@ impl GitCli {
             self.require_own_file(&names, name, cancel).await?;
             self.require_not_checked_out(name, false, cancel).await?;
         }
-        self.run_ok(
-            self.writing_command().args(["branch", "-d"]).arg(name),
-            "git branch -d",
-            cancel,
-        )
-        .await?;
-        Ok(())
+        let tip = self
+            .commit_of(&format!("refs/heads/{name}"), cancel)
+            .await?;
+        let kept = match &tip {
+            Some(tip) => Some(self.remember(Some(name), tip, cancel).await?),
+            None => None,
+        };
+        let deleted = self
+            .run_ok(
+                self.writing_command().args(["branch", "-d"]).arg(name),
+                "git branch -d",
+                cancel,
+            )
+            .await;
+        if let (Err(_), Some(kept)) = (&deleted, &kept) {
+            self.forget_ref(kept, cancel).await;
+        }
+        deleted.map(|_| ())
     }
 
     pub async fn fetch(&self, cancel: &CancellationToken) -> Result<(), GitError> {

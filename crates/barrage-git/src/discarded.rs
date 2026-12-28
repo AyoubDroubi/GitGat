@@ -23,7 +23,7 @@ use crate::{GitCli, GitError, GitErrorKind, update::name_files};
 const FOLDER: &str = "barrage-discarded";
 const LIST: &str = "list";
 const HEADER: &str = "barrage discarded 1";
-const KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub(crate) const KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// For everything but the latest discard, which is kept whatever its size.
 const KEPT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 

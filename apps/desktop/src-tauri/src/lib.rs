@@ -80,6 +80,8 @@ pub fn run() {
             commands::delete_branch,
             commands::fetch,
             commands::pull,
+            commands::kept_commits,
+            commands::get_commit_back,
             commands::pull_choosing,
             commands::combine_preview,
             commands::combine_versions,
