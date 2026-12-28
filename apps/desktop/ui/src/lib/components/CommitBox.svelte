@@ -11,6 +11,7 @@
     oncommit,
     status,
     draft = new Draft(),
+    finish = null,
   }: {
     stagedCount: number;
     branch: string | null;
@@ -23,16 +24,19 @@
     status?: Snippet;
     /** The text so far. It outlives this component. */
     draft?: Draft;
+    /** The commit finishes something: the words of the button. It needs no staged file. */
+    finish?: string | null;
   } = $props();
 
   let summaryInput: HTMLInputElement | undefined = $state();
   let descriptionInput: HTMLTextAreaElement | undefined = $state();
 
-  const canCommit = $derived(stagedCount > 0 && draft.summary.trim().length > 0 && !busy && !blocked);
-  const label = $derived(commitLabel(stagedCount, branch));
+  const something = $derived(stagedCount > 0 || finish !== null);
+  const canCommit = $derived(something && draft.summary.trim().length > 0 && !busy && !blocked);
+  const label = $derived(finish ?? commitLabel(stagedCount, branch));
 
   async function submit() {
-    if (stagedCount === 0 || busy || blocked) return;
+    if (!something || busy || blocked) return;
     // Another repository may be open when the answer comes.
     const sent = draft;
     if (!sent.summary.trim()) {

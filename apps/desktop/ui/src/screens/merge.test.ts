@@ -1,0 +1,128 @@
+import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
+import { beforeEach, describe, expect, it } from "vitest";
+import { MOCK_ROOT, failMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
+import type { MockGitCase } from "../lib/mock";
+import { changes } from "../lib/stores/changes.svelte";
+import { drafts } from "../lib/stores/drafts.svelte";
+import { repo } from "../lib/stores/repo.svelte";
+import { toasts } from "../lib/stores/toast.svelte";
+import Changes from "./Changes.svelte";
+
+const INI = "Config/DefaultGame.ini";
+const MAP = "Content/Maps/L_Forest.umap";
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+const sent = (command: string) => mockCalls.filter((c) => c.command === command).map((c) => c.args);
+
+async function openIn(which: MockGitCase) {
+  resetMock();
+  toasts.clear();
+  drafts.clear();
+  changes.filter = "";
+  mockGitCase(which);
+  await repo.open(MOCK_ROOT);
+  await changes.refresh();
+  const view = render(Changes);
+  const pane = () => view.getByRole("region", { name: "Diff" });
+  const show = async (path: string) => {
+    changes.select({ path, side: "unstaged" });
+    await waitFor(() => expect(text(pane())).toContain("feature/hero-level"));
+  };
+  return { view, pane, show, notice: () => view.queryByRole("status", { name: "Unfinished merge" }) };
+}
+
+describe("a merge that is not finished", () => {
+  let screen: Awaited<ReturnType<typeof openIn>>;
+  beforeEach(async () => (screen = await openIn("merge")));
+
+  it("is said above the list, and nothing can be committed yet", () => {
+    expect(text(screen.notice())).toContain("A merge is not finished. 2 files still have a conflict.");
+    const go = screen.view.getByRole("button", { name: /Finish merge/ }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    expect(go.title).toBe("Solve the conflicts first");
+  });
+
+  it("shows whose the two versions are, and takes the one that is chosen", async () => {
+    await screen.show(MAP);
+    const pane = within(screen.pane());
+    expect(text(screen.pane())).toContain("Choose the version that stays");
+    expect(text(screen.pane())).toContain("Omar Saleh");
+    expect(pane.queryByRole("button", { name: /Mark as resolved/ })).toBeNull();
+    await fireEvent.click(pane.getByRole("button", { name: "Keep origin/main" }));
+    await waitFor(() => expect(sent("take_version")).toHaveLength(1));
+    expect(sent("take_version")[0]).toMatchObject({ path: MAP, side: "theirs" });
+    await waitFor(() => expect(text(screen.notice())).toContain("1 file still has a conflict."));
+  });
+
+  it("offers a text file to be solved by hand as well", async () => {
+    await screen.show(INI);
+    const pane = within(screen.pane());
+    expect(pane.getByRole("button", { name: "Mark as resolved…" })).toBeTruthy();
+    expect(pane.getByRole("button", { name: "Keep feature/hero-level" })).toBeTruthy();
+  });
+
+  it("asks to keep or delete a file that one side deleted", async () => {
+    screen.view.unmount();
+    screen = await openIn("merge-deleted");
+    await screen.show(MAP);
+    expect(text(screen.pane())).toContain("Keep this file or delete it?");
+    await fireEvent.click(within(screen.pane()).getByRole("button", { name: "Delete the file" }));
+    await waitFor(() => expect(sent("take_version")[0]).toMatchObject({ path: MAP, side: "theirs" }));
+  });
+
+  it("is finished with the message of git, also when all of mine stayed", async () => {
+    drafts.of(MOCK_ROOT).summary = "my own next commit";
+    drafts.of(MOCK_ROOT).typed();
+    await changes.unstage(changes.staged.map((e) => e.path));
+    for (const path of [MAP, INI]) await changes.takeVersion(path, "mine");
+    await waitFor(() => expect(text(screen.notice())).toContain("No conflict is left."));
+    const summary = screen.view.getByLabelText("Summary") as HTMLInputElement;
+    expect(summary.value).toBe("Merge origin/main into feature/hero-level");
+    const go = screen.view.getByRole("button", { name: /Finish merge/ }) as HTMLButtonElement;
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await fireEvent.click(go);
+    await waitFor(() => expect(screen.notice()).toBeNull());
+    expect(sent("commit")[0].message).toBe("Merge origin/main into feature/hero-level");
+    // What the person had typed before waits for its own commit.
+    await waitFor(() =>
+      expect((screen.view.getByLabelText("Summary") as HTMLInputElement).value).toBe("my own next commit"),
+    );
+  });
+
+  it("lets a choice be changed, also for a file that is not in the list any more", async () => {
+    await changes.takeVersion(MAP, "mine");
+    const again = await waitFor(() => within(screen.notice()!).getByRole("button", { name: "Choose again" }));
+    await fireEvent.click(again);
+    await waitFor(() => expect(text(screen.pane())).toContain("Choose the version that stays"));
+    await fireEvent.click(await within(screen.pane()).findByRole("button", { name: "Keep origin/main" }));
+    await waitFor(() => expect(sent("take_version")).toHaveLength(2));
+  });
+
+  it("is aborted only after a question", async () => {
+    await fireEvent.click(within(screen.notice()!).getByRole("button", { name: "Abort merge…" }));
+    const dialog = within(screen.view.container.querySelector<HTMLElement>("dialog.abort[open]")!);
+    expect(dialog.getByText(/Choices you made for conflicts are lost/)).toBeTruthy();
+    expect(sent("abort_merge")).toEqual([]);
+    await fireEvent.click(dialog.getByRole("button", { name: "Abort merge" }));
+    await waitFor(() => expect(screen.notice()).toBeNull());
+  });
+
+  it("stays when aborting would throw a file away, and says which", async () => {
+    failMock("abort_merge", { kind: "would_overwrite", message: "`own.txt` is staged and not part of the merge" });
+    await changes.abortMerge();
+    expect(screen.notice()).toBeTruthy();
+    expect(toasts.items.map((t) => t.message).join()).toContain("own.txt");
+  });
+});
+
+describe("a rebase from another program", () => {
+  it("is named, without a choice of a side", async () => {
+    const { view } = await openIn("rebase");
+    const notice = view.getByRole("status", { name: "Unfinished rebase" });
+    expect(text(notice)).toContain("A rebase was started in another program. Finish or abort it there.");
+    expect(within(notice).queryByRole("button")).toBeNull();
+    changes.select({ path: INI, side: "unstaged" });
+    await waitFor(() => expect(text(view.getByRole("region", { name: "Diff" }))).toContain("This file has a conflict"));
+    expect(view.queryByRole("button", { name: /^Keep/ })).toBeNull();
+    expect(sent("merge_versions")).toEqual([]);
+  });
+});

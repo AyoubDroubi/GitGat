@@ -257,8 +257,11 @@ describe("Changes screen", () => {
     await fireEvent.click(getByRole("button", { name: /DefaultEngine\.ini/ }));
     await waitFor(() => expect(getByRole("button", { name: "Discard" })).toBeTruthy());
     await fireEvent.click(getByRole("button", { name: "Discard" }));
-    const dialog = container.querySelector("dialog");
-    expect(dialog?.hasAttribute("open")).toBe(true);
+    const dialog = await waitFor(() => {
+      const open = container.querySelector("dialog[open]");
+      expect(open).toBeTruthy();
+      return open;
+    });
     expect(dialog?.textContent).toContain("Config/DefaultEngine.ini");
     expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
   });

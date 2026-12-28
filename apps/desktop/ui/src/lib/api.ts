@@ -36,6 +36,7 @@ import type {
   StatusView,
   ToolVersions,
   TypedMessage,
+  MergeVersions,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -145,6 +146,11 @@ export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths",
 export const discardPaths = (paths: string[]) => callRepo<DiscardResult>("discard_paths", { paths });
 /** Returns the files that changed since, which are left as they are. */
 export const undoDiscard = (id: string) => callRepo<string[]>("undo_discard", { id });
+/** The two versions of a file with a conflict. */
+export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
+/** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */
+export const takeVersion = (path: string, side: "mine" | "theirs") => callRepo<null>("take_version", { path, side });
+export const abortMerge = () => callRepo<null>("abort_merge");
 /** Resolves with the new 40-char commit id. */
 /** Rejects with `left_over_staged` when it would contain left-over files, unless `withLeftOver`. */
 export const commit = (message: string, withLeftOver = false) => callRepo<string>("commit", { message, withLeftOver });

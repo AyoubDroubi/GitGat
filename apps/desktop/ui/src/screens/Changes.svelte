@@ -2,7 +2,7 @@
   import { firstClick } from "../lib/clicks";
   import { tick, untrack } from "svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
-  import { drafts } from "../lib/stores/drafts.svelte";
+  import { Draft, drafts } from "../lib/stores/drafts.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
@@ -14,6 +14,8 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LfsNotice from "../lib/components/LfsNotice.svelte";
+  import MergeNotice from "../lib/components/MergeNotice.svelte";
+  import ConflictPane from "../lib/components/ConflictPane.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { copyKey, copyPath, copyPaths, pathItems } from "../lib/copy";
   import { splitPath } from "../lib/format";
@@ -371,6 +373,23 @@
     hide(commitDialog);
   }
 
+  const merge = $derived(changes.view?.merging?.what === "merge" ? changes.view.merging : null);
+  /** The message of the merge: what the person had typed before is for another commit. */
+  const mergeDraft = new Draft();
+  const mergeMessage = $derived(merge?.message ?? null);
+  $effect(() => {
+    const [summary = "", ...rest] = (mergeMessage ?? "").split("\n");
+    untrack(() => {
+      mergeDraft.summary = summary;
+      mergeDraft.description = rest.join("\n").trim();
+    });
+  });
+  // Another file was chosen in the list: the card goes.
+  $effect(() => {
+    void changes.selected;
+    untrack(() => (changes.choosing = null));
+  });
+
   /** Staging a file with a conflict tells git that it is solved: never without asking. */
   async function askResolve(entry: ChangeEntry) {
     resolving = entry;
@@ -498,6 +517,7 @@
         <div class="notices">
           <LfsNotice />
           <LockabilityBanner {lockability} />
+          <MergeNotice />
           <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
         </div>
 
@@ -598,11 +618,12 @@
         {/if}
 
         <CommitBox
-          draft={drafts.of(repo.summary?.root ?? "")}
+          draft={merge ? mergeDraft : drafts.of(repo.summary?.root ?? "")}
+          finish={merge ? "Finish merge" : null}
           stagedCount={changes.stagedTotal}
           branch={repo.summary.branch}
           busy={changes.committing}
-          blocked={changes.gitLocked ? LOCKED : null}
+          blocked={changes.gitLocked ? LOCKED : merge && changes.openConflicts > 0 ? "Solve the conflicts first" : null}
           oncommit={commit}
         >
           {#snippet status()}
@@ -672,22 +693,32 @@
       />
 
       {#snippet conflict()}
-        <div class="conflict-card" tabindex="-1" data-focus-target>
+        {#if merge && selectedEntry}
+          {@render versions(selectedEntry.path)}
+        {:else}<div class="conflict-card" tabindex="-1" data-focus-target>
           <Icon name="alert" size={20} />
           <div class="conflict-text">
             <strong>This file has a conflict</strong>
             <span>
-              {isAsset(selectedEntry?.path)
+              {changes.view?.merging
+                ? "Finish what is open in the program that started it. Gate offers no choice here: in a rebase, “mine” and “theirs” change places."
+                : isAsset(selectedEntry?.path)
                 ? "It was changed on both sides, and an Unreal asset can't be merged. Put the version you want to keep in the folder, then mark it as resolved."
                 : "It was changed on both sides. Open it in an editor, choose what stays, save it, then mark it as resolved."}
             </span>
           </div>
-        </div>
+        </div>{/if}
+      {/snippet}
+
+      {#snippet versions(path: string)}
+        <ConflictPane {path} asset={isAsset(path)} mine={repo.summary?.branch ?? "This commit"} theirs={merge?.theirs ?? ""} />
       {/snippet}
 
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <section class="diff-pane" aria-label="Diff" onkeydown={onDiffKeydown}>
-        {#if changes.several.length > 0}
+        {#if merge && changes.choosing}
+          {@render versions(changes.choosing)}
+        {:else if changes.several.length > 0}
           <div class="several">
             <h2>{changes.several.length} files selected</h2>
             <p>
@@ -731,6 +762,14 @@
             instead={selectedEntry?.conflicted ? conflict : undefined}
           >
             {#snippet actions()}
+              {#if merge && selectedEntry && merge.solved.includes(selectedEntry.path)}
+                <button
+                  type="button"
+                  class="action"
+                  disabled={changes.busy || changes.gitLocked}
+                  onclick={() => selectedEntry && (changes.choosing = selectedEntry.path)}>Choose again</button
+                >
+              {/if}
               {#if changes.selected?.side === "staged"}
                 <button
                   type="button"
@@ -739,7 +778,9 @@
                   onclick={() => changes.selected && void changes.unstage([changes.selected.path])}>Unstage file</button
                 >
               {:else}
-                {#if selectedEntry?.conflicted}
+                {#if selectedEntry?.conflicted && merge && isAsset(selectedEntry.path)}
+                  <!-- One of the two versions: the card has the buttons. -->
+                {:else if selectedEntry?.conflicted}
                   <button
                     type="button"
                     class="action"

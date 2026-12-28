@@ -46,6 +46,10 @@ class ChangesStore {
   /** Stage/unstage/discard in flight. */
   busy = $state(false);
   committing = $state(false);
+  /** A solved conflict whose two versions are shown again. */
+  choosing = $state<string | null>(null);
+  /** Files with a conflict, whatever the filter shows. */
+  openConflicts = $derived((this.view?.entries ?? []).filter((e) => e.conflicted).length);
   private suspected = $state<Suspect[]>([]);
   /** Staged contents that the person said hold no password. */
   private fine = $state<string[]>([]);
@@ -140,6 +144,7 @@ class ChangesStore {
   reset(): void {
     toasts.dismissLeftFiles();
     toasts.dropUndo();
+    this.choosing = null;
     this.view = null;
     this.suspected = [];
     this.searched = "";
@@ -520,6 +525,18 @@ class ChangesStore {
       if (left.length === 1) toasts.info("Left 1 file as it is: it changed after the discard.");
       else if (left.length > 1) toasts.info(`Left ${left.length} files as they are: they changed after the discard.`);
     });
+  }
+
+  takeVersion(path: string, side: "mine" | "theirs"): Promise<void> {
+    return this.mutate(async () => {
+      await api.takeVersion(path, side);
+      if (this.choosing === path) this.choosing = null;
+    });
+  }
+
+  abortMerge(): Promise<void> {
+    this.choosing = null;
+    return this.mutate(() => api.abortMerge());
   }
 
   /** Restores left-over files; the backend keeps any that changed since. */

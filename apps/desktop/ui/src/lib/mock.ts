@@ -35,6 +35,8 @@ import type {
   ToolVersions,
   SuggestOptions,
   TypedMessage,
+  MergeVersions,
+  Merging,
 } from "./types";
 import { licenceOf, gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
 
@@ -439,6 +441,7 @@ export function resetMock(): void {
   failures.clear();
   assetsCase = null;
   gitCase = null;
+  merging = null;
   assetsLoaded = null;
   networks.clear();
 }
@@ -722,6 +725,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       unfinished: clone(leftOverOf(r)),
       unfinishedError:
         currentGitCase() === "unfinished-unknown" ? "git diff-tree failed: bad object 1f0c3a7" : null,
+      merging: clone(merging),
     };
     return view;
   },
@@ -815,6 +819,35 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return [];
   },
 
+  merge_versions(args) {
+    repoOrFail();
+    const isMap = /\.umap$/.test(str(args, "path"));
+    const day = 86_400;
+    const now = Math.floor(Date.now() / 1000);
+    const gone = currentGitCase() === "merge-deleted" && isMap;
+    return {
+      mine: { size: isMap ? 50_541_363 : 2_150, authorName: "Ayoub Aldroubi", time: now - 3 * 3600 },
+      theirs: { size: gone ? null : isMap ? 50_226_790 : 2_048, authorName: "Omar Saleh", time: now - 4 * day },
+    } satisfies MergeVersions;
+  },
+
+  take_version(args) {
+    const r = repoOrFail();
+    const path = str(args, "path");
+    if (!merging) fail("invalid_input", "no merge is open here");
+    r.entries = r.entries.filter((e) => e.path !== path);
+    if (args.side === "theirs") r.entries.push(entry(path, "M", null, false));
+    if (!merging!.solved.includes(path)) merging!.solved.push(path);
+    return null;
+  },
+
+  abort_merge() {
+    const r = repoOrFail();
+    r.entries = r.entries.filter((e) => !e.conflicted && !merging?.solved.includes(e.path));
+    merging = null;
+    return null;
+  },
+
   restore_left_over(args) {
     const r = repoOrFail();
     const files = leftOverOf(r)?.files ?? [];
@@ -837,7 +870,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       );
     }
     if (!message.trim()) fail("invalid_input", "commit message is empty");
-    if (!r.entries.some((e) => e.staged)) fail("process", "nothing to commit");
+    if (!merging && !r.entries.some((e) => e.staged)) fail("process", "nothing to commit");
+    merging = null;
     const committed: CommitFile[] = r.entries
       .filter((e) => e.staged)
       .map((e) => ({ path: e.path, status: e.staged as CommitFile["status"], renamedFrom: e.renamedFrom }));
@@ -1327,6 +1361,9 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
  * - `detached-commits`: the same with a commit that is on no branch (Switch);
  * - `new`: a branch without a commit;
  * - `conflicts`: two files with conflicts (Stage all);
+ * - `merge`: the same two in a merge that is not finished (choose, abort, finish);
+ * - `merge-deleted`: the same, and the server deleted the map;
+ * - `rebase`: the same in a rebase from another program;
  * - `switch-in-use`: every switch leaves files that another program holds open;
  * - `pull-in-use`: a pull stops half way, and once more until its files are gone;
  * - `switch-stopped`: a switch stopped earlier; its files lie beside own changes,
@@ -1347,6 +1384,9 @@ export type MockGitCase =
   | "detached-commits"
   | "new"
   | "conflicts"
+  | "merge"
+  | "merge-deleted"
+  | "rebase"
   | "switch-in-use"
   | "pull-in-use"
   | "switch-stopped"
@@ -1358,6 +1398,7 @@ export type MockGitCase =
 
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
+let merging: Merging | null = null;
 let lfsSetUp = false;
 
 /** Chooses the state the game fixture opens in next (tests). */
@@ -1413,7 +1454,12 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
       head.ahead = 0;
       head.behind = 2;
     }
-  } else if (which === "conflicts") {
+  } else if (which === "conflicts" || which === "merge" || which === "merge-deleted" || which === "rebase") {
+    if (which !== "conflicts") {
+      const what = which === "rebase" ? "rebase" : "merge";
+      const message = "Merge origin/main into feature/hero-level";
+      merging = what === "merge" ? { what, theirs: "origin/main", message, solved: [] } : { what, theirs: "", message: "", solved: [] };
+    }
     const conflict = { conflicted: true, headOid: null, indexOid: null };
     const files = [
       entry("Config/DefaultGame.ini", null, null, false, conflict),

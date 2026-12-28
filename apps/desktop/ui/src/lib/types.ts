@@ -67,6 +67,28 @@ export interface DiscardResult {
   failed: ApiErrorData | null;
 }
 
+/** A merge with conflicts, or what another program began. */
+export interface Merging {
+  what: "merge" | "rebase" | "cherry_pick" | "revert";
+  /** The branch or commit that comes in; empty except in a merge. */
+  theirs: string;
+  message: string;
+  /** Conflicts that are solved: another choice is still possible. */
+  solved: string[];
+}
+
+export interface FileVersion {
+  /** null: this side deleted the file. */
+  size: number | null;
+  authorName: string;
+  time: number;
+}
+
+export interface MergeVersions {
+  mine: FileVersion;
+  theirs: FileVersion;
+}
+
 /** A staged version that staging again replaced. Only handed back, for Undo. */
 export interface Replaced {
   path: string;
@@ -150,6 +172,7 @@ export interface StatusView {
   unfinished: Unfinished | null;
   /** Why that could not be told. */
   unfinishedError: string | null;
+  merging: Merging | null;
 }
 
 // ---- barrage-git diff.rs -------------------------------------------------
