@@ -510,9 +510,7 @@ pub async fn ignore_folders(
         .map(|c| c.path)
         .filter(|path| folders.iter().any(|f| path.as_str().starts_with(f)))
         .collect();
-    if !staged.is_empty() {
-        repo.git.unstage(&staged, &repo.cancel).await?;
-    }
+    // The rule first: when it cannot be written, the commit stays as it is.
     let (file, wanted) = (rules_file(&repo, false), rules.clone());
     let result = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &wanted))
         .await
@@ -523,6 +521,23 @@ pub async fn ignore_folders(
         .map_or_else(|e| e.kind.clone(), |_| "ok".into());
     journal(state, &repo, "ignore", rules_name(false).into(), outcome).await;
     let added = result?;
+    if !staged.is_empty()
+        && let Err(e) = repo.git.unstage(&staged, &repo.cancel).await
+    {
+        let (file, text) = (rules_file(&repo, false), added.text);
+        // Its own failure leaves a rule that does nothing to a staged file.
+        let _ = tokio::task::spawn_blocking(move || {
+            standard::undo_ignore_in(
+                &file,
+                &AddedRules {
+                    text,
+                    created: added.created,
+                },
+            )
+        })
+        .await;
+        return Err(e.into());
+    }
     Ok(IgnoredView {
         rules,
         added: added.text,

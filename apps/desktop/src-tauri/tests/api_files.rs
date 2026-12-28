@@ -411,6 +411,30 @@ async fn staged_folders_of_unreal_leave_the_commit_and_are_ignored() {
 }
 
 #[tokio::test]
+async fn folders_stay_in_the_commit_when_the_rule_or_git_fails() {
+    let (repo, state, id) = opened().await;
+    repo.git(&["add", "-A"]);
+    let staged = || repo.git(&["diff", "--cached", "--name-only"]);
+    let before = staged();
+    assert!(before.contains("Game/Saved/new.log"));
+    let rules = repo.work.path().join(".gitignore");
+    // A folder has the name: the rule cannot be written.
+    std::fs::create_dir(&rules).unwrap();
+    let error = files::ignore_folders(&state, id, &["Game/Saved/".into()]).await;
+    assert!(error.is_err());
+    assert_eq!(staged(), before);
+    std::fs::remove_dir(&rules).unwrap();
+    // Git cannot write its index: the rule goes again.
+    let lock = repo.work.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let error = files::ignore_folders(&state, id, &["Game/Saved/".into()]).await;
+    assert!(error.is_err());
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(staged(), before);
+    assert!(!rules.exists());
+}
+
+#[tokio::test]
 async fn an_unreal_project_without_rules_is_told_once_it_has_generated_files() {
     let (repo, state, id) = opened().await;
     // Only the new file counts: the old one is in git already.
