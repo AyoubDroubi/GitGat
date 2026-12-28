@@ -11,7 +11,8 @@ use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CommitSummary, GitCli, GitError, GitErrorKind, history, merging::Side, update::name_files,
+    CommitSummary, GitCli, GitError, GitErrorKind, history, merging::Side, tree::names_in,
+    update::name_files,
 };
 
 /// An index beside the real one, for a tree with chosen versions.
@@ -66,13 +67,6 @@ struct Plan {
 /// The folders that `path` is in.
 fn folders(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(end, _)| &path[..end])
-}
-
-fn names(stdout: &[u8]) -> BTreeSet<String> {
-    String::from_utf8_lossy(stdout)
-        .split_terminator('\0')
-        .map(str::to_owned)
-        .collect()
 }
 
 impl GitCli {
@@ -454,6 +448,10 @@ impl GitCli {
             )
             .await?;
         let text = String::from_utf8_lossy(&out.stdout);
+        // A file that is missing in the list would be deleted in the merge.
+        if out.truncated || !(text.is_empty() || text.ends_with('\0')) {
+            return Err(GitError::Parse("truncated ls-tree output".to_owned()));
+        }
         // `<mode> <type> <id>\t<path>`
         let there: HashMap<&str, (&str, &str)> = text
             .split_terminator('\0')
@@ -520,7 +518,7 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        let all = names(&out.stdout);
+        let all = names_in(&out, "ls-tree")?;
         // Also a file that goes: removing it would take the other one along.
         let changing: HashMap<String, &String> =
             files.iter().map(|f| (f.to_lowercase(), f)).collect();
@@ -569,7 +567,7 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        Ok(names(&out.stdout))
+        names_in(&out, "diff-tree")
     }
 
     /// The merged files as a tree, or the paths that cannot be merged. Writes
@@ -594,6 +592,11 @@ impl GitCli {
             ])
             .timeout(self.read_limit);
         let out = run(spec, cancel).await?;
+        if out.truncated {
+            return Err(GitError::Parse(
+                "truncated git merge-tree output".to_owned(),
+            ));
+        }
         if out.code == 1 {
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             let paths: BTreeSet<String> = text

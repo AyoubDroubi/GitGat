@@ -9,7 +9,10 @@ use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Discarded, GitCli, GitError, GitErrorKind, cli::refuse_conflicts, update::name_files};
+use crate::{
+    Discarded, GitCli, GitError, GitErrorKind, cli::refuse_conflicts, tree::names_in,
+    update::name_files,
+};
 
 /// What a switch does with changes to files that Git holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +56,6 @@ fn parse_entry(text: &str) -> (Option<String>, String) {
         Some((branch, words)) => (Some(branch.to_owned()), words.to_owned()),
         None => (None, text.to_owned()),
     }
-}
-
-fn names(list: &[u8]) -> BTreeSet<String> {
-    String::from_utf8_lossy(list)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// What a switch took out of the folder, to put it back when it fails.
@@ -210,6 +205,11 @@ impl GitCli {
                 cancel,
             )
             .await?;
+        if out.truncated {
+            return Err(GitError::Parse(
+                "truncated git stash list output".to_owned(),
+            ));
+        }
         let mut asides = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut parts = line.splitn(4, '\0');
@@ -249,7 +249,7 @@ impl GitCli {
             .args(["--no-optional-locks", "diff-tree", "-r", "-z"])
             .args(["--name-only", "--no-renames", old, new]);
         let out = self.run_ok(spec, "git diff-tree", cancel).await?;
-        Ok(names(&out.stdout))
+        names_in(&out, "diff-tree")
     }
 
     /// The new files of an entry lie in a commit of their own.
@@ -263,7 +263,7 @@ impl GitCli {
             .args(["--no-optional-locks", "ls-tree", "-r", "-z", "--name-only"])
             .arg(format!("{id}^3"));
         let out = self.run_ok(spec, "git ls-tree", cancel).await?;
-        Ok(names(&out.stdout))
+        names_in(&out, "ls-tree")
     }
 
     /// Puts work that waits back into the folder, staged as it was, and takes it
@@ -323,6 +323,11 @@ impl GitCli {
             cancel,
         )
         .await?;
+        if trial.truncated {
+            return Err(GitError::Parse(
+                "truncated git merge-tree output".to_owned(),
+            ));
+        }
         if trial.code == 1 {
             let text = String::from_utf8_lossy(&trial.stdout).into_owned();
             let files: Vec<&str> = text.split('\0').skip(1).filter(|p| !p.is_empty()).collect();

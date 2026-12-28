@@ -57,6 +57,18 @@ fn records<'a>(
     Ok(body.split(|b| *b == 0).filter(|r| !r.is_empty()))
 }
 
+/// The names of a `-z` listing. A list that breaks off is an error: what is
+/// missing in it would count as deleted, or as free of conflicts.
+pub(crate) fn names_in(
+    out: &barrage_process::Output,
+    what: &str,
+) -> Result<std::collections::BTreeSet<String>, GitError> {
+    let names = records(&out.stdout, out.truncated, what)?;
+    Ok(names
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect())
+}
+
 /// The path exactly as git names it. For one that is not UTF-8, or that
 /// `RepoPath` would rewrite (a backslash in the name) or refuse, the name to
 /// show: rewriting it would name another file.

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Discarded, GitCli, GitError, GitErrorKind,
     cli::{refuse_conflicts, size_in_pointer},
+    tree::names_in,
     update::name_files,
 };
 
@@ -329,11 +330,7 @@ impl GitCli {
                 .args(["--no-optional-locks", "diff-index", "--cached", "-z"])
                 .args(["--name-only", "--no-renames", &made]);
             let index = self.run_ok(index, "git diff-index", cancel).await?;
-            let edited = String::from_utf8_lossy(&index.stdout)
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let edited = names_in(&index, "diff-index")?;
             let files = self.changed_between("HEAD", &made, cancel).await?;
             (files, edited)
         };
