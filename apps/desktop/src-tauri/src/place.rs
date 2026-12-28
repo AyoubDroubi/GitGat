@@ -2,7 +2,7 @@
 
 use barrage_store::Store;
 use serde::{Deserialize, Serialize};
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow, Window};
+use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, Window};
 
 /// Not one of the settings that the page may read or write.
 const KEY: &str = "window";
@@ -21,7 +21,7 @@ pub struct Place {
 }
 
 /// A monitor: its corner and its size.
-type Screen = (i32, i32, u32, u32);
+pub type Screen = (i32, i32, u32, u32);
 
 impl Place {
     /// Whether the window can be seen and moved there. A monitor may be gone
@@ -40,14 +40,37 @@ impl Place {
 }
 
 /// What to keep for a window that is at `now`. The size of a maximized one is
-/// that of the monitor, so the size it had before stays.
-fn to_keep(now: Place, before: Option<Place>) -> Place {
-    match before {
-        Some(before) if now.maximized => Place {
-            maximized: true,
-            ..before
-        },
-        _ => now,
+/// that of the monitor, so the size it had before stays, on the monitor where
+/// it is now.
+fn to_keep(now: Place, before: Option<Place>, screens: &[Screen]) -> Place {
+    let Some(before) = before.filter(|_| now.maximized) else {
+        return now;
+    };
+    let kept = Place {
+        maximized: true,
+        ..before
+    };
+    let middle = (
+        i64::from(now.x) + i64::from(now.width) / 2,
+        i64::from(now.y) + i64::from(now.height) / 2,
+    );
+    let here = screens.iter().find(|&&(x, y, width, height)| {
+        let (left, top) = (i64::from(x), i64::from(y));
+        (left..left + i64::from(width)).contains(&middle.0)
+            && (top..top + i64::from(height)).contains(&middle.1)
+    });
+    match here {
+        Some(&(x, y, width, height)) if !before.is_on(&[(x, y, width, height)]) => {
+            let (width, height) = (before.width.min(width), before.height.min(height));
+            Place {
+                x,
+                y,
+                width,
+                height,
+                maximized: true,
+            }
+        }
+        _ => kept,
     }
 }
 
@@ -56,24 +79,33 @@ fn kept(store: &Store) -> Option<Place> {
     serde_json::from_str(&text).ok()
 }
 
-/// Where the window is, or `None` while it is minimized or can't be asked.
-pub fn of(window: &Window) -> Option<Place> {
+fn screens(monitors: Vec<Monitor>) -> Vec<Screen> {
+    let screen = |m: &Monitor| {
+        let (at, size) = (m.position(), m.size());
+        (at.x, at.y, size.width, size.height)
+    };
+    monitors.iter().map(screen).collect()
+}
+
+/// Where the window is, and the monitors there are; or `None` while it is minimized or can't be asked.
+pub fn of(window: &Window) -> Option<(Place, Vec<Screen>)> {
     if window.is_minimized().ok()? {
         return None;
     }
     let (at, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
-    Some(Place {
+    let place = Place {
         x: at.x,
         y: at.y,
         width: size.width,
         height: size.height,
         maximized: window.is_maximized().ok()?,
-    })
+    };
+    Some((place, screens(window.available_monitors().ok()?)))
 }
 
 /// A failure is not worth a message: the window then opens as the first time.
-pub fn keep(store: &Store, now: Place) {
-    if let Ok(text) = serde_json::to_string(&to_keep(now, kept(store))) {
+pub fn keep(store: &Store, now: Place, screens: &[Screen]) {
+    if let Ok(text) = serde_json::to_string(&to_keep(now, kept(store), screens)) {
         let _ = store.set_setting(KEY, &text);
     }
 }
@@ -83,18 +115,7 @@ pub fn restore(window: &WebviewWindow, store: &Store) {
     let (Some(place), Ok(monitors)) = (kept(store), window.available_monitors()) else {
         return;
     };
-    let screens: Vec<Screen> = monitors
-        .iter()
-        .map(|m| {
-            (
-                m.position().x,
-                m.position().y,
-                m.size().width,
-                m.size().height,
-            )
-        })
-        .collect();
-    if !place.is_on(&screens) {
+    if !place.is_on(&screens(monitors)) {
         return;
     }
     // First the monitor, then the size: moving to one with another scale changes it.
@@ -143,18 +164,27 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(kept(&store), None);
         let small = at(100, 100, 1200, 800);
-        keep(&store, small);
+        keep(&store, small, &[LAPTOP]);
         assert_eq!(kept(&store), Some(small));
         let large = Place {
             maximized: true,
             ..at(-8, -8, 1920, 1057)
         };
-        keep(&store, large);
+        keep(&store, large, &[LAPTOP]);
         let both = Place {
             maximized: true,
             ..small
         };
         assert_eq!(kept(&store), Some(both));
+        // Moved to the other monitor meanwhile, and maximized there.
+        let there = Place {
+            maximized: true,
+            ..at(-2568, -208, 2576, 1417)
+        };
+        keep(&store, there, &[LAPTOP, DESK]);
+        let moved = kept(&store).unwrap();
+        assert!(moved.maximized && moved.is_on(&[DESK]), "{moved:?}");
+        assert_eq!((moved.width, moved.height), (1200, 800));
         store.set_setting(KEY, "not a place").unwrap();
         assert_eq!(kept(&store), None);
     }

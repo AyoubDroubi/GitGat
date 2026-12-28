@@ -148,9 +148,13 @@ fn close_soon(window: Window) {
     let _ = window.hide();
     let _ = window.emit(WINDOW_CLOSING, ());
     std::thread::spawn(move || {
-        if let (Some(place), Some(state)) = (place, window.try_state::<AppState>()) {
+        if let (Some((place, screens)), Some(state)) = (place, window.try_state::<AppState>()) {
             let store = state.store();
-            place::keep(&store.lock().unwrap_or_else(|p| p.into_inner()), place);
+            place::keep(
+                &store.lock().unwrap_or_else(|p| p.into_inner()),
+                place,
+                &screens,
+            );
         }
         std::thread::sleep(LAST_WORDS);
         let _ = window.destroy();
