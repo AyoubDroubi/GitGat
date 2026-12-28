@@ -10,6 +10,27 @@
     run: (to: LinesTo, lines: DiffLine[], what: string) => void;
   }
 
+  /** Wrapping stays on from file to file. */
+  const look = $state({ wrap: false });
+  /** Wrapped rows are all drawn, so a longer diff is not wrapped. */
+  const WRAP_AT_MOST = 6000;
+
+  /** The changes of a diff: lines that follow each other, with nothing unchanged between them. */
+  export function changesIn(hunks: Hunk[]): DiffLine[][] {
+    const out: DiffLine[][] = [];
+    for (const hunk of hunks) {
+      let open = false;
+      for (const line of hunk.lines) {
+        if (isChange(line)) {
+          if (open) out[out.length - 1].push(line);
+          else out.push([line]);
+          open = true;
+        } else if (line.kind === "context") open = false;
+      }
+    }
+    return out;
+  }
+
   const isChange = (line: DiffLine) => line.kind === "added" || line.kind === "deleted";
 
   export type UnifiedRow = { t: "hunk"; header: string; hunk: Hunk } | { t: "line"; line: DiffLine };
@@ -64,11 +85,13 @@
 
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
+  import { copyKey, copyText } from "../copy";
   import { letterOf } from "../keys";
   import { formatBytes, splitPath } from "../format";
   import type { FileDiff } from "../types";
   import Icon from "./Icon.svelte";
   import VirtualList from "./VirtualList.svelte";
+  import WrappedList from "./WrappedList.svelte";
 
   let {
     diff,
@@ -113,6 +136,40 @@
   const unified = $derived(text ? unifiedRows(text.hunks) : []);
   const split = $derived(text && mode === "split" ? splitRows(text.hunks) : []);
 
+  const changes = $derived(text ? changesIn(text.hunks) : []);
+  /** The change that Previous and Next count from. */
+  let now = $state(0);
+  /** Only after the first step: a diff that was just opened marks nothing. */
+  let stepped = $state(false);
+  const canWrap = $derived(unified.length <= WRAP_AT_MOST);
+  const wraps = $derived(look.wrap && canWrap);
+
+  function step(by: number) {
+    const next = now + by;
+    if (next < 0 || next >= changes.length) return;
+    now = next;
+    stepped = true;
+    scrollTo(changes[next][0]);
+  }
+
+  /** The chosen lines, or the change it stands at: its new lines, or the deleted ones when it has no others. */
+  function copy() {
+    const all = changes[now] ?? [];
+    const added = all.filter((l) => l.kind === "added");
+    const some = chosen.size > 0 ? changes.flat().filter((l) => chosen.has(l)) : added.length > 0 ? added : all;
+    if (some.length > 0) void copyText(some.map((l) => l.text).join("\n"), `Copied ${count(some.length)}`);
+  }
+
+  const inStep = (line: DiffLine | null) => stepped && line !== null && changes[now]?.[0] === line;
+
+  function onBodyKeydown(e: KeyboardEvent) {
+    if (!text || e.altKey || e.metaKey) return;
+    if (e.key === "F7" && !e.ctrlKey) step(e.shiftKey ? -1 : 1);
+    else if (copyKey(e) === "short") copy();
+    else return;
+    e.preventDefault();
+  }
+
   /** A block that was cut has lines that nobody saw. */
   const blocks = $derived(text && lineWork ? (text.truncated ? text.hunks.slice(0, -1) : text.hunks) : []);
   const changesOf = (hunk: Hunk) => hunk.lines.filter(isChange);
@@ -128,6 +185,8 @@
     untrack(() => {
       chosen = new Set();
       at = null;
+      now = 0;
+      stepped = false;
     });
   });
 
@@ -189,6 +248,14 @@
     if (index >= 0) list?.scrollToIndex(index);
   }
 
+  function scrollTo(line: DiffLine) {
+    const index =
+      mode === "unified"
+        ? unified.findIndex((r) => r.t === "line" && r.line === line)
+        : split.findIndex((r) => r.t === "pair" && (r.left === line || r.right === line));
+    if (index >= 0) list?.scrollToIndex(index);
+  }
+
   let list: { focus(): void; scrollToIndex(index: number): void } | undefined = $state();
   let body: HTMLDivElement | undefined = $state();
 
@@ -246,11 +313,60 @@
   {/if}
 {/snippet}
 
+{#snippet unifiedRow(r: UnifiedRow)}
+  {#if r.t === "hunk"}
+    {@render block(r.hunk)}
+  {:else}
+    <div class={["line", r.line.kind, chosen.has(r.line) && "picked", (at?.line === r.line || inStep(r.line)) && "here"]}>
+      {@render number(r.line, "old")}
+      {@render number(r.line, "new")}
+      <span class="mark" aria-hidden="true">{marker(r.line.kind)}</span>
+      <span class="code">{r.line.text}</span>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet splitRow(r: SplitRow)}
+  {#if r.t === "hunk"}
+    {@render block(r.hunk)}
+  {:else if r.t === "note"}
+    <div class="line noNewline"><span class="code">{r.line.text}</span></div>
+  {:else}
+    <div class={["pair", r.changed && "changed"]}>
+      <div class={["half", "left", r.left?.kind ?? "empty", r.left && chosen.has(r.left) && "picked", ((r.left && at?.line === r.left) || inStep(r.left)) && "here"]}>
+        {@render number(r.left, "old")}
+        <span class="mark" aria-hidden="true">{r.left ? marker(r.left.kind) : ""}</span>
+        <span class="code">{r.left?.text ?? ""}</span>
+      </div>
+      <div class={["half", "right", r.right?.kind ?? "empty", r.right && chosen.has(r.right) && "picked", ((r.right && at?.line === r.right) || inStep(r.right)) && "here"]}>
+        {@render number(r.right, "new")}
+        <span class="mark" aria-hidden="true">{r.right ? marker(r.right.kind) : ""}</span>
+        <span class="code">{r.right?.text ?? ""}</span>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 <header class="bar">
   {#if parts}
     <bdi class="path" dir="ltr" title={shownPath}><span class="folder">{parts.folder}</span><span class="name">{parts.name}</span></bdi>
   {:else}
     <div class="grow"></div>
+  {/if}
+  {#if text && changes.length > 0}
+    <div class="steps" role="group" aria-label="Changes in this file">
+      <span aria-live="polite">Change {now + 1} of {changes.length}</span>
+      <button type="button" title="Previous change (Shift+F7)" disabled={now === 0} onclick={() => step(-1)}>Previous</button>
+      <button type="button" title="Next change (F7)" disabled={now >= changes.length - 1} onclick={() => step(1)}>Next</button>
+      <button
+        type="button"
+        aria-pressed={wraps}
+        disabled={!canWrap}
+        title={canWrap ? undefined : "This diff is too long to wrap its lines"}
+        onclick={() => (look.wrap = !look.wrap)}>Wrap lines</button
+      >
+      <button type="button" title={chosen.size > 0 ? "Copy the chosen lines" : "Copy this change, without line numbers and signs"} onclick={copy}>Copy</button>
+    </div>
   {/if}
   {#if text}
     <div class="toggle" role="group" aria-label="Diff layout">
@@ -263,7 +379,8 @@
   {@render actions?.()}
 </header>
 
-<div class="body" bind:this={body} tabindex="-1" aria-busy={loading}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="body" bind:this={body} role="group" aria-label="The changes of the file" tabindex="-1" aria-busy={loading} onkeydown={onBodyKeydown}>
   {#if notice}
     <div class="notice-slot">{@render notice()}</div>
   {/if}
@@ -315,60 +432,15 @@
     {:else}
       <!-- The keys of the lines in it, which has the focus. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="lines" onkeydown={onLinesKeydown}>
-        {#if mode === "unified"}
-          <VirtualList
-            bind:this={list}
-            items={unified}
-            rowHeight={ROW}
-            overscan={20}
-            horizontal
-            tabindex={0}
-            label="Diff lines"
-          >
-            {#snippet row(r: UnifiedRow)}
-              {#if r.t === "hunk"}
-                {@render block(r.hunk)}
-              {:else}
-                <div class={["line", r.line.kind, chosen.has(r.line) && "picked", at?.line === r.line && "here"]}>
-                  {@render number(r.line, "old")}
-                  {@render number(r.line, "new")}
-                  <span class="mark" aria-hidden="true">{marker(r.line.kind)}</span>
-                  <span class="code">{r.line.text}</span>
-                </div>
-              {/if}
-            {/snippet}
-          </VirtualList>
+      <div class={["lines", wraps && "wraps"]} onkeydown={onLinesKeydown}>
+        {#if mode === "unified" && wraps}
+          <WrappedList bind:this={list} items={unified} row={unifiedRow} tabindex={0} label="Diff lines" />
+        {:else if mode === "unified"}
+          <VirtualList bind:this={list} items={unified} row={unifiedRow} rowHeight={ROW} overscan={20} horizontal tabindex={0} label="Diff lines" />
+        {:else if wraps}
+          <WrappedList bind:this={list} items={split} row={splitRow} tabindex={0} label="Diff lines, side by side" />
         {:else}
-          <VirtualList
-            bind:this={list}
-            items={split}
-            rowHeight={ROW}
-            overscan={20}
-            tabindex={0}
-            label="Diff lines, side by side"
-          >
-            {#snippet row(r: SplitRow)}
-              {#if r.t === "hunk"}
-                {@render block(r.hunk)}
-              {:else if r.t === "note"}
-                <div class="line noNewline"><span class="code">{r.line.text}</span></div>
-              {:else}
-                <div class={["pair", r.changed && "changed"]}>
-                  <div class={["half", "left", r.left?.kind ?? "empty", r.left && chosen.has(r.left) && "picked", r.left && at?.line === r.left && "here"]}>
-                    {@render number(r.left, "old")}
-                    <span class="mark" aria-hidden="true">{r.left ? marker(r.left.kind) : ""}</span>
-                    <span class="code">{r.left?.text ?? ""}</span>
-                  </div>
-                  <div class={["half", "right", r.right?.kind ?? "empty", r.right && chosen.has(r.right) && "picked", r.right && at?.line === r.right && "here"]}>
-                    {@render number(r.right, "new")}
-                    <span class="mark" aria-hidden="true">{r.right ? marker(r.right.kind) : ""}</span>
-                    <span class="code">{r.right?.text ?? ""}</span>
-                  </div>
-                </div>
-              {/if}
-            {/snippet}
-          </VirtualList>
+          <VirtualList bind:this={list} items={split} row={splitRow} rowHeight={ROW} overscan={20} tabindex={0} label="Diff lines, side by side" />
         {/if}
       </div>
     {/if}
@@ -411,6 +483,33 @@
   }
   .grow {
     flex: 1;
+  }
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+  }
+  .steps button {
+    padding: 5px 10px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+    font-size: var(--fs-sm);
+  }
+  .steps button:hover:not(:disabled) {
+    background: var(--bg-4);
+    border-color: var(--line-3);
+  }
+  .steps button:disabled {
+    color: var(--fg-2);
+    cursor: not-allowed;
+  }
+  .steps button[aria-pressed="true"] {
+    border-color: var(--volt-text);
   }
   .toggle {
     display: flex;
@@ -557,6 +656,15 @@
   .half .code {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .wraps .line,
+  .wraps .half {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .wraps .code {
+    flex: 1;
+    min-width: 0;
   }
   .binary-card,
   .truncated {

@@ -24,6 +24,69 @@ const textDiff: FileDiff = {
   },
 };
 
+describe("The bar over the lines", () => {
+  const line = (kind: DiffLine["kind"], no: number, text: string): DiffLine => ({
+    kind,
+    oldNo: kind === "added" ? null : no,
+    newNo: kind === "deleted" ? null : no,
+    text,
+  });
+  const two: FileDiff = {
+    path: "a.ini",
+    kind: {
+      type: "text",
+      truncated: false,
+      hunks: [
+        {
+          header: "@@ -1,5 +1,5 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [line("deleted", 1, "old"), line("added", 1, "first"), line("added", 2, "  second"), line("context", 3, "same"), line("deleted", 4, "gone")],
+        },
+      ],
+    },
+  };
+
+  it("goes from change to change, with buttons and with F7", async () => {
+    const { container, getByRole, getByText } = render(DiffView, { diff: two });
+    expect(getByText("Change 1 of 2")).toBeTruthy();
+    expect(container.querySelector(".here")).toBeNull();
+    expect((getByRole("button", { name: "Previous" }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(getByRole("button", { name: "Next" }));
+    expect(getByText("Change 2 of 2")).toBeTruthy();
+    expect(container.querySelector(".here")?.textContent).toContain("gone");
+    expect((getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.keyDown(getByRole("region", { name: "Diff lines" }), { key: "F7", shiftKey: true });
+    expect(getByText("Change 1 of 2")).toBeTruthy();
+  });
+
+  it("copies the new lines of the change, or the deleted ones, without numbers and signs", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { getByRole } = render(DiffView, { diff: two });
+    await fireEvent.click(getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenLastCalledWith("first\n  second");
+    await fireEvent.click(getByRole("button", { name: "Next" }));
+    await fireEvent.keyDown(getByRole("region", { name: "Diff lines" }), { key: "c", code: "KeyC", ctrlKey: true });
+    expect(writeText).toHaveBeenLastCalledWith("gone");
+    vi.unstubAllGlobals();
+  });
+
+  it("wraps long lines, in both layouts and in the next file too", async () => {
+    const first = render(DiffView, { diff: two });
+    await fireEvent.click(first.getByRole("button", { name: "Wrap lines" }));
+    expect(first.container.querySelectorAll(".wrapped .line")).toHaveLength(5);
+    await fireEvent.click(first.getByRole("button", { name: "Split" }));
+    expect(first.container.querySelectorAll(".wrapped .pair")).toHaveLength(4);
+    first.unmount();
+    const next = render(DiffView, { diff: textDiff });
+    const wrap = next.getByRole("button", { name: "Wrap lines" });
+    expect(wrap.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(wrap);
+    expect(next.container.querySelector(".wrapped")).toBeNull();
+  });
+});
+
 describe("DiffView", () => {
   it("shows the path inside <bdi> in the header", () => {
     const { container } = render(DiffView, {
