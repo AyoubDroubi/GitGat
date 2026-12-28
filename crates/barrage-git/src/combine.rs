@@ -144,6 +144,22 @@ impl GitCli {
         tree: &str,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
+        let message = format!(
+            "Merge remote-tracking branch '{}' into {}\n",
+            combine.upstream, combine.branch
+        );
+        let parents = [combine.ours.as_str(), &combine.theirs];
+        self.make_commit(tree, &parents, message, cancel).await
+    }
+
+    /// Writes a commit; no branch has it yet.
+    pub(crate) async fn make_commit(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: String,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
         // Unlike `git commit`, `git commit-tree` does not look at this setting.
         let sign = run(
             self.command()
@@ -155,12 +171,11 @@ impl GitCli {
         if String::from_utf8_lossy(&sign.stdout).trim() == "true" {
             spec = spec.arg("-S");
         }
-        let message = format!(
-            "Merge remote-tracking branch '{}' into {}\n",
-            combine.upstream, combine.branch
-        );
+        for parent in parents {
+            spec = spec.args(["-p", *parent]);
+        }
         let spec = spec
-            .args(["-p", &combine.ours, "-p", &combine.theirs, "-F", "-", tree])
+            .args(["-F", "-", tree])
             .stdin(message.into_bytes())
             .timeout(self.read_limit);
         // Named after what the person knows: the same reasons make both fail.
@@ -414,7 +429,7 @@ impl GitCli {
     }
 
     /// `paths` with who changed them last in `range`.
-    async fn with_authors(
+    pub(crate) async fn with_authors(
         &self,
         range: &str,
         paths: BTreeSet<String>,

@@ -205,7 +205,7 @@ impl Record {
         let fields: Vec<&str> = text.split('\0').collect();
         let [
             HEADER,
-            operation @ ("switch" | "pull" | "combine"),
+            operation @ ("switch" | "pull" | "combine" | "revert"),
             from,
             to,
             files @ ..,

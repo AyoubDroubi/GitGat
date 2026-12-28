@@ -91,7 +91,7 @@ fn without_comments(message: &str) -> String {
 }
 
 impl GitCli {
-    fn running(&self) -> Option<Running> {
+    pub(crate) fn running(&self) -> Option<Running> {
         let is_there = |name: &str| self.git_dir().join(name).exists();
         // A rebase uses the marks of the others for its steps.
         if is_there("rebase-merge") || is_there("rebase-apply") {

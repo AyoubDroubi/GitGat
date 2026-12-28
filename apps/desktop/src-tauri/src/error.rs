@@ -48,6 +48,8 @@ impl ApiError {
             "pull" => "A pull is updating the working tree".to_owned(),
             "commit" => "A commit is in progress".to_owned(),
             "index" => "Files are being staged or unstaged".to_owned(),
+            "merge" => "A conflict is being solved".to_owned(),
+            "revert" => "A commit is being reverted".to_owned(),
             "discard" => "Changes are being discarded".to_owned(),
             "repository_file" => "A repository file is being written".to_owned(),
             "branch" => "A branch is being created or deleted".to_owned(),

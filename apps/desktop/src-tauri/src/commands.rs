@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
-        branches::{self, BranchView, CombineView, PushSize, RemoteBranchView},
+        branches::{self, BranchView, CombineView, PushSize, RemoteBranchView, RevertView},
         changes::{self, DiscardView, LeftOut, StatusView},
         files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions, SuspectView},
         history::{self, HistoryPage},
@@ -140,6 +140,43 @@ pub async fn take_version(
 #[tauri::command]
 pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     changes::abort_merge(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn revert_preview(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<RevertView, ApiError> {
+    branches::revert_preview(&state, repo, &id).await
+}
+
+#[tauri::command]
+pub async fn revert(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    head: String,
+) -> Result<String, ApiError> {
+    branches::revert(&state, repo, &id, &head).await
+}
+
+#[tauri::command]
+pub async fn undo_commit(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<String, ApiError> {
+    branches::undo_commit(&state, repo, &id).await
+}
+
+#[tauri::command]
+pub async fn can_undo_commit(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<bool, ApiError> {
+    branches::can_undo_commit(&state, repo, &id).await
 }
 
 #[tauri::command]

@@ -186,11 +186,11 @@ impl GitCli {
         let arrived = self.has_arrived(update, cancel).await?;
         let branch = update.branch;
         let state = match (arrived, update.operation) {
-            (true, "pull" | "combine") => {
+            (true, "pull" | "combine" | "revert") => {
                 format!("`{branch}` is up to date now, but not every file here is.")
             }
             (true, _) => format!("`{branch}` is checked out now, but not every file is in place."),
-            (false, operation @ ("pull" | "combine")) => format!(
+            (false, operation @ ("pull" | "combine" | "revert")) => format!(
                 "the {operation} stopped half way: `{branch}` did not move, but the folder is partly updated."
             ),
             (false, operation) => format!(

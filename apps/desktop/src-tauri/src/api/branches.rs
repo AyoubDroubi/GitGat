@@ -287,6 +287,57 @@ pub async fn combine(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertView {
+    pub summary: String,
+    /// The commit the branch is at: [`revert`] wants it back.
+    pub head: String,
+    pub files: Vec<String>,
+    /// Changed again after the commit: there is no revert then.
+    pub since: Vec<ChangedOnBothView>,
+    /// With open changes: there is no revert then either.
+    pub in_the_way: Vec<String>,
+}
+
+/// What [`revert`] will do; changes nothing.
+pub async fn revert_preview(state: &AppState, repo: u64, id: &str) -> Result<RevertView, ApiError> {
+    let repo = state.repo(repo).await?;
+    let plan = repo.git.revert_plan(id, &repo.cancel).await?;
+    Ok(RevertView {
+        summary: plan.commit.summary,
+        head: plan.head,
+        files: plan.files,
+        since: plan.since.into_iter().map(Into::into).collect(),
+        in_the_way: plan.in_the_way,
+    })
+}
+
+/// Makes a new commit that undoes commit `id`. Pushes nothing. Takes the
+/// network as well: an older version of a file can be with LFS on the server.
+pub async fn revert(state: &AppState, repo: u64, id: &str, head: &str) -> Result<String, ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let _worktree = state.begin_as(Worktree, "revert", &repo.git)?;
+    let result = repo.git.revert(id, head, &repo.cancel).await;
+    record(state, &repo, "revert", id, &result).await;
+    Ok(result?)
+}
+
+/// Takes the last commit, `id`, back while no server has it, and returns its
+/// message. Its changes are staged again.
+pub async fn undo_commit(state: &AppState, repo: u64, id: &str) -> Result<String, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "commit").await?;
+    let result = repo.git.undo_commit(id, &repo.cancel).await;
+    record(state, &repo, "undo_commit", id, &result).await;
+    Ok(result?.message)
+}
+
+/// Whether [`undo_commit`] would take commit `id` back.
+pub async fn can_undo_commit(state: &AppState, repo: u64, id: &str) -> Result<bool, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.can_undo_commit(id, &repo.cancel).await.is_ok())
+}
+
 /// Pushes `branch` to `origin` (never forced); `set_upstream` adds `-u`. A
 /// cancel is reported as `cancelled`.
 pub async fn push(
