@@ -156,6 +156,7 @@ pub fn run() {
             commands::unprotected,
             commands::check_rules,
             commands::fresh_copy,
+            commands::paths_like,
             commands::rules_to_copy,
             commands::copy_rules,
             commands::undo_copy_rules,

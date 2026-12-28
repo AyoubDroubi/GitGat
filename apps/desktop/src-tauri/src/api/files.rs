@@ -880,6 +880,19 @@ pub async fn check_rules(state: &AppState, repo: u64) -> Result<RuleCheck, ApiEr
     Ok(repo.git.check_rules(&repo.cancel).await?)
 }
 
+/// Paths that begin with `typed`, for a field that asks for one. Read-only.
+pub async fn paths_like(
+    state: &AppState,
+    repo: u64,
+    typed: String,
+) -> Result<Vec<String>, ApiError> {
+    let root = state.repo(repo).await?.root.clone();
+    tokio::task::spawn_blocking(move || standard::paths_like(&root, &typed))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| unreadable(&e))
+}
+
 /// Ignored files that the project may need. Read-only.
 pub async fn fresh_copy(state: &AppState, repo: u64) -> Result<FreshCopy, ApiError> {
     let repo = state.repo(repo).await?;

@@ -822,6 +822,50 @@ pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
     replace(root, file, &now, before)
 }
 
+/// Most paths that [`paths_like`] gives.
+const MOST_PATHS: usize = 20;
+
+/// What stands in the folder of `typed` and begins with the rest of it, as
+/// Windows compares names. Folders end in `/`. Reads that one folder only.
+pub fn paths_like(root: &Path, typed: &str) -> io::Result<Vec<String>> {
+    let typed = typed.replace('\\', "/");
+    let (folder, start) = typed.rsplit_once('/').unwrap_or(("", &typed));
+    let mut dir = root.to_path_buf();
+    if !folder.is_empty() {
+        // Nothing outside the repository, also not behind a link.
+        let Ok(path) = RepoPath::parse(folder) else {
+            return Ok(Vec::new());
+        };
+        for part in path.as_str().split('/') {
+            dir.push(part);
+            match fs::symlink_metadata(&dir) {
+                Ok(found) if found.is_dir() => {}
+                _ => return Ok(Vec::new()),
+            }
+        }
+    }
+    let start = start.to_lowercase();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.to_lowercase().starts_with(&start) || (folder.is_empty() && name == ".git") {
+            continue;
+        }
+        let end = if entry.file_type()?.is_dir() { "/" } else { "" };
+        found.push(if folder.is_empty() {
+            format!("{name}{end}")
+        } else {
+            format!("{folder}/{name}{end}")
+        });
+    }
+    found.sort_by_key(|path| (!path.ends_with('/'), path.to_lowercase()));
+    found.truncate(MOST_PATHS);
+    Ok(found)
+}
+
 /// Lines of two rule files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RuleLines {
@@ -1249,6 +1293,23 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first\nmine");
         let refused = undo_add_rules(dir.path(), &added);
         assert!(matches!(refused, Err(WriteError::Changed)));
+    }
+
+    #[test]
+    fn a_path_is_completed_from_its_folder_and_never_from_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        fs::create_dir_all(root.join("Content/Maps")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("Content/main.umap"), "").unwrap();
+        fs::write(dir.path().join("secret.txt"), "").unwrap();
+        let like = |typed: &str| paths_like(&root, typed).unwrap();
+        assert_eq!(like(""), ["Content/"]);
+        assert_eq!(like("con"), ["Content/"]);
+        assert_eq!(like("Content/ma"), ["Content/Maps/", "Content/main.umap"]);
+        assert_eq!(like("Content\\Maps/x"), Vec::<String>::new());
+        assert_eq!(like("../s"), Vec::<String>::new());
+        assert_eq!(like("nothing/here"), Vec::<String>::new());
     }
 
     #[test]

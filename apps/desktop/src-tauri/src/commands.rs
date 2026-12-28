@@ -859,6 +859,15 @@ pub async fn ignored_files(state: State<'_, AppState>, repo: u64) -> Result<Igno
 }
 
 #[tauri::command]
+pub async fn paths_like(
+    state: State<'_, AppState>,
+    repo: u64,
+    typed: String,
+) -> Result<Vec<String>, ApiError> {
+    files::paths_like(&state, repo, typed).await
+}
+
+#[tauri::command]
 pub async fn fresh_copy(state: State<'_, AppState>, repo: u64) -> Result<FreshCopy, ApiError> {
     files::fresh_copy(&state, repo).await
 }
@@ -1054,6 +1063,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 117);
+        assert_eq!(seen, 118);
     }
 }
