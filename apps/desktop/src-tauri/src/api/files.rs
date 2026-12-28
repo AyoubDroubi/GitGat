@@ -5,12 +5,12 @@ use std::path::PathBuf;
 
 use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{
-    Ignored,
+    FreshCopy, Ignored,
     OperationSlot::Worktree,
     RuleCheck, Unprotected, Warning, protection_rules,
     standard::{
-        self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, Repair, StandardFile,
-        UnrealChoice, WriteError,
+        self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, Repair, RuleLines,
+        StandardFile, UnrealChoice, WriteError,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -878,6 +878,107 @@ pub async fn ignored(state: &AppState, repo: u64) -> Result<Ignored, ApiError> {
 pub async fn check_rules(state: &AppState, repo: u64) -> Result<RuleCheck, ApiError> {
     let repo = state.repo(repo).await?;
     Ok(repo.git.check_rules(&repo.cancel).await?)
+}
+
+/// Ignored files that the project may need. Read-only.
+pub async fn fresh_copy(state: &AppState, repo: u64) -> Result<FreshCopy, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.fresh_copy(&repo.cancel).await?)
+}
+
+/// The rules of the repository in `other` that are not here. Read-only.
+pub async fn rules_to_copy(
+    state: &AppState,
+    repo: u64,
+    other: String,
+) -> Result<RuleLines, ApiError> {
+    let root = state.repo(repo).await?.root.clone();
+    tokio::task::spawn_blocking(move || standard::rules_to_copy(&root, other.as_ref()))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| unreadable(&e))
+}
+
+/// What [`copy_rules`] wrote into the two files, for [`undo_copy_rules`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedRules {
+    pub ignore: AddedRules,
+    pub attributes: AddedRules,
+}
+
+/// Adds lines to the end of the `.gitignore` and the `.gitattributes`: to
+/// both, or to none when one of them cannot be written. Stages nothing.
+pub async fn copy_rules(
+    state: &AppState,
+    repo: u64,
+    ignore: Vec<String>,
+    attributes: Vec<String>,
+) -> Result<CopiedRules, ApiError> {
+    let bad = |line: &String| line.trim().is_empty() || line.contains(['\n', '\r', '\0']);
+    if ignore.iter().chain(&attributes).any(bad) {
+        return Err(ApiError::invalid_input("a rule is one line"));
+    }
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let [one, two] = both_files(&repo);
+    let result = tokio::task::spawn_blocking(move || {
+        let ignore =
+            standard::ignore_in(&one, &ignore).map_err(|e| not_written(".gitignore", &e))?;
+        match standard::ignore_in(&two, &attributes) {
+            Ok(attributes) => Ok(CopiedRules { ignore, attributes }),
+            Err(e) => {
+                if !ignore.text.is_empty() {
+                    standard::undo_ignore_in(&one, &ignore)
+                        .map_err(|e| not_written(".gitignore", &e))?;
+                }
+                Err(not_written(".gitattributes", &e))
+            }
+        }
+    })
+    .await
+    .map_err(join_error)?;
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "copy_rules", "rules".into(), outcome).await;
+    result
+}
+
+fn both_files(repo: &OpenRepo) -> [PathBuf; 2] {
+    [StandardFile::GitIgnore, StandardFile::GitAttributes].map(|f| repo.root.join(f.name()))
+}
+
+/// Takes [`copy_rules`] back, only while both files still end with it.
+pub async fn undo_copy_rules(
+    state: &AppState,
+    repo: u64,
+    copied: CopiedRules,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let [one, two] = both_files(&repo);
+    let result = tokio::task::spawn_blocking(move || {
+        let parts = [
+            (&one, &copied.ignore, ".gitignore"),
+            (&two, &copied.attributes, ".gitattributes"),
+        ];
+        let wrote = || parts.iter().filter(|(_, added, _)| !added.text.is_empty());
+        for (file, added, name) in wrote() {
+            let now = std::fs::read(file).map_err(|e| not_written(name, &e.into()))?;
+            if !now.ends_with(added.text.as_bytes()) {
+                return Err(not_written(name, &WriteError::Changed));
+            }
+        }
+        for (file, added, name) in wrote() {
+            standard::undo_ignore_in(file, added).map_err(|e| not_written(name, &e))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(join_error)?;
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e: &ApiError| e.kind.clone(), |()| "ok".into());
+    journal(state, &repo, "undo_copy_rules", "rules".into(), outcome).await;
+    result
 }
 
 /// Both texts go back to [`undo_remove_rule`].

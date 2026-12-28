@@ -331,7 +331,7 @@ fn gather(files: &[String], folders: Vec<String>) -> Ignored {
     }
 }
 
-fn is_content_asset(path: &str) -> bool {
+pub(crate) fn is_content_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     (lower.ends_with(".uasset") || lower.ends_with(".umap"))
         && (lower.starts_with("content/") || lower.contains("/content/"))

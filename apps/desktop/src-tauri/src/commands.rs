@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use barrage_git::{
-    CommitFiles, DiffLine, FileDiff, Ignored, Kept, KeptCommit, Replaced, RuleCheck, Side,
-    Startable, Unprotected, Versions,
+    CommitFiles, DiffLine, FileDiff, FreshCopy, Ignored, Kept, KeptCommit, Replaced, RuleCheck,
+    Side, Startable, Unprotected, Versions,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -855,6 +855,39 @@ pub async fn ignored_files(state: State<'_, AppState>, repo: u64) -> Result<Igno
 }
 
 #[tauri::command]
+pub async fn fresh_copy(state: State<'_, AppState>, repo: u64) -> Result<FreshCopy, ApiError> {
+    files::fresh_copy(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn rules_to_copy(
+    state: State<'_, AppState>,
+    repo: u64,
+    other: String,
+) -> Result<barrage_git::standard::RuleLines, ApiError> {
+    files::rules_to_copy(&state, repo, other).await
+}
+
+#[tauri::command]
+pub async fn copy_rules(
+    state: State<'_, AppState>,
+    repo: u64,
+    ignore: Vec<String>,
+    attributes: Vec<String>,
+) -> Result<files::CopiedRules, ApiError> {
+    files::copy_rules(&state, repo, ignore, attributes).await
+}
+
+#[tauri::command]
+pub async fn undo_copy_rules(
+    state: State<'_, AppState>,
+    repo: u64,
+    copied: files::CopiedRules,
+) -> Result<(), ApiError> {
+    files::undo_copy_rules(&state, repo, copied).await
+}
+
+#[tauri::command]
 pub async fn check_rules(state: State<'_, AppState>, repo: u64) -> Result<RuleCheck, ApiError> {
     files::check_rules(&state, repo).await
 }
@@ -1017,6 +1050,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 113);
+        assert_eq!(seen, 117);
     }
 }

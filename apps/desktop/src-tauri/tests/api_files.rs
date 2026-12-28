@@ -489,3 +489,31 @@ async fn types_are_protected_with_a_file_that_undo_removes_again() {
         .unwrap();
     assert!(!repo.work.path().join(".gitattributes").exists());
 }
+
+#[tokio::test]
+async fn rules_from_another_repository_are_written_to_both_files_and_taken_back() {
+    let (repo, state, id) = opened().await;
+    repo.write(".gitignore", b"mine\n");
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join(".gitignore"), "/.vs/\n").unwrap();
+    std::fs::write(other.path().join(".gitattributes"), "*.umap lockable\n").unwrap();
+    let path = other.path().to_string_lossy().into_owned();
+    let found = files::rules_to_copy(&state, id, path).await.unwrap();
+    let done = files::copy_rules(&state, id, found.ignore, found.attributes)
+        .await
+        .unwrap();
+    let read = |name: &str| std::fs::read_to_string(repo.work.path().join(name));
+    assert_eq!(read(".gitignore").unwrap(), "mine\n/.vs/\n");
+    assert_eq!(read(".gitattributes").unwrap(), "*.umap lockable\n");
+    assert!(done.attributes.created);
+
+    // One changed file keeps both as they are.
+    repo.write(".gitattributes", b"*.umap lockable\n*.psd lockable\n");
+    let refused = files::undo_copy_rules(&state, id, done.clone()).await;
+    assert_eq!(refused.unwrap_err().kind, "file_changed");
+    assert_eq!(read(".gitignore").unwrap(), "mine\n/.vs/\n");
+    repo.write(".gitattributes", b"*.umap lockable\n");
+    files::undo_copy_rules(&state, id, done).await.unwrap();
+    assert_eq!(read(".gitignore").unwrap(), "mine\n");
+    assert!(read(".gitattributes").is_err());
+}

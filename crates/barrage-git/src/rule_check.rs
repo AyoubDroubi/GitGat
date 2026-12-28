@@ -1,12 +1,16 @@
 //! Lines of a `.gitignore` that do not do what they seem to.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use barrage_process::run;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError, standard::StandardFile};
+use crate::{
+    GitCli, GitError,
+    ignore::{IgnoredRow, is_content_asset},
+    standard::StandardFile,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
@@ -130,7 +134,77 @@ struct Hiding {
     pattern: String,
 }
 
+/// What this computer has and a fresh copy would not get.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreshCopy {
+    /// Ignored assets in a `Content` folder, at most [`MOST_ASSETS`].
+    pub assets: Vec<HiddenAsset>,
+    pub asset_count: usize,
+    /// `Binaries` folders of plugins.
+    pub plugins: Vec<IgnoredRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HiddenAsset {
+    pub path: String,
+    /// The file with the rule. A list outside the repository is not named by
+    /// its path.
+    pub source: String,
+    pub line: usize,
+}
+
+const MOST_ASSETS: usize = 100;
+
+/// The `Binaries` folder of a plugin that a file is in, with its `/`.
+fn plugin_programs(path: &str) -> Option<&str> {
+    let lower = path.to_ascii_lowercase();
+    let plugins = if lower.starts_with("plugins/") {
+        0
+    } else {
+        lower.find("/plugins/")? + 1
+    };
+    let end = lower[plugins..].find("/binaries/")? + plugins + "/binaries/".len();
+    Some(&path[..end])
+}
+
 impl GitCli {
+    /// Ignored files that the project may need. A list to read, not an error:
+    /// a file can be ignored on purpose. Read-only.
+    pub async fn fresh_copy(&self, cancel: &CancellationToken) -> Result<FreshCopy, GitError> {
+        let files = self.all_ignored(cancel).await?;
+        let mut plugins: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+        for file in &files {
+            if let Some(folder) = plugin_programs(file) {
+                plugins.entry(folder).or_insert((0, file)).0 += 1;
+            }
+        }
+        let assets: Vec<&String> = files.iter().filter(|f| is_content_asset(f)).collect();
+        let shown = assets.iter().take(MOST_ASSETS).map(|f| (*f).clone());
+        let rules = self.rules_for(shown.collect(), cancel).await?;
+        let mut hidden: Vec<HiddenAsset> = rules
+            .into_iter()
+            .map(|(path, rule)| HiddenAsset {
+                path,
+                source: rule.source,
+                line: rule.line,
+            })
+            .collect();
+        hidden.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(FreshCopy {
+            assets: hidden,
+            asset_count: assets.len(),
+            plugins: plugins
+                .into_iter()
+                .map(|(path, (files, example))| IgnoredRow {
+                    path: path.to_owned(),
+                    example: example.to_owned(),
+                    files,
+                })
+                .collect(),
+        })
+    }
+
     /// Reads the `.gitignore` in the root and says which lines do not do what
     /// they seem to. Read-only.
     pub async fn check_rules(&self, cancel: &CancellationToken) -> Result<RuleCheck, GitError> {
@@ -281,6 +355,21 @@ mod tests {
                 with: "!*.log".into()
             }]
         );
+    }
+
+    #[test]
+    fn programs_of_a_plugin_are_known_by_their_folder() {
+        let of = plugin_programs;
+        assert_eq!(
+            of("Plugins/W/Binaries/Win64/a.dll"),
+            Some("Plugins/W/Binaries/")
+        );
+        assert_eq!(
+            of("Game/Plugins/W/Binaries/a"),
+            Some("Game/Plugins/W/Binaries/")
+        );
+        assert_eq!(of("Binaries/Win64/a.dll"), None);
+        assert_eq!(of("Plugins/W/Source/a.cpp"), None);
     }
 
     #[test]

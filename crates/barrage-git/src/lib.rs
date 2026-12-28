@@ -68,7 +68,7 @@ pub use outgoing::Outgoing;
 pub use porcelain::parse_porcelain_v2_z;
 pub use protect::{Unprotected, protection_rules};
 pub use restaged::Replaced;
-pub use rule_check::{RuleCheck, RuleFault};
+pub use rule_check::{FreshCopy, HiddenAsset, RuleCheck, RuleFault};
 pub use search::{FileCommit, Search, search_history};
 pub use secrets::{Secret, Suspect};
 pub use start::{Startable, start, startable};

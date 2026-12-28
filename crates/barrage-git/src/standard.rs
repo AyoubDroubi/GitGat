@@ -822,6 +822,42 @@ pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
     replace(root, file, &now, before)
 }
 
+/// Lines of two rule files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RuleLines {
+    pub ignore: Vec<String>,
+    pub attributes: Vec<String>,
+}
+
+/// The rules that the files in `other` have and those in `root` do not.
+pub fn rules_to_copy(root: &Path, other: &Path) -> io::Result<RuleLines> {
+    let (ignore, attributes) = (
+        StandardFile::GitIgnore.name(),
+        StandardFile::GitAttributes.name(),
+    );
+    let here = match fs::read(root.join(ignore)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    // Spaces say nothing in a line of attributes.
+    let plain = |line: &String| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let known: Vec<String> = rules_in(&root.join(attributes))?
+        .iter()
+        .map(plain)
+        .collect();
+    let mut missing: Vec<String> = Vec::new();
+    for line in rules_in(&other.join(attributes))?.iter().map(plain) {
+        if !known.contains(&line) && !missing.contains(&line) {
+            missing.push(line);
+        }
+    }
+    Ok(RuleLines {
+        ignore: missing_rules(&here, &rules_in(&other.join(ignore))?),
+        attributes: missing,
+    })
+}
+
 /// What [`remove_rule`] changed: the whole text before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemovedRule {
@@ -869,7 +905,7 @@ pub fn rules_in(path: &Path) -> io::Result<Vec<String>> {
 }
 
 /// What [`ignore_in`] wrote.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddedRules {
     /// Exactly what is new at the end of the file. Empty when all was there.
     pub text: String,
@@ -1213,6 +1249,24 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first\nmine");
         let refused = undo_add_rules(dir.path(), &added);
         assert!(matches!(refused, Err(WriteError::Changed)));
+    }
+
+    #[test]
+    fn only_lines_that_are_not_here_are_offered_from_another_repository() {
+        let (here, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let nothing = rules_to_copy(here.path(), other.path()).unwrap();
+        assert_eq!(nothing, RuleLines::default());
+        fs::write(here.path().join(".gitignore"), "/Saved/\n").unwrap();
+        fs::write(here.path().join(".gitattributes"), "*.psd   filter=lfs\n").unwrap();
+        fs::write(other.path().join(".gitignore"), "# x\nSaved/\n/.vs/\n").unwrap();
+        fs::write(
+            other.path().join(".gitattributes"),
+            "*.psd filter=lfs\n*.umap filter=lfs\n",
+        )
+        .unwrap();
+        let found = rules_to_copy(here.path(), other.path()).unwrap();
+        assert_eq!(found.ignore, ["/.vs/"]);
+        assert_eq!(found.attributes, ["*.umap filter=lfs"]);
     }
 
     #[test]

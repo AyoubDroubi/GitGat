@@ -33,3 +33,23 @@ async fn a_line_that_cannot_work_and_rules_that_hide_nothing_are_named() {
     );
     assert_eq!(found.idle, ["*.opensdf"]);
 }
+
+#[tokio::test]
+async fn what_a_fresh_copy_lacks_is_only_what_the_project_may_need() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    repo.write(".gitignore", b"# Unreal\nSaved/\nBinaries/\n");
+    repo.write("Saved/a.sav", b"1");
+    repo.write("Binaries/Win64/Game.dll", b"1");
+    repo.write("Content/Saved/BP_Door.uasset", b"1");
+    repo.write("Plugins/WaterFX/Binaries/Win64/a.dll", b"1");
+    repo.write("Plugins/WaterFX/Binaries/Win64/b.dll", b"1");
+    let found = cli.fresh_copy(&cancel).await.unwrap();
+    assert_eq!(found.asset_count, 1);
+    let door = &found.assets[0];
+    assert_eq!(door.path, "Content/Saved/BP_Door.uasset");
+    assert_eq!((door.source.as_str(), door.line), (".gitignore", 2));
+    assert_eq!(found.plugins.len(), 1);
+    assert_eq!(found.plugins[0].path, "Plugins/WaterFX/Binaries/");
+    assert_eq!(found.plugins[0].files, 2);
+}
