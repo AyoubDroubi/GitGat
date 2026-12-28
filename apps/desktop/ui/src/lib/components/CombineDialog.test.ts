@@ -172,4 +172,51 @@ describe("Combine", () => {
     await repo.open(MOCK_ROOT);
     await waitFor(() => expect(dialog.open).toBe(false));
   });
+
+  it("lets a version be chosen for each file changed on both sides", async () => {
+    const { view } = await pulled("diverged-choose");
+    expect(view.getByText(/2 files were changed on both sides\. Choose which version stays\./)).toBeTruthy();
+    const go = view.getByRole("button", { name: "Combine" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    const pick = (file: RegExp, side: string) =>
+      fireEvent.click(within(view.getByRole("group", { name: file })).getByRole("radio", { name: new RegExp(side) }));
+    await pick(/L_HeroLevel\.umap/, "From the server");
+    expect(view.getByText("Choose a version for 1 more file.")).toBeTruthy();
+    await pick(/DefaultGame\.ini/, "Mine");
+    expect(view.getByText("Every file has a version.")).toBeTruthy();
+    await waitFor(() => expect(view.getAllByText(/Omar Saleh, .* · /).length).toBeGreaterThan(0));
+    await fireEvent.click(go);
+    await waitFor(() => expect(called("combine")).toHaveLength(1));
+    expect(called("combine")[0].args.choices).toEqual({
+      "Content/Maps/L_HeroLevel.umap": "theirs",
+      "Config/DefaultGame.ini": "mine",
+    });
+  });
+
+  it("asks again after it was closed: no choice is remembered", async () => {
+    const { view } = await pulled("diverged-choose");
+    await fireEvent.click(view.getAllByRole("radio")[0]);
+    await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    await sync.run("pull");
+    await waitFor(() => expect(view.getAllByRole("radio").some((r) => (r as HTMLInputElement).checked)).toBe(false));
+  });
+
+  it.each([
+    ["Keep mine", "mine"],
+    ["Take the server’s version", "theirs"],
+  ])("a pull past open changes: %s", async (name, side) => {
+    const { dialog, view } = await pulled("behind-dirty");
+    expect(view.getByText(/Gate keeps yours for 14 days/)).toBeTruthy();
+    await fireEvent.click(view.getByRole("button", { name }));
+    await waitFor(() => expect(called("pull_choosing")).toHaveLength(1));
+    expect(called("pull_choosing")[0].args.side).toBe(side);
+    expect(called("pull_choosing")[0].args.paths).toHaveLength(1);
+    await waitFor(() => expect(dialog.open).toBe(false));
+    await waitFor(() => expect(messages()[0]).toMatch(/^Pulled from origin\./));
+  });
+
+  it("offers no version when both sides have commits: a combine comes first", async () => {
+    const { view } = await pulled("diverged-dirty");
+    expect(view.queryByRole("button", { name: "Keep mine" })).toBeNull();
+  });
 });

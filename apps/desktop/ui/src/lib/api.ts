@@ -180,7 +180,14 @@ export const pull = () => callRepo<null>("pull");
 /** What a combine will do; changes nothing. */
 export const combinePreview = () => callRepo<CombineView>("combine_preview");
 /** Joins the two commits of a preview. Pushes nothing. */
-export const combine = (ours: string, theirs: string) => callRepo<null>("combine", { ours, theirs });
+export const combine = (ours: string, theirs: string, choices: Record<string, "mine" | "theirs"> = {}) =>
+  callRepo<null>("combine", { ours, theirs, choices });
+/** `pull` past open changes in `paths`: which version stays. Mine is kept either way. */
+export const pullChoosing = (paths: string[], side: "mine" | "theirs") =>
+  callRepo<null>("pull_choosing", { paths, side });
+/** The two versions of a file that was changed on both sides. */
+export const combineVersions = (ours: string, theirs: string, path: string) =>
+  callRepo<MergeVersions>("combine_versions", { ours, theirs, path });
 /** How much a push would send, as of the last fetch. Asks no server. */
 export const pushSize = (branch: string) => callRepo<PushSize>("push_size", { branch });
 export const push = (branch: string, setUpstream = false) =>

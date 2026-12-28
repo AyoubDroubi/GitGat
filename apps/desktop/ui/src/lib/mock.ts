@@ -1132,14 +1132,33 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       both:
         which === "diverged-both"
           ? [{ path: "Content/Maps/L_HeroLevel.umap", yours: null, authorName: "Omar Saleh", time: now - 2 * day }]
+          : which === "diverged-choose"
+            ? [
+                { path: "Content/Maps/L_HeroLevel.umap", yours: null, authorName: "Omar Saleh", time: now - 2 * day },
+                { path: "Config/DefaultGame.ini", yours: null, authorName: "Sara Haddad", time: now - 3 * day },
+              ]
           : which === "diverged-name"
             ? [{ path: "Config/hero.ini", yours: "Config/Hero.ini", authorName: "Omar Saleh", time: now - 2 * day }]
             : [],
+      choosable: which === "diverged-choose",
       inTheWay:
         which?.endsWith("-dirty") && r.entries[0]
           ? [{ path: r.entries[0].path, yours: null, authorName: "Omar Saleh", time: now - 2 * day }]
           : [],
     } satisfies CombineView;
+  },
+
+  pull_choosing(args) {
+    const r = repoOrFail();
+    const paths = checkPaths(args.paths);
+    const head = headBranch(r);
+    if (head) head.behind = 0;
+    if (args.side === "theirs") r.entries = r.entries.filter((e) => !paths.includes(e.path));
+    return null;
+  },
+
+  combine_versions(args) {
+    return handlers.merge_versions({ path: str(args, "path") });
   },
 
   combine() {
@@ -1425,6 +1444,7 @@ export type MockGitCase =
   | "diverged"
   | "diverged-both"
   | "diverged-name"
+  | "diverged-choose"
   | "diverged-dirty"
   | "behind-dirty"
   | "detached"

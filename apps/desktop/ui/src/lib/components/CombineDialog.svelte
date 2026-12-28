@@ -1,11 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { exactTime, historyDate, splitPath } from "../format";
+  import { combineVersions } from "../api";
+  import { firstClick } from "../clicks";
+  import { exactTime, formatBytes, historyDate, splitPath } from "../format";
   import { route } from "../route.svelte";
   import { changes } from "../stores/changes.svelte";
   import { sync } from "../stores/sync.svelte";
   import { toasts } from "../stores/toast.svelte";
-  import type { CombineView } from "../types";
+  import type { CombineView, FileVersion, MergeVersions } from "../types";
 
   /** Rows shown before "and N more". */
   const SHOWN_COMMITS = 3;
@@ -24,6 +26,22 @@
   const stops = $derived((plan?.both.length ?? 0) > 0);
   /** git tells the names apart, Windows does not: git's own merge would lose one. */
   const sameName = $derived(plan?.both.some((f) => f.yours !== null) ?? false);
+  const choosing = $derived(stops && (plan?.choosable ?? false));
+  const open = $derived(plan?.both.filter((f) => !sync.choices[f.path]).length ?? 0);
+  /** Who made the two versions, and how large they are: comes after the dialog. */
+  let versions = $state<Record<string, MergeVersions>>({});
+  const about = (v: FileVersion | undefined, mine: boolean) =>
+    v === undefined
+      ? ""
+      : `${mine ? "You" : v.authorName || "Unknown"}, ${v.time ? historyDate(v.time) : ""} · ${v.size === null ? "deleted" : formatBytes(v.size)}`;
+
+  async function readVersions(of: CombineView) {
+    for (const { path } of of.both.slice(0, MOST)) {
+      if (plan !== of && sync.plan?.ours !== of.ours) return;
+      const found = await combineVersions(of.ours, of.theirs, path).catch(() => null);
+      if (found) versions[path] = found;
+    }
+  }
   const dirty = $derived(!stops && (plan?.inTheWay.length ?? 0) > 0);
   const commits = $derived(plan?.commits.slice(0, allCommits ? MOST : SHOWN_COMMITS) ?? []);
   const files = $derived(plan?.files.slice(0, allFiles ? MOST : SHOWN_FILES) ?? []);
@@ -41,6 +59,8 @@
         plan = next;
         allCommits = false;
         allFiles = false;
+        versions = {};
+        if (next.choosable) void readVersions(next);
         if (dialog.open) return;
         if (typeof dialog.showModal === "function") dialog.showModal();
         else dialog.setAttribute("open", "");
@@ -109,6 +129,50 @@
     <div class="actions">
       <button type="button" bind:this={first} onclick={close}>Close</button>
     </div>
+  {:else if plan && choosing}
+    <h2 id="combine-title">Combine with {plan.upstream}</h2>
+    <p>
+      You have {count(plan.oursCount, "commit")} that {plan.oursCount === 1 ? "is" : "are"} not on the server, and it has
+      {plan.theirsCount} that you don’t have. Nothing changes until you press Combine.
+    </p>
+    <p>
+      {plan.both.length === 1 ? "1 file was" : `${plan.both.length} files were`} changed on both sides. Choose which version
+      stays. The other one stays in the history.
+    </p>
+    <div class="vers">
+      {#each plan.both as f (f.path)}
+        <fieldset class="ver" disabled={sync.combining}>
+          <legend><bdi class="mono" dir="ltr">{splitPath(f.path).name}</bdi> <span><bdi dir="ltr">{splitPath(f.path).folder}</bdi></span></legend>
+          {#each [["mine", "Mine"], ["theirs", "From the server"]] as const as [side, label] (side)}
+            <label class={{ on: sync.choices[f.path] === side }}>
+              <input
+                type="radio"
+                name={f.path}
+                checked={sync.choices[f.path] === side}
+                onchange={() => (sync.choices[f.path] = side)}
+              />
+              <b>{label}</b><span>{about(versions[f.path]?.[side], side === "mine")}</span>
+            </label>
+          {/each}
+        </fieldset>
+      {/each}
+    </div>
+    <p class="fine" role="status">
+      {open === 0 ? "Every file has a version." : `Choose a version for ${open} more ${open === 1 ? "file" : "files"}.`}
+    </p>
+    <div class="actions">
+      <button
+        type="button"
+        bind:this={first}
+        disabled={sync.cancelling}
+        onclick={() => (sync.combining ? void sync.cancel() : close())}
+      >
+        Cancel
+      </button>
+      <button type="button" class="go" disabled={sync.combining || open > 0} onclick={() => void sync.combine()}>
+        {sync.combining ? "Combining…" : "Combine"}
+      </button>
+    </div>
   {:else if plan && stops}
     <h2 id="combine-title">Gate can't combine these</h2>
     <p>
@@ -160,9 +224,14 @@
     <p>
       Only one version {one ? "" : "of each "}can stay.
       {#if others.length > 0 && others.length <= 3}Talk to <bdi>{others.join(", ")}</bdi> before you go on.{/if}
+      {#if plan.oursCount === 0}If you take the server’s version, Gate keeps yours for 14 days.{/if}
     </p>
     <div class="actions">
-      <button type="button" bind:this={first} onclick={close}>Close</button>
+      <button type="button" bind:this={first} onclick={close}>{plan.oursCount === 0 ? "Cancel" : "Close"}</button>
+      {#if plan.oursCount === 0}
+        <button type="button" onclick={firstClick(() => void sync.pullChoosing("mine"))}>Keep mine</button>
+        <button type="button" onclick={firstClick(() => void sync.pullChoosing("theirs"))}>Take the server’s version</button>
+      {/if}
       <button type="button" onclick={showFile}>Show {plan.inTheWay.length === 1 ? "the file" : "the first file"}</button>
     </div>
   {:else if plan}
@@ -287,6 +356,48 @@
     overflow-wrap: anywhere;
     color: var(--fg-2);
     font-size: var(--fs-xs);
+  }
+  .vers {
+    max-height: 300px;
+    margin: 0 0 14px;
+    overflow-y: auto;
+  }
+  .ver {
+    min-width: 0;
+    margin: 0 0 12px;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    margin-bottom: 6px;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+  legend span {
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
+  }
+  .ver label {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--line-2);
+    background: var(--bg-2);
+  }
+  .ver label + label {
+    border-top: 0;
+  }
+  .ver label.on {
+    background: var(--bg-3);
+  }
+  .ver label span {
+    margin-inline-start: auto;
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
+  }
+  .ver input {
+    accent-color: var(--volt);
   }
   .fine {
     font-size: var(--fs-sm);

@@ -294,6 +294,8 @@ export interface CombineView {
    * are one file only for Windows, and that is how it is written here.
    */
   both: { path: string; yours: string | null; authorName: string; time: number }[];
+  /** `combine` can do it with a chosen version for each of `both`. */
+  choosable: boolean;
   /** Files with open changes that would have to change as well. */
   inTheWay: CombineView["both"];
 }

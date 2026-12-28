@@ -51,6 +51,8 @@ class SyncStore {
   /** Both sides have new commits: what a combine will do, for the dialog. */
   plan = $state<CombineView | null>(null);
   combining = $state(false);
+  /** Which version stays, by path, for the files of `plan.both`. */
+  choices = $state<Record<string, "mine" | "theirs">>({});
 
   /** What a sync button has to wait for, in words; null when nothing runs. */
   get waiting(): string | null {
@@ -146,10 +148,45 @@ class SyncStore {
     try {
       const plan = await api.combinePreview();
       if (isDirty && plan.inTheWay.length === 0) return false;
-      if (here.isOpen()) this.plan = plan;
+      if (here.isOpen()) {
+        this.choices = {};
+        this.plan = plan;
+      }
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** Pulls past the open changes that the plan names. */
+  async pullChoosing(side: "mine" | "theirs"): Promise<void> {
+    const plan = this.plan;
+    if (!plan || this.running || this.combining || this.detecting || !repo.summary) return;
+    const here = repo.here();
+    const paths = plan.inTheWay.map((f) => f.path);
+    this.plan = null;
+    this.running = "pull";
+    this.cancelling = false;
+    try {
+      await api.pullChoosing(paths, side);
+      if (here.isOpen()) this.lastFetched = Date.now();
+      toasts.success(
+        here.say(
+          side === "mine"
+            ? "Pulled from origin. Your changes stay on top, not committed."
+            : "Pulled from origin. Gate keeps your version for 14 days.",
+        ),
+      );
+    } catch (e) {
+      const err = toApiError(e);
+      if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say(err.message));
+      else here.failed(err);
+    } finally {
+      if (here.isOpen()) {
+        this.running = null;
+        this.cancelling = false;
+      }
+      await refreshAfterGitChange();
     }
   }
 
@@ -162,7 +199,7 @@ class SyncStore {
     this.cancelling = false;
     let ok = false;
     try {
-      await api.combine(plan.ours, plan.theirs);
+      await api.combine(plan.ours, plan.theirs, $state.snapshot(this.choices));
       ok = true;
       const n = plan.theirsCount;
       toasts.success(here.say(`Combined with ${n === 1 ? "1 commit" : `${n} commits`} from the server. Not pushed yet.`));
