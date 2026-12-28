@@ -209,6 +209,7 @@ dependencies = [
  "ignore",
  "notify",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

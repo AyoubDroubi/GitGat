@@ -231,6 +231,26 @@ fn parse_lfs_version(text: &str) -> Option<String> {
     (!version.is_empty()).then(|| version.to_owned())
 }
 
+/// What the person has to know about the start of the app, if anything.
+pub async fn start_warning(state: &AppState) -> Result<Option<ApiError>, ApiError> {
+    let store = state.store();
+    tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        store.backup_error().map(|e| {
+            ApiError::new(
+                "no_backup",
+                format!(
+                    "Barrage Gate brought its recent repositories and settings up to date, but \
+                     could not keep a copy of the old ones: {e}. Nothing is lost. Only an older \
+                     version of Barrage Gate cannot read them any more."
+                ),
+            )
+        })
+    })
+    .await
+    .map_err(join_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

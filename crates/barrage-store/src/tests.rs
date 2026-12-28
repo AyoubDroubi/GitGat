@@ -238,7 +238,7 @@ fn the_old_state_is_kept_before_a_migration() {
     other
         .execute("INSERT INTO settings VALUES ('late', 'x')", [])
         .unwrap();
-    drop(Store::open(&db).unwrap());
+    assert_eq!(Store::open(&db).unwrap().backup_error(), None);
 
     let old = Connection::open(backup_path(&db, 1)).unwrap();
     assert_eq!(migrations::version(&old).unwrap(), 1);
@@ -271,7 +271,12 @@ fn a_copy_that_cannot_be_written_does_not_stop_the_start() {
     database_of_0_1_1(&db);
     std::fs::create_dir(backup_path(&db, 1)).unwrap();
     std::fs::write(backup_path(&db, 1).join("x"), b"").unwrap();
-    assert_eq!(version(&Store::open(&db).unwrap()), 3);
+    let store = Store::open(&db).unwrap();
+    assert_eq!(version(&store), 3);
+    assert!(store.backup_error().is_some());
+    // The next start migrates nothing, so it has nothing to say.
+    drop(store);
+    assert_eq!(Store::open(&db).unwrap().backup_error(), None);
 }
 
 #[test]

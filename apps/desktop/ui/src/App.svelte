@@ -8,6 +8,7 @@
   import { changes } from "./lib/stores/changes.svelte";
   import { repo } from "./lib/stores/repo.svelte";
   import { watchExternalChanges } from "./lib/stores/sync.svelte";
+  import { toasts } from "./lib/stores/toast.svelte";
   import Assets from "./screens/Assets.svelte";
   import RepoFiles from "./screens/RepoFiles.svelte";
   import Branches from "./screens/Branches.svelte";
@@ -44,6 +45,10 @@
     if (runtimeMissing) return;
     const stopExternal = watchExternalChanges();
     void changes.startWatching();
+    api.startWarning().then(
+      (warning) => warning && toasts.error(warning),
+      (e) => toasts.error(e),
+    );
     if (api.isMock()) {
       void repo.loadRecents();
       // Browser preview only: open the fixture so every screen shows data

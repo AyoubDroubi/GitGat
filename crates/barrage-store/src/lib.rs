@@ -83,6 +83,7 @@ pub fn backup_path(path: &Path, version: i64) -> PathBuf {
 pub struct Store {
     conn: Connection,
     journal_mode: String,
+    backup_error: Option<String>,
 }
 
 fn now_secs() -> i64 {
@@ -116,13 +117,23 @@ impl Store {
         let journal_mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        if let Some(path) = path {
-            // Only a help for a way back: without it the app still starts.
-            let _ = migrations::back_up(&conn, path);
-        }
+        // Only a help for a way back: without it the app still starts.
+        let backup_error = path
+            .and_then(|path| migrations::back_up(&conn, path).err())
+            .map(|e| e.to_string());
         migrations::run(&mut conn)?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        Ok(Store { conn, journal_mode })
+        Ok(Store {
+            conn,
+            journal_mode,
+            backup_error,
+        })
+    }
+
+    /// Why the state before a migration was not kept when this was opened.
+    /// `None` when it was, or when nothing was migrated.
+    pub fn backup_error(&self) -> Option<&str> {
+        self.backup_error.as_deref()
     }
 
     /// Journal mode SQLite actually granted (`wal`, or `memory` for in-memory

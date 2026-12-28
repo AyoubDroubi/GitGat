@@ -50,6 +50,11 @@ pub async fn recent_repos(state: State<'_, AppState>) -> Result<Vec<RecentEntry>
 }
 
 #[tauri::command]
+pub async fn start_warning(state: State<'_, AppState>) -> Result<Option<ApiError>, ApiError> {
+    settings::start_warning(&state).await
+}
+
+#[tauri::command]
 pub async fn remove_recent(state: State<'_, AppState>, path: String) -> Result<(), ApiError> {
     repo::remove_recent(&state, &path).await
 }
@@ -475,8 +480,9 @@ mod tests {
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 9] = [
+        const NONE: [&str; 10] = [
             "open_repo",
+            "start_warning",
             "recent_repos",
             "remove_recent",
             "tool_versions",
@@ -494,6 +500,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 54);
+        assert_eq!(seen, 55);
     }
 }

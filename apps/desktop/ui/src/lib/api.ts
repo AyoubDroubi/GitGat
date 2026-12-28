@@ -124,6 +124,8 @@ export const isRefused = (e: unknown): boolean => toApiError(e).kind === "reposi
 
 export const openRepo = (path: string) => call<RepoSummary>("open_repo", { path });
 export const head = () => callRepo<HeadView>("head");
+/** What the person has to know about the start of the app, if anything. */
+export const startWarning = () => call<ApiErrorData | null>("start_warning");
 export const recentRepos = () => call<RecentEntry[]>("recent_repos");
 /** Forgets a recent entry (never touches the folder). */
 export const removeRecent = (path: string) => call<null>("remove_recent", { path });

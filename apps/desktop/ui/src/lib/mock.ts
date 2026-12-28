@@ -549,6 +549,7 @@ function nameLeftOver(files: AffectedFile[]): string {
 /** Commands that have nothing to do with the open repository. */
 const NO_REPOSITORY = new Set([
   "open_repo",
+  "start_warning",
   "recent_repos",
   "remove_recent",
   "tool_versions",
@@ -677,6 +678,10 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   head() {
     const { branch, detachedAt } = repoOrFail().summary;
     return { branch, detachedAt } satisfies HeadView;
+  },
+
+  start_warning() {
+    return null;
   },
 
   recent_repos() {

@@ -37,6 +37,7 @@ barrage-store = { path = "../../../crates/barrage-store" }
 ignore = "0.4.35"
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

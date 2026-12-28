@@ -258,3 +258,25 @@ async fn a_branch_whose_tip_cannot_be_read_has_no_summary_instead_of_failing_the
     let main = listed.iter().find(|b| b.name == "main").unwrap();
     assert_eq!(main.tip_summary.as_deref(), Some("initial"));
 }
+
+#[tokio::test]
+async fn a_start_without_a_copy_of_the_old_data_is_said() {
+    let state = AppState::new(Store::open_in_memory().unwrap());
+    assert_eq!(settings::start_warning(&state).await.unwrap(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("g.db");
+    drop(Store::open(&db).unwrap());
+    // As a version before this one left it, with a folder in the way.
+    let old = rusqlite::Connection::open(&db).unwrap();
+    old.execute_batch("DROP TABLE typed_message; PRAGMA user_version = 2;")
+        .unwrap();
+    drop(old);
+    std::fs::create_dir(barrage_store::backup_path(&db, 2)).unwrap();
+    std::fs::write(barrage_store::backup_path(&db, 2).join("x"), b"").unwrap();
+
+    let state = AppState::new(Store::open(&db).unwrap());
+    let warning = settings::start_warning(&state).await.unwrap().unwrap();
+    assert_eq!(warning.kind, "no_backup");
+    assert!(warning.message.contains("could not keep a copy"));
+}
