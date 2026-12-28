@@ -199,7 +199,7 @@
     busy = true;
     try {
       await api.stopTracking(paths);
-      toasts.success(here.say(`${count(paths.length)} no longer tracked. Commit to make it final.`));
+      toasts.success(here.say(`${count(paths.length)} no longer tracked. Commit to make it final, or unstage in Changes to take it back.`));
     } catch (e) {
       here.failed(e);
     } finally {
@@ -276,6 +276,17 @@
   </section>
 {/snippet}
 
+{#snippet list(source: string)}
+  <!-- A folder of this computer says nothing to anybody else, and may hold a name. -->
+  {#if /(^|\/)info\/exclude$/.test(source)}
+    <bdi class="mono" dir="ltr">.git/info/exclude</bdi> (only on this computer)
+  {:else if /^([a-z]:|\/|~)/i.test(source)}
+    your own list for all repositories
+  {:else}
+    <bdi class="mono" dir="ltr">{source}</bdi>
+  {/if}
+{/snippet}
+
 {#if !repo.summary}
   <NoRepository icon="file" body="Open a repository to see the files that tell Git and your team how it works." />
 {:else}
@@ -336,11 +347,11 @@
                 {#if !found}
                   No rule hides it.
                 {:else if !found.ignores}
-                  Line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi> keeps it visible.
+                  Line {found.line} of {@render list(found.source)} keeps it visible.
                 {:else if reason.answer.tracked}
-                  It is in Git already, so line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi> does nothing for it.
+                  It is in Git already, so line {found.line} of {@render list(found.source)} does nothing for it.
                 {:else}
-                  <span>Ignored by line {found.line} of <bdi class="mono" dir="ltr">{found.source}</bdi></span>
+                  <span>Ignored by line {found.line} of {@render list(found.source)}</span>
                 {/if}
                 {#if found}<code dir="ltr">{found.pattern}</code>{/if}
               {:else}

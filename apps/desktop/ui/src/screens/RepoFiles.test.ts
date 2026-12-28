@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as api from "../lib/api";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, answerMock, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
@@ -259,6 +259,7 @@ describe("Repository files", () => {
     await fireEvent.click(within(dialog).getByRole("button", { name: "Stop tracking" }));
     await waitFor(() => expect(view.queryByText(/files are in Git although/)).toBeNull());
     expect((sent("stop_tracking")[0].args.paths as string[]).length).toBe(2);
+    expect(toasts.items.at(-1)?.message).toContain("unstage in Changes to take it back");
   });
 
   it("tells which line hides a file, and that a rule does nothing for a tracked one", async () => {
@@ -276,6 +277,26 @@ describe("Repository files", () => {
     await waitFor(() => expect(view.getByText(/is in Git already/)).toBeTruthy());
     await ask("README.md");
     await waitFor(() => expect(view.getByText(/No rule hides it/)).toBeTruthy());
+  });
+
+  it("says whose list a rule outside the repository is in, without the folder", async () => {
+    const view = await screen();
+    const field = view.getByLabelText("File or folder");
+    const ask = async (source: string) => {
+      answerMock("why_ignored")({ tracked: false, rule: { source, line: 3, pattern: "*.bak", ignores: true } });
+      await fireEvent.input(field, { target: { value: "a.bak" } });
+      await fireEvent.submit(field.closest("form") as HTMLFormElement);
+    };
+    await ask("C:/Users/somebody/.config/git/ignore");
+    await waitFor(() => expect(view.getByText(/Ignored by line 3 of/).textContent).toContain("your own list for all repositories"));
+    expect(view.container.textContent).not.toContain("somebody");
+    for (const source of [".git/info/exclude", "C:/Users/somebody/Game/.git/info/exclude"]) {
+      await ask(source);
+      await waitFor(() =>
+        expect(view.getByText(/Ignored by line 3 of/).textContent).toContain(".git/info/exclude (only on this computer)"),
+      );
+      expect(view.container.textContent).not.toContain("somebody");
+    }
   });
 
   it("shows only the answer to the last question", async () => {
