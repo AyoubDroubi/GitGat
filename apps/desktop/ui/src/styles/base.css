@@ -74,3 +74,8 @@ bdi {
 .arabic-fallback {
   font-family: "IBM Plex Sans Arabic", var(--font-ui);
 }
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--volt);
+}

@@ -50,3 +50,42 @@ describe("Gate tokens over ad-hoc values (review round 1)", () => {
     expect(offenders.map((f) => f.slice(SRC.length + 1))).toEqual([]);
   });
 });
+
+describe("Repository files at 150% and in light", () => {
+  const read = (...parts: string[]) => readFileSync(join(SRC, ...parts), "utf8");
+
+  // The dialog scrolls when the window is low: its buttons must not scroll away.
+  it.each(["CreateFileDialog", "AddRulesDialog", "LicenceDialog"])("%s keeps its buttons in sight", (name) => {
+    const rule = read("lib", "components", `${name}.svelte`).match(/\n  \.actions \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/position:\s*sticky/);
+    expect(rule).toMatch(/bottom:\s*0/);
+    expect(rule).toMatch(/background:/);
+  });
+
+  it("draws every chosen box in the brand colour, not in the browser's blue", () => {
+    const css = read("styles", "base.css");
+    expect(css).toMatch(/input\[type="checkbox"\],\s*input\[type="radio"\] \{\s*accent-color: var\(--volt\)/);
+  });
+
+  it.each(["dark", "light"])("the red button of Stop tracking can be read in %s", (theme) => {
+    const [dark, light] = read("styles", "tokens.css").split(/\[data-theme="light"\]/);
+    const token = (name: string) => {
+      const at = (css: string) => css.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`))?.[1];
+      return (theme === "light" ? at(light) : undefined) ?? at(dark)!;
+    };
+    const luminance = (hex: string) => {
+      const [r, g, b] = [1, 3, 5]
+        .map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string) => {
+      const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+      return (high + 0.05) / (low + 0.05);
+    };
+    const style = read("screens", "RepoFiles.svelte");
+    const rules = [...style.matchAll(/\n  \.danger[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join("");
+    const ground = rules.match(/background: var\(--([\w-]+)\)/)?.[1] ?? "bg-3";
+    expect(contrast(token("err"), token(ground))).toBeGreaterThanOrEqual(4.5);
+  });
+});

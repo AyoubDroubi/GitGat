@@ -607,7 +607,10 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  .danger {
+  /* On the ground of other buttons the red is too faint in light. */
+  .danger,
+  .danger:hover:not(:disabled) {
+    background: var(--bg-2);
     border-color: var(--err);
     color: var(--err);
     font-weight: 600;

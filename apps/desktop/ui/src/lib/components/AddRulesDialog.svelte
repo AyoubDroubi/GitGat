@@ -155,10 +155,16 @@
   .error {
     color: var(--err);
   }
+  /* In sight also when the window is low and the dialog scrolls. */
   .actions {
+    position: sticky;
+    bottom: 0;
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+    margin: 0 -20px -20px;
+    padding: 12px 20px 20px;
+    background: var(--bg-1);
   }
   button {
     padding: 6px 12px;
