@@ -233,8 +233,9 @@ pub async fn asides(state: &AppState, repo: u64) -> Result<Vec<AsideView>, ApiEr
         .collect())
 }
 
-/// Puts it back into the folder.
-pub async fn bring_aside(state: &AppState, repo: u64, id: &str) -> Result<(), ApiError> {
+/// Puts it back into the folder. Returns the files whose staged version did not
+/// fit: that one still waits.
+pub async fn bring_aside(state: &AppState, repo: u64, id: &str) -> Result<Vec<String>, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let result = repo.git.bring_aside(id, &repo.cancel).await;
     record(state, &repo, "bring_aside", id, &result).await;

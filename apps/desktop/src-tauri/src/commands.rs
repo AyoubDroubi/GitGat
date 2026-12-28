@@ -386,7 +386,7 @@ pub async fn bring_aside(
     state: State<'_, AppState>,
     repo: u64,
     id: String,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     branches::bring_aside(&state, repo, &id).await
 }
 

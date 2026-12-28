@@ -153,3 +153,60 @@ async fn what_a_terminal_put_aside_is_listed_too() {
     cli.bring_aside(&waiting[0].id, &cancel).await.unwrap();
     assert_eq!(read(&repo, "mine.txt"), "my work\n");
 }
+
+#[tokio::test]
+async fn a_staged_version_that_does_not_fit_any_more_stays_in_the_stash() {
+    let repo = TestRepo::new();
+    let text = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n8\n{last}\n");
+    repo.write("file.txt", text("1", "9").as_bytes());
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "base"]);
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    repo.write("file.txt", text("other", "9").as_bytes());
+    repo.git(&["commit", "-qam", "other"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("file.txt", text("staged", "9").as_bytes());
+    repo.git(&["add", "file.txt"]);
+    repo.write("file.txt", text("1", "mine").as_bytes());
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    cli.switch_with("other", OpenWork::Aside, &cancel)
+        .await
+        .unwrap();
+
+    let id = cli.asides(&cancel).await.unwrap()[0].id.clone();
+    let left = cli.bring_aside(&id, &cancel).await.unwrap();
+    assert_eq!(left, ["file.txt"]);
+    assert_eq!(read(&repo, "file.txt"), text("other", "mine"));
+    assert_eq!(cli.asides(&cancel).await.unwrap()[0].id, id);
+    let staged = repo.git(&["show", &format!("{id}^2:file.txt")]);
+    assert_eq!(staged.replace("\r\n", "\n"), text("staged", "9"));
+}
+
+#[tokio::test]
+async fn a_new_file_in_the_way_stops_it_before_anything_changes() {
+    let (repo, cli) = open_work(false).await;
+    let cancel = CancellationToken::new();
+    repo.write("new.txt", b"new\n");
+    repo.git(&["stash", "push", "-q", "-u"]);
+    let waiting = cli.asides(&cancel).await.unwrap();
+    assert_eq!(waiting[0].files, ["mine.txt", "new.txt"]);
+    // Ignored, so the status does not show it.
+    repo.write(".git/info/exclude", b"new.txt\n");
+    repo.write("new.txt", b"another\n");
+    let result = cli.bring_aside(&waiting[0].id, &cancel).await;
+    assert_eq!(code(result), "would_overwrite");
+    assert_eq!(read(&repo, "mine.txt"), "base\n");
+    assert_eq!(read(&repo, "new.txt"), "another\n");
+}
+
+#[tokio::test]
+async fn a_file_with_only_a_staged_version_is_listed() {
+    let (repo, cli) = open_work(false).await;
+    let cancel = CancellationToken::new();
+    repo.write("both.txt", b"staged\n");
+    repo.git(&["add", "both.txt"]);
+    repo.write("both.txt", b"base\n");
+    repo.git(&["stash", "push", "-q"]);
+    let waiting = cli.asides(&cancel).await.unwrap();
+    assert_eq!(waiting[0].files, ["both.txt", "mine.txt"]);
+}

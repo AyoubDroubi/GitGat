@@ -3,6 +3,8 @@
 //! They wait in git's own stash, so that every other Git program shows them
 //! too, and `git lfs prune` leaves their large files alone.
 
+use std::collections::BTreeSet;
+
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
@@ -29,7 +31,10 @@ pub struct Aside {
     pub message: String,
     /// In seconds since 1970.
     pub time: i64,
+    /// Also those that only have a staged version, and new files.
     pub files: Vec<String>,
+    /// Whether another program put new files in too (`git stash -u`).
+    has_new: bool,
 }
 
 const OURS: &str = "Put aside on ";
@@ -48,6 +53,14 @@ fn parse_entry(text: &str) -> (Option<String>, String) {
         Some((branch, words)) => (Some(branch.to_owned()), words.to_owned()),
         None => (None, text.to_owned()),
     }
+}
+
+fn names(list: &[u8]) -> BTreeSet<String> {
+    String::from_utf8_lossy(list)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What a switch took out of the folder, to put it back when it fails.
@@ -192,48 +205,78 @@ impl GitCli {
             .run_ok(
                 self.command()
                     .args(["--no-optional-locks", "stash", "list"])
-                    .arg("--format=%H%x00%ct%x00%gs"),
+                    .arg("--format=%H%x00%P%x00%ct%x00%gs"),
                 "git stash list",
                 cancel,
             )
             .await?;
         let mut asides = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut parts = line.splitn(3, '\0');
-            let (Some(id), Some(time), Some(text)) = (parts.next(), parts.next(), parts.next())
+            let mut parts = line.splitn(4, '\0');
+            let (Some(id), Some(parents), Some(time), Some(text)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
             else {
                 return Err(GitError::Parse(format!("incomplete stash entry `{line}`")));
             };
-            let changed = self
-                .run_ok(
-                    self.command()
-                        .args(["--no-optional-locks", "diff-tree", "-r", "-z"])
-                        .args(["--name-only", "--no-renames"])
-                        .args([format!("{id}^1"), id.to_owned()]),
-                    "git diff-tree",
-                    cancel,
-                )
-                .await?;
+            let (base, staged) = (format!("{id}^1"), format!("{id}^2"));
+            let mut files = self.changed_in_tree(&base, id, cancel).await?;
+            files.extend(self.changed_in_tree(&base, &staged, cancel).await?);
+            let has_new = parents.split(' ').count() > 2;
+            if has_new {
+                files.extend(self.new_in_aside(id, cancel).await?);
+            }
             let (branch, message) = parse_entry(text);
             asides.push(Aside {
                 id: id.to_owned(),
                 branch,
                 message,
                 time: time.parse().unwrap_or_default(),
-                files: String::from_utf8_lossy(&changed.stdout)
-                    .split('\0')
-                    .filter(|path| !path.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
+                files: files.into_iter().collect(),
+                has_new,
             });
         }
         Ok(asides)
     }
 
+    async fn changed_in_tree(
+        &self,
+        old: &str,
+        new: &str,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeSet<String>, GitError> {
+        let spec = self
+            .command()
+            .args(["--no-optional-locks", "diff-tree", "-r", "-z"])
+            .args(["--name-only", "--no-renames", old, new]);
+        let out = self.run_ok(spec, "git diff-tree", cancel).await?;
+        Ok(names(&out.stdout))
+    }
+
+    /// The new files of an entry lie in a commit of their own.
+    async fn new_in_aside(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeSet<String>, GitError> {
+        let spec = self
+            .command()
+            .args(["--no-optional-locks", "ls-tree", "-r", "-z", "--name-only"])
+            .arg(format!("{id}^3"));
+        let out = self.run_ok(spec, "git ls-tree", cancel).await?;
+        Ok(names(&out.stdout))
+    }
+
     /// Puts work that waits back into the folder, staged as it was, and takes it
     /// out of the stash. Changes nothing when a file would get a conflict or has
     /// other changes by now.
-    pub async fn bring_aside(&self, id: &str, cancel: &CancellationToken) -> Result<(), GitError> {
+    ///
+    /// A staged version may not fit any more although the file does. The entry
+    /// then stays in the stash, and the result names those files.
+    pub async fn bring_aside(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
         let asides = self.asides(cancel).await?;
         let Some(aside) = asides.iter().find(|a| a.id == id) else {
             return Err(GitError::InvalidInput(format!("`{id}` is not put aside")));
@@ -249,6 +292,21 @@ impl GitCli {
                 GitErrorKind::WouldOverwrite,
                 format!("{} changed here in the meantime", name_files(&taken)),
             ));
+        }
+        // git would stop at such a file after it has changed the others.
+        if aside.has_new {
+            let new = self.new_in_aside(id, cancel).await?;
+            let in_the_way: Vec<&str> = new
+                .iter()
+                .map(String::as_str)
+                .filter(|path| self.root().join(path).symlink_metadata().is_ok())
+                .collect();
+            if !in_the_way.is_empty() {
+                return Err(GitError::specific(
+                    GitErrorKind::WouldOverwrite,
+                    format!("{} is in the folder already", name_files(&in_the_way)),
+                ));
+            }
         }
         let trial = run(
             self.command()
@@ -284,16 +342,24 @@ impl GitCli {
                 };
                 spec.arg(id).timeout(self.work_limit)
             };
-            // What was staged may not fit any more, although the files do.
-            // git says so before it changes anything.
+            // git says that a staged version does not fit before it changes
+            // anything.
+            let mut left = Vec::new();
             if self
                 .run_ok(apply(true), "git stash apply", cancel)
                 .await
                 .is_err()
             {
+                let (base, staged) = (format!("{id}^1"), format!("{id}^2"));
+                let was_staged = self.changed_in_tree(&base, &staged, cancel).await?;
+                let differs = self.changed_in_tree(&staged, id, cancel).await?;
                 self.run_ok(apply(false), "git stash apply", cancel).await?;
+                left = was_staged.intersection(&differs).cloned().collect();
             }
-            self.drop_aside(id, cancel).await
+            if left.is_empty() {
+                self.drop_aside(id, cancel).await?;
+            }
+            Ok(left)
         })
         .await
     }
