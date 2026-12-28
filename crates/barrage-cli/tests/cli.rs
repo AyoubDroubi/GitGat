@@ -1407,6 +1407,16 @@ fn an_edit_made_after_the_stop_was_seen_is_the_persons_own() {
 }
 
 #[test]
+fn the_lock_of_a_killed_pull_is_named_before_the_files_it_left() {
+    let repo = killed_half_way(&["pull"]);
+    assert!(repo.work.path().join(".git/index.lock").exists());
+    // While it is there, none of the steps for the files works.
+    fails(&repo, &["pull"], 1, "index_locked");
+    unlock(&repo);
+    fails(&repo, &["pull"], 3, "partly_updated");
+}
+
+#[test]
 fn a_lock_a_killed_git_left_is_named() {
     let repo = killed_half_way(&["switch", "side"]);
     assert!(repo.work.path().join(".git/index.lock").exists());

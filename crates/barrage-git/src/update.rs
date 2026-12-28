@@ -122,16 +122,8 @@ impl GitCli {
         let what = format!("git {}", update.operation);
         let from = self.head_or_empty(cancel).await?;
         let mut record = self.load_record();
-        if self.is_lock_left(&record) {
-            // git would refuse as well, but the record has to stay.
-            return Err(GitError::specific(
-                GitErrorKind::IndexLocked,
-                format!(
-                    "an earlier {} was killed and left `index.lock` in the git directory",
-                    record.operation
-                ),
-            ));
-        }
+        // git would refuse as well, but the record has to stay.
+        self.refuse_lock_left(&record)?;
         let earlier = record.files.clone();
         update.operation.clone_into(&mut record.operation);
         record.running = update.to.map(|to| (from.clone(), to.to_owned()));
@@ -401,42 +393,57 @@ impl GitCli {
             .await
     }
 
+    /// Fails while the `index.lock` of an operation in `record` that was killed
+    /// is there. Until that is gone, no file can be put in order either.
+    fn refuse_lock_left(&self, record: &Record) -> Result<(), GitError> {
+        if !self.is_lock_left(record) {
+            return Ok(());
+        }
+        Err(GitError::specific(
+            GitErrorKind::IndexLocked,
+            format!(
+                "an earlier {} was killed and left `index.lock` in the git directory",
+                record.operation
+            ),
+        ))
+    }
+
     /// The status before files are replaced. Fails while the rest of an earlier
     /// operation is there that git would take for its own result.
     pub(crate) async fn ready_for_update(
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<FileChange>, GitError> {
+        // Before the files: the steps for them fail while the lock is there.
+        self.refuse_lock_left(&self.load_record())?;
         let before = self.status(cancel).await?;
         let (record, left) = self.settle(&before, cancel).await?;
         // git takes a staged leftover for its own result, whatever the disk
         // holds: the pull would succeed, and a file that is missing or old
         // look like a person's change. Untracked ones it refuses by itself, if
-        // they are in the way. A lock that is left has an error of its own.
+        // they are in the way.
         let is_untracked = |file: &AffectedFile| {
             before
                 .iter()
                 .any(|c| c.path.as_str() == file.path && c.unstaged == Some(ChangeKind::Untracked))
         };
-        if !self.is_lock_left(&record) {
-            match left {
-                Some(left) if left.iter().all(is_untracked) => {}
-                Some(left) => return Err(left_by_earlier(&record.operation, left)),
-                // Any changed file may be a leftover then.
-                None if before
-                    .iter()
-                    .any(|c| c.unstaged != Some(ChangeKind::Untracked)) =>
-                {
-                    return Err(GitError::specific(
-                        GitErrorKind::PartlyUpdated,
-                        format!(
-                            "an earlier {} did not finish, and it cannot be told which of the changed files it left",
-                            record.operation
-                        ),
-                    ));
-                }
-                None => {}
+        match left {
+            Some(left) if left.iter().all(is_untracked) => {}
+            Some(left) => return Err(left_by_earlier(&record.operation, left)),
+            // Any changed file may be a leftover then.
+            None if before
+                .iter()
+                .any(|c| c.unstaged != Some(ChangeKind::Untracked)) =>
+            {
+                return Err(GitError::specific(
+                    GitErrorKind::PartlyUpdated,
+                    format!(
+                        "an earlier {} did not finish, and it cannot be told which of the changed files it left",
+                        record.operation
+                    ),
+                ));
             }
+            None => {}
         }
         Ok(before)
     }
