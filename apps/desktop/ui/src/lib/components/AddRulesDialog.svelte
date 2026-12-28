@@ -69,7 +69,9 @@
     error = null;
     try {
       const added = await api.addRules(wanted);
-      if (here.isOpen()) onadded(wanted.length, added);
+      // Another program can have written some of them meanwhile.
+      const lines = added.split(/\r?\n/).filter(Boolean).length;
+      if (here.isOpen()) onadded(lines, added);
     } catch (err) {
       if (here.isOpen()) error = friendlyMessage(api.toApiError(err));
       else here.failed(err);

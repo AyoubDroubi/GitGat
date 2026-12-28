@@ -531,6 +531,8 @@ pub fn with_rules(before: &[u8], rules: &[String]) -> Result<Option<Vec<u8>>, Wr
 
 /// Those of `rules` that the `.gitignore` in `before` does not have yet, also
 /// not in another spelling: `Saved/` and `Saved/*` say enough about `/Saved/`.
+/// A rule that would hide again what a line with `!` keeps is left out as well:
+/// at the end of the file it would win.
 /// Only a comparison of words. Git itself is asked before a rule is added.
 pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
     let bare = |rule: &str| {
@@ -539,12 +541,25 @@ pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
         let rule = rule.strip_suffix("/*").unwrap_or(rule);
         rule.trim_end_matches('/').to_owned()
     };
+    // `.env*` says enough about `.env.local`.
+    let covers = |line: &str, wanted: &str| {
+        line == wanted
+            || line.strip_suffix('*').is_some_and(|start| {
+                !start.contains(['*', '?', '['])
+                    && wanted
+                        .strip_prefix(start)
+                        .is_some_and(|rest| !rest.contains('/'))
+            })
+    };
     let text = String::from_utf8_lossy(before);
-    let there: Vec<(String, bool)> = text
+    let (kept, hidden): (Vec<&str>, Vec<&str>) = text
         .trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim_end)
-        .filter(|line| !line.is_empty() && !line.starts_with(['#', '!']))
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .partition(|line| line.starts_with('!'));
+    let there: Vec<(String, bool)> = hidden
+        .into_iter()
         .map(|line| {
             // Without a slash before its end, a rule counts in every folder.
             let anywhere = line.starts_with("**/") || !line.trim_end_matches('/').contains('/');
@@ -554,14 +569,53 @@ pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
     rules
         .iter()
         .filter(|rule| {
+            if rule.starts_with('!') {
+                return !kept.contains(&rule.as_str());
+            }
             let wanted = bare(rule);
             let last = wanted.rsplit('/').next().unwrap_or_default();
-            !there
+            let is_there = there
                 .iter()
-                .any(|(line, anywhere)| *line == wanted || (*anywhere && line == last))
+                .any(|(line, anywhere)| covers(line, &wanted) || (*anywhere && covers(line, last)));
+            !is_there && !kept.iter().any(|line| hides(rule, &line[1..]))
         })
         .cloned()
         .collect()
+}
+
+/// Whether `rule` hides what the rule `kept` is about, or a folder it is in.
+fn hides(rule: &str, kept: &str) -> bool {
+    fn parts(rule: &str) -> (Vec<&str>, bool) {
+        // Without a slash before its end, a rule counts in every folder.
+        let anywhere = !rule.trim_end_matches('/').contains('/');
+        (rule.trim_matches('/').split('/').collect(), anywhere)
+    }
+    fn fits(pattern: &[u8], name: &[u8]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some((b'*', rest)) => (0..=name.len()).any(|at| fits(rest, &name[at..])),
+            Some((first, rest)) => name.split_first().is_some_and(|(letter, more)| {
+                (*first == b'?' || first == letter) && fits(rest, more)
+            }),
+        }
+    }
+    fn reaches(rule: &[&str], path: &[&str]) -> bool {
+        match rule.split_first() {
+            None => true,
+            Some((&"**", rest)) => (0..=path.len()).any(|at| reaches(rest, &path[at..])),
+            Some((first, rest)) => path.split_first().is_some_and(|(name, more)| {
+                fits(first.as_bytes(), name.as_bytes()) && reaches(rest, more)
+            }),
+        }
+    }
+    let (mut rule, rule_anywhere) = parts(rule);
+    let (kept, kept_anywhere) = parts(kept);
+    // Both about a name in any folder, or the rule about one of those folders.
+    let last = [*rule.last().unwrap_or(&"")];
+    if rule_anywhere {
+        rule.insert(0, "**");
+    }
+    reaches(&rule, &kept) || (kept_anywhere && reaches(&last, &kept))
 }
 
 /// Adds `rules` to the end of the `.gitignore` (see [`with_rules`]). Returns
@@ -816,8 +870,8 @@ mod tests {
         ] {
             assert!(!missing(there, "/Game/Saved/"), "{there}");
         }
-        // Another folder, only a comment, and the opposite.
-        for other in ["/Saved/", "Saved/*", "# /Game/Saved/", "!/Game/Saved/", ""] {
+        // Another folder, and only a comment.
+        for other in ["/Saved/", "Saved/*", "# /Game/Saved/", ""] {
             assert!(missing(other, "/Game/Saved/"), "{other}");
         }
         assert!(!missing(

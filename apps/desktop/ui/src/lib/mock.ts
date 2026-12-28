@@ -1195,7 +1195,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   add_rules(args) {
     const f = repoFilesOf(repoOrFail());
-    const added = (args.rules as string[]).map((r) => `${r}\n`).join("");
+    const there = (f.texts.gitignore ?? "").split("\n");
+    const added = (args.rules as string[])
+      .filter((r) => !there.includes(r))
+      .map((r) => `${r}\n`)
+      .join("");
     f.texts.gitignore = (f.texts.gitignore ?? "") + added;
     return added;
   },

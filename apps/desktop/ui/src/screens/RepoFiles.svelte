@@ -133,7 +133,7 @@
   function onAdded(count: number, text: string) {
     adding = null;
     created = null;
-    added = { count, text };
+    added = count > 0 ? { count, text } : null;
     forgetWhy();
     void load();
   }
@@ -211,7 +211,6 @@
   async function ask(e: SubmitEvent) {
     e.preventDefault();
     forgetWhy();
-    const mine = whySeq;
     const wanted = path.trim().replaceAll("\\", "/");
     if (wanted) await answer(wanted);
   }
@@ -223,7 +222,9 @@
       const next = await api.whyIgnored(wanted);
       if (mine === whySeq) reason = { path: wanted, answer: next };
     } catch (err) {
-      if (mine === whySeq) whyError = text(err);
+      if (mine !== whySeq) return;
+      reason = null;
+      whyError = text(err);
     }
   }
 

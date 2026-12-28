@@ -110,6 +110,31 @@ describe("Repository files", () => {
     await waitFor(() => expect(row(view, ".gitignore").getByText(/6 usual rules/)).toBeTruthy());
   });
 
+  it("counts only the rules that were really added", async () => {
+    const { view, dialog: create, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "/Game/Saved/\n" } });
+    await fireEvent.click(create.getByRole("button", { name: "Create file" }));
+    const openRules = async (missing: number) => {
+      await waitFor(() => expect(row(view, ".gitignore").getByText(new RegExp(`${missing} usual rules`))).toBeTruthy());
+      await fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Add rules to .gitignore" }));
+      return within(view.container.querySelector("dialog.rules") as HTMLElement);
+    };
+    const submit = (dialog: Awaited<ReturnType<typeof openRules>>) =>
+      fireEvent.submit(dialog.getByRole("button", { name: /^Add \d/ }).closest("form") as HTMLFormElement);
+    // Another program writes one of them, and then the rest, while the dialog is open.
+    let dialog = await openRules(6);
+    await api.addRules(["/Game/Intermediate/"]);
+    await submit(dialog);
+    await waitFor(() => expect(view.getByText(/Added 4 rules to .gitignore/)).toBeTruthy());
+    await fireEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(view.queryByText(/Added 4 rules/)).toBeNull());
+    dialog = await openRules(5);
+    await api.addRules(sent("add_rules")[1].args.rules as string[]);
+    await submit(dialog);
+    await waitFor(() => expect(view.container.querySelector("dialog.rules")!.hasAttribute("open")).toBe(false));
+    expect(view.queryByText(/Added/)).toBeNull();
+  });
+
   it("shows the whole text and what it hides, and writes nothing before Create", async () => {
     const { dialog, text } = await openCreate();
     expect(text().value).toContain("/Game/Saved/");
@@ -223,7 +248,6 @@ describe("Repository files", () => {
     await fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(view.getByText(".gitignore")).toBeTruthy());
   });
-});
 
   describe("when another program changes the files", () => {
     beforeEach(() => changes.startWatching());
@@ -261,3 +285,4 @@ describe("Repository files", () => {
       expect(sent("repo_files")).toEqual([]);
     });
   });
+});

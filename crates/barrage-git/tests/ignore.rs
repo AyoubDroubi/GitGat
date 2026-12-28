@@ -5,7 +5,10 @@ mod support;
 use barrage_core::RepoPath;
 use barrage_git::{
     GitCli, GitError, IgnoreReason,
-    standard::{UnrealChoice, unreal_projects, unreal_rules},
+    standard::{
+        IgnoreKind, StandardFile, UnrealChoice, add_rules, missing_rules, suggestion,
+        unreal_projects, unreal_rules,
+    },
 };
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
@@ -227,4 +230,76 @@ async fn stop_tracking_does_not_end_a_conflict() {
         repo.git(&["status", "--porcelain"])
             .starts_with("UU old.log")
     );
+}
+
+/// The usual rules of a Node project, as Gate writes them.
+fn node_rules(repo: &TestRepo) -> (String, Vec<String>) {
+    let text = suggestion(
+        repo.work.path(),
+        StandardFile::GitIgnore,
+        IgnoreKind::Node,
+        UnrealChoice::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let rules = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    (text, rules)
+}
+
+#[test]
+fn nothing_is_missing_right_after_gate_wrote_the_file() {
+    let repo = TestRepo::new();
+    let (text, rules) = node_rules(&repo);
+    assert!(rules.contains(&"!.env.example".to_owned()));
+    assert_eq!(missing_rules(text.as_bytes(), &rules), Vec::<String>::new());
+}
+
+/// The last line that fits wins in git, so a rule at the end can hide again
+/// what a person took out.
+#[tokio::test]
+async fn added_rules_never_hide_what_the_person_keeps() {
+    let repo = TestRepo::new();
+    let (_, rules) = node_rules(&repo);
+    let cli = repo.cli().await;
+    for own in [".env*\n!.env.example\n", ".env\n!.env.example\n"] {
+        repo.write(".gitignore", own.as_bytes());
+        let missing = missing_rules(own.as_bytes(), &rules);
+        assert!(!missing.is_empty());
+        assert!(
+            !missing.iter().any(|rule| rule.contains(".env")),
+            "{missing:?}"
+        );
+        add_rules(repo.work.path(), &missing).unwrap();
+        let kept = why(&cli, ".env.example").await;
+        assert!(kept.rule.is_none_or(|rule| !rule.ignores()), "{own}");
+        assert!(why(&cli, ".env").await.rule.unwrap().ignores());
+    }
+}
+
+#[test]
+fn a_rule_that_would_undo_a_line_with_an_exclamation_mark_is_not_offered() {
+    let offered =
+        |before: &str, rule: &str| !missing_rules(before.as_bytes(), &[rule.to_owned()]).is_empty();
+    for (own, rule) in [
+        ("!/Game/Saved/", "/Game/Saved/"),
+        ("!/Game/Saved/Keep/*.txt", "/Game/Saved/"),
+        ("!Binaries/", "/Game/Binaries/"),
+        ("!/Plugins/Door/Intermediate/", "/Plugins/**/Intermediate/"),
+        ("!Tools.sln", "/*.sln"),
+    ] {
+        assert!(!offered(own, rule), "{own} and {rule}");
+    }
+    for (own, rule) in [
+        ("!/Game/Content/", "/Game/Saved/"),
+        ("!keep.txt", "/Game/Saved/"),
+        (".envelope*", ".env"),
+        ("Game/Sav*/Old", "/Game/Saved/"),
+        ("!.env", "!.env.example"),
+    ] {
+        assert!(offered(own, rule), "{own} and {rule}");
+    }
 }
