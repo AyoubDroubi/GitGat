@@ -799,6 +799,12 @@ impl GitCli {
             .await
     }
 
+    /// Whether something new stands where a deleted file was: a discard of
+    /// that file is refused.
+    pub fn place_is_taken(&self, path: &RepoPath) -> bool {
+        place_is_taken(&self.root, path)
+    }
+
     async fn discard_impl(
         &self,
         paths: &[RepoPath],
@@ -820,6 +826,17 @@ impl GitCli {
         if !untracked.is_empty() {
             return Err(GitError::UntrackedDiscard(untracked));
         }
+        // A folder would stand for everything in it, also what is not named.
+        if let Some(folder) = paths.iter().find(|p| {
+            let inside = format!("{}/", p.as_str());
+            !status.iter().any(|c| c.path == **p)
+                && status.iter().any(|c| c.path.as_str().starts_with(&inside))
+        }) {
+            return Err(GitError::InvalidInput(format!(
+                "`{}` is a folder: name its files",
+                folder.as_str()
+            )));
+        }
         // git would delete what is there now, new files and all.
         let taken: Vec<&str> = paths
             .iter()
@@ -827,7 +844,7 @@ impl GitCli {
                 status
                     .iter()
                     .any(|c| c.path == **p && c.unstaged == Some(ChangeKind::Deleted))
-                    && place_is_taken(&self.root, p)
+                    && self.place_is_taken(p)
             })
             .map(|p| p.as_str())
             .collect();

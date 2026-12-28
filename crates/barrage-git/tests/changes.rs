@@ -206,6 +206,15 @@ async fn discard_never_deletes_what_took_the_place_of_a_file() {
         assert!(err.to_string().contains(&format!("`{path}`")), "{err}");
         assert_eq!(std::fs::read(work.join(new)).unwrap(), b"precious");
     }
+    // A folder is no file.
+    repo.write("README.md", b"edited");
+    repo.write("docs/x", b"new");
+    repo.git(&["add", "docs/x"]);
+    repo.write("docs/x", b"newer");
+    let err = cli.discard(&[rp("docs")], &cancel).await.unwrap_err();
+    assert_eq!(err.kind().as_str(), "invalid_input", "{err}");
+    repo.git(&["rm", "-q", "-f", "docs/x"]);
+    repo.git(&["checkout", "-q", "--", "README.md"]);
     // Out of the way, the files come back.
     std::fs::remove_file(work.join("a/new.txt")).unwrap();
     std::fs::remove_file(work.join("dir")).unwrap();
