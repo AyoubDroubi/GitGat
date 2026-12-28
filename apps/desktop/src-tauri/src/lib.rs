@@ -3,6 +3,7 @@
 pub mod api;
 mod commands;
 pub mod error;
+mod place;
 pub mod state;
 pub mod watch;
 
@@ -31,6 +32,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| match open_store(app) {
             Ok(state) => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let store = state.store();
+                    place::restore(&window, &store.lock().unwrap_or_else(|p| p.into_inner()));
+                }
                 app.manage(state);
                 Ok(())
             }
@@ -107,9 +112,14 @@ pub fn run() {
 /// Lets the page write down what was typed last. It closes also when the page
 /// does not answer.
 fn close_soon(window: Window) {
+    let place = place::of(&window);
     let _ = window.hide();
     let _ = window.emit(WINDOW_CLOSING, ());
     std::thread::spawn(move || {
+        if let (Some(place), Some(state)) = (place, window.try_state::<AppState>()) {
+            let store = state.store();
+            place::keep(&store.lock().unwrap_or_else(|p| p.into_inner()), place);
+        }
         std::thread::sleep(LAST_WORDS);
         let _ = window.destroy();
     });
