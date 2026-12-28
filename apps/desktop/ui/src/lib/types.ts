@@ -411,6 +411,8 @@ export interface AssetsSummary {
   unlistedTotal: number;
 }
 
+export type AssetSort = "path" | "name" | "kind" | "size" | "change";
+
 export interface AssetQuery {
   search: string;
   /** All kinds when null. */
@@ -421,6 +423,9 @@ export interface AssetQuery {
   changed: boolean;
   /** Levels whose actors are listed one by one ("" = level not known). */
   expanded: string[];
+  /** `path`: folder by folder. A level keeps its actors below it. */
+  sort: AssetSort;
+  descending: boolean;
   /** Mock-only, see `MockLock`. */
   lock?: LockFilter;
 }
@@ -618,6 +623,25 @@ export interface IgnoredFiles {
   files: number;
   /** Assets of Unreal in a `Content` folder. */
   assets: number;
+}
+
+export type RuleFault = { line: number; rule: string } & (
+  | { kind: "same"; asLine: number }
+  | { kind: "cancelled"; by: number; with: string }
+  | { kind: "folderIgnored"; folder: string }
+);
+
+export interface RuleCheck {
+  rules: number;
+  faults: RuleFault[];
+  /** They hide nothing now, which is no mistake. */
+  idle: string[];
+}
+
+/** The whole `.gitignore` before and after a line was taken out, for Undo. */
+export interface RemovedRule {
+  before: string;
+  after: string;
 }
 
 /** Files of one type that no rule sends to LFS. */

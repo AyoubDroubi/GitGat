@@ -231,6 +231,16 @@ export function mockAssetsPage(
     blocks.push({ key: key || "\uffff", rows: [head, ...(g.actors.expanded ? g.rows : [])] });
   }
   if (groups.size) blocks.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  if (query.sort !== "path") {
+    const value = (row: AssetRow): string | number => {
+      if (row.type === "group") return query.sort === "name" ? (row.level ?? "").replace(/^.*\//, "").toLowerCase() : "";
+      if (query.sort === "name") return row.path.replace(/^.*\//, "").toLowerCase();
+      if (query.sort === "size") return row.size ?? -1;
+      return query.sort === "kind" ? row.kind : (row.change?.status ?? "~");
+    };
+    const turn = query.descending ? -1 : 1;
+    blocks.sort((a, b) => (value(a.rows[0]) < value(b.rows[0]) ? -turn : value(a.rows[0]) > value(b.rows[0]) ? turn : 0));
+  }
   const rows = blocks.flatMap((b) => b.rows);
 
   const names = [...folders].map(([name, count]) => ({ name, count }));

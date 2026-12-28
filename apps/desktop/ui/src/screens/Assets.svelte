@@ -18,7 +18,7 @@
   import { historyItem } from "../lib/stores/finder.svelte";
   import { locks } from "../lib/stores/locks.svelte";
   import { repo } from "../lib/stores/repo.svelte";
-  import type { AssetRow, LocalChange, LockFilter, MockLock } from "../lib/types";
+  import type { AssetRow, LocalChange, LockFilter, MockLock, AssetSort } from "../lib/types";
 
   /** Lock actions exist only once the lock service does. */
   const KEEPER_HINT = "Coming with Barrage Keeper";
@@ -219,6 +219,17 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet header(column: AssetSort, label: string, name = "")}
+  {@const on = assets.sort === column}
+  <button
+    type="button"
+    class={["sort", name, on && "on"]}
+    aria-pressed={on}
+    aria-label={`Sort by ${column}${on ? (assets.descending ? ", descending" : ", ascending") : ""}`}
+    onclick={() => assets.sortBy(column)}>{label}{#if on}<span aria-hidden="true"> {assets.descending ? "↓" : "↑"}</span>{/if}</button
+  >
+{/snippet}
+
 {#snippet unlistedWarning()}
   {#if summary && summary.unlistedTotal > 0}
     <div class="banner warn" role="status" aria-label="Files that can't be checked">
@@ -408,10 +419,13 @@
           </div>
 
           <div class={["table", linked && "with-locks"]} bind:this={table}>
-            <div class="thead grid" aria-hidden="true">
-              <span></span><span></span><span>NAME</span><span class="kind">KIND</span><span class="size">SIZE</span>
-              <span><span class="change-head">CHANGE</span></span>
-              {#if linked}<span>LOCK</span><span></span>{/if}
+            <div class="thead grid" role="group" aria-label="Sort the assets">
+              <span></span><span></span>
+              {@render header("name", "NAME")}
+              {@render header("kind", "KIND", "kind")}
+              {@render header("size", "SIZE", "size")}
+              <span class="change-head">{@render header("change", "CHANGE")}</span>
+              {#if linked}<span aria-hidden="true">LOCK</span><span></span>{/if}
             </div>
             {#if !assets.head}
               <p class="none" aria-busy="true">Reading rows…</p>
@@ -920,6 +934,25 @@
     font-weight: 700;
     letter-spacing: 0.04em;
     color: var(--fg-2);
+  }
+  .sort {
+    padding: 0;
+    overflow: hidden;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sort.size {
+    text-align: end;
+  }
+  .sort:hover,
+  .sort.on {
+    color: var(--fg-0);
   }
   .rows {
     flex: 1;

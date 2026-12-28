@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { isRefused, toApiError } from "../api";
-import type { ApiErrorData, AssetFacets, AssetKind, AssetQuery, AssetRow, AssetsSummary, LockFilter } from "../types";
+import type { ApiErrorData, AssetFacets, AssetKind, AssetQuery, AssetRow, AssetSort, AssetsSummary, LockFilter } from "../types";
 import { repo } from "./repo.svelte";
 
 /** Rows per request (the backend allows 500). */
@@ -92,6 +92,8 @@ class AssetsStore {
     this.loading = false;
     this.filters = NO_FILTERS;
     this.expanded = [];
+    this.sort = "path";
+    this.descending = false;
     this.error = null;
     this.dropList();
   }
@@ -170,6 +172,17 @@ class AssetsStore {
     this.filter({ ...NO_FILTERS });
   }
 
+  sort = $state<AssetSort>("path");
+  descending = $state(false);
+
+  /** Sorts by a column, then the other way round, then folder by folder again. */
+  sortBy(column: AssetSort): void {
+    if (this.sort !== column) [this.sort, this.descending] = [column, false];
+    else if (!this.descending) this.descending = true;
+    else [this.sort, this.descending] = ["path", false];
+    void this.restart();
+  }
+
   /** Lists the actors of `level` one by one, or folds them again ("" = level not known). */
   toggle(level: string): void {
     this.expanded = this.expanded.includes(level)
@@ -191,7 +204,7 @@ class AssetsStore {
 
   private query(): AssetQuery {
     const { lock, ...query } = this.filters;
-    return { ...query, expanded: [...this.expanded], ...(lock === "all" ? {} : { lock }) };
+    return { ...query, expanded: [...this.expanded], sort: this.sort, descending: this.descending, ...(lock === "all" ? {} : { lock }) };
   }
 
   private visiblePages(): number[] {

@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MOCK_ROOT,
@@ -41,6 +41,21 @@ describe("Assets screen", () => {
     resetMock();
     locks.reset();
     assets.reset();
+  });
+
+  it("sorts by a header, then the other way round, then folder by folder again", async () => {
+    await openAt(MOCK_ROOT);
+    const view = await shown();
+    const asked = () => mockCalls.filter((c) => c.command === "assets_page").at(-1)?.args?.query;
+    const button = (name: RegExp) => screen.getByRole("button", { name });
+    await fireEvent.click(button(/^Sort by size$/));
+    await waitFor(() => expect(asked()).toMatchObject({ sort: "size", descending: false }));
+    expect(button(/^Sort by size, ascending$/).getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(button(/^Sort by size/));
+    await waitFor(() => expect(asked()).toMatchObject({ sort: "size", descending: true }));
+    await fireEvent.click(button(/^Sort by size, descending$/));
+    await waitFor(() => expect(asked()).toMatchObject({ sort: "path", descending: false }));
+    expect(view.rows().length).toBeGreaterThan(0);
   });
 
   it("lists protected files nobody has changed, in a window of rows", async () => {
