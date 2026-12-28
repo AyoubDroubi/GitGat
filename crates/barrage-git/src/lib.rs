@@ -3,6 +3,7 @@
 //! Every invocation goes through `barrage-process`, so no shell is involved and
 //! git can never block on a credential prompt.
 
+mod aside;
 mod attrs;
 mod blobs;
 mod branch_care;
@@ -33,6 +34,7 @@ mod tree;
 mod unfinished;
 mod update;
 
+pub use aside::{Aside, OpenWork};
 pub use blobs::{BlobRead, read_blobs};
 pub use branch_care::MergedBranch;
 pub use cli::{Branch, GitCli, RefEntry};

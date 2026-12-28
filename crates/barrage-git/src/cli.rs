@@ -12,7 +12,7 @@ use barrage_process::{CommandSpec, Output, ProcessError, run};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AffectedFile, FileState, GitError, GitErrorKind,
+    AffectedFile, FileState, GitError, GitErrorKind, OpenWork,
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     kind::is_too_long,
     porcelain::{Status, parse_status},
@@ -1106,6 +1106,16 @@ impl GitCli {
     /// `git switch` DWIM: a name that exists only as `origin/<name>` creates
     /// a local tracking branch.
     pub async fn switch(&self, name: &str, cancel: &CancellationToken) -> Result<(), GitError> {
+        self.switch_with(name, OpenWork::Refuse, cancel).await
+    }
+
+    /// [`Self::switch`], also with changes to tracked files.
+    pub async fn switch_with(
+        &self,
+        name: &str,
+        open: OpenWork,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         self.interruptible("switch", async {
             self.validate_branch_name(name, cancel).await?;
             let names = self.ref_names(cancel).await?;
@@ -1116,7 +1126,10 @@ impl GitCli {
             } else {
                 self.require_own_folder(&names, name, cancel).await?;
             }
-            let before = self.require_clean(cancel).await?;
+            let mut before = match open {
+                OpenWork::Refuse => self.require_clean(cancel).await?,
+                OpenWork::Bring | OpenWork::Aside => self.ready_for_update(cancel).await?,
+            };
             self.require_referenced_head(cancel).await?;
             let local = format!("refs/heads/{name}");
             let tracked = format!("refs/remotes/origin/{name}");
@@ -1140,6 +1153,13 @@ impl GitCli {
                     None => None,
                 }
             };
+            let aside = match open {
+                OpenWork::Aside => self.set_aside(&before, cancel).await?,
+                OpenWork::Refuse | OpenWork::Bring => None,
+            };
+            if aside.is_some() {
+                before = self.status(cancel).await?;
+            }
             let update = Update {
                 operation: "switch",
                 branch: name,
@@ -1147,8 +1167,22 @@ impl GitCli {
                 before: &before,
             };
             // Checkout runs the LFS smudge filter, which may download gigabytes.
-            self.update_files(&update, spec.timeout(self.work_limit), cancel)
-                .await
+            let result = self
+                .update_files(&update, spec.timeout(self.work_limit), cancel)
+                .await;
+            // Half way, the files belong to two branches: the work waits then.
+            if let (Err(e), Some(aside)) = (&result, &aside)
+                && !matches!(
+                    e.kind(),
+                    GitErrorKind::PartlyUpdated
+                        | GitErrorKind::FilesInUse
+                        | GitErrorKind::Cancelled
+                        | GitErrorKind::Timeout
+                )
+            {
+                self.put_back(aside).await;
+            }
+            result
         })
         .await
     }

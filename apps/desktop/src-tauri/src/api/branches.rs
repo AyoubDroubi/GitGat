@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use barrage_core::RepoPath;
 use barrage_git::{
-    GitError, KeptCommit,
+    GitError, KeptCommit, OpenWork,
     OperationSlot::{Network, Worktree},
     Side, Versions,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{
@@ -172,6 +172,66 @@ pub async fn switch(state: &AppState, repo: u64, name: &str) -> Result<(), ApiEr
     let (repo, _busy) = state.operate(repo, Worktree, "switch").await?;
     let result = repo.git.switch(name, &repo.cancel).await;
     record(state, &repo, "switch", name, &result).await;
+    Ok(result?)
+}
+
+/// What a switch does with open changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenWorkChoice {
+    Bring,
+    Aside,
+}
+
+/// [`switch`] with open changes, which come along or wait on their branch.
+pub async fn switch_with(
+    state: &AppState,
+    repo: u64,
+    name: &str,
+    open: OpenWorkChoice,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "switch").await?;
+    let open = match open {
+        OpenWorkChoice::Bring => OpenWork::Bring,
+        OpenWorkChoice::Aside => OpenWork::Aside,
+    };
+    let result = repo.git.switch_with(name, open, &repo.cancel).await;
+    record(state, &repo, "switch", name, &result).await;
+    Ok(result?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsideView {
+    pub id: String,
+    pub branch: Option<String>,
+    pub message: String,
+    /// Unix seconds.
+    pub time: i64,
+    pub files: Vec<String>,
+}
+
+/// Work that waits in the stash, also from other Git programs.
+pub async fn asides(state: &AppState, repo: u64) -> Result<Vec<AsideView>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let asides = repo.git.asides(&repo.cancel).await?;
+    Ok(asides
+        .into_iter()
+        .map(|a| AsideView {
+            id: a.id,
+            branch: a.branch,
+            message: a.message,
+            time: a.time,
+            files: a.files,
+        })
+        .collect())
+}
+
+/// Puts it back into the folder.
+pub async fn bring_aside(state: &AppState, repo: u64, id: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
+    let result = repo.git.bring_aside(id, &repo.cancel).await;
+    record(state, &repo, "bring_aside", id, &result).await;
     Ok(result?)
 }
 

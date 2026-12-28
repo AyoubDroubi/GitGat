@@ -12,7 +12,8 @@ use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{
-            self, BranchView, CombineView, MergedBranchView, PushSize, RemoteBranchView, RevertView,
+            self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PushSize,
+            RemoteBranchView, RevertView,
         },
         changes::{self, DiscardView, LeftOut, StatusView},
         files::{
@@ -295,6 +296,30 @@ pub async fn fetch(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError
 #[tauri::command]
 pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     branches::pull(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn switch_with(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+    open: OpenWorkChoice,
+) -> Result<(), ApiError> {
+    branches::switch_with(&state, repo, &name, open).await
+}
+
+#[tauri::command]
+pub async fn asides(state: State<'_, AppState>, repo: u64) -> Result<Vec<AsideView>, ApiError> {
+    branches::asides(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn bring_aside(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<(), ApiError> {
+    branches::bring_aside(&state, repo, &id).await
 }
 
 #[tauri::command]
