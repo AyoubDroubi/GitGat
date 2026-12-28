@@ -188,6 +188,32 @@ async fn discard_restores_modified_tracked_file() {
 }
 
 #[tokio::test]
+async fn discard_never_deletes_what_took_the_place_of_a_file() {
+    let repo = TestRepo::new();
+    repo.write("a", b"file\n");
+    repo.write("dir/b", b"file\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "files"]);
+    let work = repo.work.path();
+    std::fs::remove_file(work.join("a")).unwrap();
+    repo.write("a/new.txt", b"precious");
+    std::fs::remove_dir_all(work.join("dir")).unwrap();
+    repo.write("dir", b"precious");
+    let (cli, cancel) = open(&repo).await;
+    for (path, new) in [("a", "a/new.txt"), ("dir/b", "dir")] {
+        let err = cli.discard(&[rp(path)], &cancel).await.unwrap_err();
+        assert_eq!(err.kind().as_str(), "would_overwrite", "{err}");
+        assert!(err.to_string().contains(&format!("`{path}`")), "{err}");
+        assert_eq!(std::fs::read(work.join(new)).unwrap(), b"precious");
+    }
+    // Out of the way, the files come back.
+    std::fs::remove_file(work.join("a/new.txt")).unwrap();
+    std::fs::remove_file(work.join("dir")).unwrap();
+    cli.discard(&[rp("a"), rp("dir/b")], &cancel).await.unwrap();
+    assert!(cli.status(&cancel).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn discard_with_untracked_path_touches_nothing() {
     let repo = TestRepo::new();
     repo.write("README.md", b"changed\n");

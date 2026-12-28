@@ -23,6 +23,20 @@ use crate::{
 const REQUIRED_GIT: &str = "2.45";
 const MIN_VERSION: (u32, u32) = (2, 45);
 
+/// Whether a folder with something in it stands where the deleted file was, or
+/// a file where one of its folders was.
+fn place_is_taken(root: &Path, path: &RepoPath) -> bool {
+    let full = root.join(path.as_str());
+    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+        // One that cannot be read may hold something.
+        return std::fs::read_dir(&full).map_or(true, |mut inside| inside.next().is_some());
+    }
+    full.ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root)
+        .any(|folder| std::fs::metadata(folder).is_ok_and(|m| !m.is_dir()))
+}
+
 /// For questions to git or the server that are slow only in a very large
 /// repository. They move no file contents.
 const READ_LIMIT: Duration = Duration::from_secs(15 * 60);
@@ -805,6 +819,26 @@ impl GitCli {
             .collect();
         if !untracked.is_empty() {
             return Err(GitError::UntrackedDiscard(untracked));
+        }
+        // git would delete what is there now, new files and all.
+        let taken: Vec<&str> = paths
+            .iter()
+            .filter(|p| {
+                status
+                    .iter()
+                    .any(|c| c.path == **p && c.unstaged == Some(ChangeKind::Deleted))
+                    && place_is_taken(&self.root, p)
+            })
+            .map(|p| p.as_str())
+            .collect();
+        if !taken.is_empty() {
+            return Err(GitError::specific(
+                GitErrorKind::WouldOverwrite,
+                format!(
+                    "something new is in the place of {}, move it away first",
+                    name_files(&taken)
+                ),
+            ));
         }
         self.run_with_paths(&["restore", "--worktree"], paths, cancel)
             .await
