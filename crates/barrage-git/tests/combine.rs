@@ -4,7 +4,10 @@
 
 mod support;
 
-use barrage_git::{Combine, GitCli, GitError};
+use std::collections::BTreeMap;
+
+use barrage_core::RepoPath;
+use barrage_git::{Combine, GitCli, GitError, Side};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
@@ -347,4 +350,131 @@ async fn a_file_that_is_open_elsewhere_is_named() {
         .await
         .unwrap();
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+fn choice(path: &str, side: Side) -> BTreeMap<String, Side> {
+    BTreeMap::from([(path.to_owned(), side)])
+}
+
+/// The person chooses which version of a file stays; the rest is joined as
+/// always, and both versions stay in the history.
+#[tokio::test]
+async fn a_version_can_be_chosen_for_a_file_changed_on_both_sides() {
+    for (side, wanted) in [(Side::Mine, "mine\n"), (Side::Theirs, "theirs\n")] {
+        let (repo, cli) = diverged("base.txt", "base.txt").await;
+        let cancel = CancellationToken::new();
+        let plan = look(&cli).await;
+        assert!(plan.choosable);
+        let before = picture(&repo);
+        let none = BTreeMap::new();
+        let result = cli
+            .combine_choosing(&plan.ours, &plan.theirs, &none, &cancel)
+            .await;
+        assert_eq!(code(result), "conflicts");
+        assert_eq!(picture(&repo), before);
+        cli.combine_choosing(&plan.ours, &plan.theirs, &choice("base.txt", side), &cancel)
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(repo.work.path().join("base.txt")).unwrap();
+        assert_eq!(text.replace("\r\n", "\n"), wanted);
+        let parents = repo.git(&["log", "-1", "--format=%P"]);
+        assert_eq!(parents.trim(), format!("{} {}", plan.ours, plan.theirs));
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+/// What only one side changed comes along, deleted files too.
+#[tokio::test]
+async fn a_choice_does_not_stop_the_other_files() {
+    let (repo, cli) = diverged("base.txt", "base.txt").await;
+    let cancel = CancellationToken::new();
+    let other = repo.clone_second();
+    other.write("new.txt", b"new\n");
+    other.git(&["rm", "-q", "gone.txt"]);
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-m", "more from the server"]);
+    other.git(&["push", "origin", "main"]);
+    repo.write("own.txt", b"own\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "more from here"]);
+    cli.fetch(&cancel).await.unwrap();
+    let plan = look(&cli).await;
+    cli.combine_choosing(
+        &plan.ours,
+        &plan.theirs,
+        &choice("base.txt", Side::Mine),
+        &cancel,
+    )
+    .await
+    .unwrap();
+    let files = repo.git(&["ls-files"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["base.txt", "new.txt", "own.txt"]
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(!repo.work.path().join(".git/barrage-combine-index").exists());
+}
+
+/// Open work in the chosen file would be overwritten.
+#[tokio::test]
+async fn a_choice_never_overwrites_open_changes() {
+    let (repo, cli) = diverged("base.txt", "base.txt").await;
+    let plan = look(&cli).await;
+    repo.write("base.txt", b"open work\n");
+    let before = picture(&repo);
+    let result = cli
+        .combine_choosing(
+            &plan.ours,
+            &plan.theirs,
+            &choice("base.txt", Side::Theirs),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(code(result), "would_overwrite");
+    assert_eq!(picture(&repo), before);
+}
+
+/// A choice about one file must not lose another one without a word.
+#[tokio::test]
+async fn a_choice_does_not_drop_a_file_where_the_server_has_a_folder() {
+    let (repo, cli) = diverged("thing", "thing/inside.txt").await;
+    let cancel = CancellationToken::new();
+    let other = repo.clone_second();
+    other.write("base.txt", b"theirs\n");
+    other.git(&["commit", "-a", "-m", "both"]);
+    other.git(&["push", "origin", "main"]);
+    repo.write("base.txt", b"mine\n");
+    repo.git(&["commit", "-a", "-m", "both"]);
+    cli.fetch(&cancel).await.unwrap();
+    let plan = look(&cli).await;
+    let before = picture(&repo);
+    let result = cli
+        .combine_choosing(
+            &plan.ours,
+            &plan.theirs,
+            &choice("base.txt", Side::Theirs),
+            &cancel,
+        )
+        .await;
+    assert_eq!(code(result), "conflicts");
+    assert_eq!(picture(&repo), before);
+}
+
+#[tokio::test]
+async fn the_two_versions_are_told_apart() {
+    let (_repo, cli) = diverged("base.txt", "base.txt").await;
+    let cancel = CancellationToken::new();
+    let plan = look(&cli).await;
+    let path = RepoPath::parse("base.txt").unwrap();
+    let two = cli
+        .versions_between(&plan.ours, &plan.theirs, &path, &cancel)
+        .await
+        .unwrap();
+    assert_eq!((two.mine.size, two.theirs.size), (Some(5), Some(7)));
+    assert_eq!(two.theirs.author_name, "Barrage Test B");
+    let bad = cli
+        .versions_between("--output=x", &plan.theirs, &path, &cancel)
+        .await;
+    assert_eq!(code(bad), "invalid_input");
 }

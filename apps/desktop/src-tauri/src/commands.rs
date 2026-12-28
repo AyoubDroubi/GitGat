@@ -3,6 +3,8 @@
 //! Argument names are camelCase on the JS side (`maxLines`); Tauri maps them
 //! to the snake_case parameters here.
 
+use std::collections::BTreeMap;
+
 use barrage_git::{CommitFiles, Discarded, FileDiff, Kept, Replaced, Side, Versions};
 use tauri::{AppHandle, Emitter, State};
 
@@ -299,13 +301,25 @@ pub async fn combine_preview(
 }
 
 #[tauri::command]
+pub async fn combine_versions(
+    state: State<'_, AppState>,
+    repo: u64,
+    ours: String,
+    theirs: String,
+    path: String,
+) -> Result<Versions, ApiError> {
+    branches::combine_versions(&state, repo, &ours, &theirs, &path).await
+}
+
+#[tauri::command]
 pub async fn combine(
     state: State<'_, AppState>,
     repo: u64,
     ours: String,
     theirs: String,
+    choices: Option<BTreeMap<String, Side>>,
 ) -> Result<(), ApiError> {
-    branches::combine(&state, repo, &ours, &theirs).await
+    branches::combine(&state, repo, &ours, &theirs, &choices.unwrap_or_default()).await
 }
 
 #[tauri::command]

@@ -317,7 +317,7 @@ async fn a_combine_does_what_was_shown() {
     assert_eq!(shown["inTheWay"], serde_json::json!([]));
     assert_eq!(shown["commits"][0]["summary"], "theirs");
     assert!(!repo.work.path().join("theirs.txt").exists());
-    branches::combine(&state, id, &plan.ours, &plan.theirs)
+    branches::combine(&state, id, &plan.ours, &plan.theirs, &Default::default())
         .await
         .unwrap();
     assert!(repo.work.path().join("theirs.txt").exists());

@@ -4,11 +4,13 @@
 //! second one while one runs fails with kind `busy`. `cancel_network` stops the running
 //! one and leaves every other operation alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use barrage_core::RepoPath;
 use barrage_git::{
     GitError,
     OperationSlot::{Network, Worktree},
+    Side, Versions,
 };
 use serde::Serialize;
 
@@ -210,6 +212,8 @@ pub struct CombineView {
     pub commits: Vec<IncomingCommit>,
     pub files: Vec<String>,
     pub both: Vec<ChangedOnBothView>,
+    /// `combine` can do it with a chosen version for each of `both`.
+    pub choosable: bool,
     pub in_the_way: Vec<ChangedOnBothView>,
 }
 
@@ -266,22 +270,43 @@ pub async fn combine_preview(state: &AppState, repo: u64) -> Result<CombineView,
             .collect(),
         files: c.files,
         both: c.both.into_iter().map(Into::into).collect(),
+        choosable: c.choosable,
         in_the_way: c.in_the_way.into_iter().map(Into::into).collect(),
     })
 }
 
+/// The two versions of a file that was changed on both sides.
+pub async fn combine_versions(
+    state: &AppState,
+    repo: u64,
+    ours: &str,
+    theirs: &str,
+    path: &str,
+) -> Result<Versions, ApiError> {
+    let repo = state.repo(repo).await?;
+    let path = RepoPath::parse(path)?;
+    Ok(repo
+        .git
+        .versions_between(ours, theirs, &path, &repo.cancel)
+        .await?)
+}
+
 /// Joins the branch with its upstream in one commit, if both are still at the
-/// commits that were shown. Pushes nothing. Takes the network as well: the
+/// commits that were shown. `choices` say which version of a file stays. Pushes nothing. Takes the network as well: the
 /// files that come can be with LFS on the server.
 pub async fn combine(
     state: &AppState,
     repo: u64,
     ours: &str,
     theirs: &str,
+    choices: &BTreeMap<String, Side>,
 ) -> Result<(), ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
     let _worktree = state.begin_as(Worktree, "combine", &repo.git)?;
-    let result = repo.git.combine(ours, theirs, &repo.cancel).await;
+    let result = repo
+        .git
+        .combine_choosing(ours, theirs, choices, &repo.cancel)
+        .await;
     record(state, &repo, "combine", "", &result).await;
     result?;
     Ok(())

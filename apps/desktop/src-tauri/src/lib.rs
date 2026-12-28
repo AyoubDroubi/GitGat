@@ -81,6 +81,7 @@ pub fn run() {
             commands::fetch,
             commands::pull,
             commands::combine_preview,
+            commands::combine_versions,
             commands::combine,
             commands::push,
             commands::push_size,

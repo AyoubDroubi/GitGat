@@ -196,18 +196,40 @@ impl GitCli {
     ) -> Result<Versions, GitError> {
         self.needs_conflict(path, cancel).await?;
         Ok(Versions {
-            mine: self.version(Side::Mine, path, cancel).await?,
-            theirs: self.version(Side::Theirs, path, cancel).await?,
+            mine: self.version("HEAD", "MERGE_HEAD", path, cancel).await?,
+            theirs: self.version("MERGE_HEAD", "HEAD", path, cancel).await?,
         })
     }
 
+    /// The versions of a file in two commits, before they are joined.
+    pub async fn versions_between(
+        &self,
+        ours: &str,
+        theirs: &str,
+        path: &RepoPath,
+        cancel: &CancellationToken,
+    ) -> Result<Versions, GitError> {
+        let is_id = |id: &str| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some(other) = [ours, theirs].into_iter().find(|id| !is_id(id)) {
+            return Err(GitError::InvalidInput(format!(
+                "`{other}` is not a commit id"
+            )));
+        }
+        Ok(Versions {
+            mine: self.version(ours, theirs, path, cancel).await?,
+            theirs: self.version(theirs, ours, path, cancel).await?,
+        })
+    }
+
+    /// The version in `commit`, and who made it, as seen from `other`.
     async fn version(
         &self,
-        side: Side,
+        commit: &str,
+        other: &str,
         path: &RepoPath,
         cancel: &CancellationToken,
     ) -> Result<Version, GitError> {
-        let object = format!("{}:{}", side.revision(), path.as_str());
+        let object = format!("{commit}:{}", path.as_str());
         let mut size = self.object_size(&object, cancel).await?;
         if size.is_some_and(|size| size <= POINTER) {
             let text = self
@@ -219,11 +241,8 @@ impl GitCli {
                 .await?;
             size = size_in_pointer(&text.stdout).or(size);
         }
-        let range = match side {
-            Side::Mine => "MERGE_HEAD..HEAD",
-            Side::Theirs => "HEAD..MERGE_HEAD",
-        };
-        let (author_name, time) = self.last_change(range, path.as_str(), cancel).await?;
+        let range = format!("{other}..{commit}");
+        let (author_name, time) = self.last_change(&range, path.as_str(), cancel).await?;
         Ok(Version {
             size,
             author_name,

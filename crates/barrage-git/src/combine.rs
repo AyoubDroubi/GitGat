@@ -10,7 +10,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{CommitSummary, GitCli, GitError, GitErrorKind, history, update::name_files};
+use crate::{
+    CommitSummary, GitCli, GitError, GitErrorKind, history, merging::Side, update::name_files,
+};
+
+/// An index beside the real one, for a tree with chosen versions.
+const OWN_INDEX: &str = "barrage-combine-index";
 
 /// Most commits of the server a preview lists; it counts them all.
 const LISTED_COMMITS: usize = 50;
@@ -33,8 +38,10 @@ pub struct Combine {
     pub commits: Vec<CommitSummary>,
     /// The files that change in the folder.
     pub files: Vec<String>,
-    /// Changed on both sides: Gate does not combine then.
+    /// Changed on both sides: each needs a chosen version, if there can be one.
     pub both: Vec<ChangedOnBoth>,
+    /// [`GitCli::combine_choosing`] can do it with a choice for all of `both`.
+    pub choosable: bool,
     /// Files with open changes that would have to change as well.
     pub in_the_way: Vec<ChangedOnBoth>,
 }
@@ -73,7 +80,7 @@ impl GitCli {
     /// what the last fetch or pull brought. With new commits only on the server
     /// it tells what stands in the way of a pull; there is nothing to combine.
     pub async fn combine_preview(&self, cancel: &CancellationToken) -> Result<Combine, GitError> {
-        Ok(self.plan_combine(cancel).await?.combine)
+        Ok(self.plan_combine(&BTreeMap::new(), cancel).await?.combine)
     }
 
     /// Makes one commit that joins the branch and its upstream, and returns its
@@ -85,19 +92,33 @@ impl GitCli {
         theirs: &str,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        self.interruptible("combine", self.combine_impl(ours, theirs, cancel))
+        self.combine_choosing(ours, theirs, &BTreeMap::new(), cancel)
             .await
+    }
+
+    /// [`Self::combine`] with the version that stays for each file that was
+    /// changed on both sides. The other one stays in the history.
+    pub async fn combine_choosing(
+        &self,
+        ours: &str,
+        theirs: &str,
+        choices: &BTreeMap<String, Side>,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let work = self.combine_impl(ours, theirs, choices, cancel);
+        self.interruptible("combine", work).await
     }
 
     async fn combine_impl(
         &self,
         ours: &str,
         theirs: &str,
+        choices: &BTreeMap<String, Side>,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         self.start_file_watcher(cancel).await?;
         let before = self.ready_for_update(cancel).await?;
-        let Plan { combine, tree } = self.plan_combine(cancel).await?;
+        let Plan { combine, tree } = self.plan_combine(choices, cancel).await?;
         if combine.ours_count == 0 {
             return Err(GitError::InvalidInput(format!(
                 "only `{}` has new commits: a pull brings them",
@@ -183,7 +204,11 @@ impl GitCli {
         Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
     }
 
-    async fn plan_combine(&self, cancel: &CancellationToken) -> Result<Plan, GitError> {
+    async fn plan_combine(
+        &self,
+        choices: &BTreeMap<String, Side>,
+        cancel: &CancellationToken,
+    ) -> Result<Plan, GitError> {
         let head = run(self.command().args(["symbolic-ref", "-q", "HEAD"]), cancel).await?;
         let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
         let Some(branch) = head.strip_prefix("refs/heads/") else {
@@ -249,8 +274,25 @@ impl GitCli {
             .filter(|path| differ.contains(*path))
             .cloned()
             .collect();
+        let mut choosable = !both.is_empty();
         let mut tree = None;
-        if both.is_empty() {
+        if choosable && both.iter().all(|path| choices.contains_key(path)) {
+            let coming = differ
+                .intersection(&server)
+                .filter(|path| choices.get(*path) != Some(&Side::Mine))
+                .cloned()
+                .collect();
+            match self.chosen_tree(&ours, &theirs, &coming, cancel).await? {
+                Ok(id) => {
+                    tree = Some(id);
+                    both.clear();
+                }
+                Err(paths) => {
+                    choosable = false;
+                    both = paths;
+                }
+            }
+        } else if both.is_empty() {
             // Finds what is left: a file where the other side has a folder.
             match self.merged_tree(&ours, &theirs, cancel).await? {
                 Ok(id) => tree = Some(id),
@@ -267,6 +309,7 @@ impl GitCli {
             both = other_spelling.keys().cloned().collect();
             files.clear();
             tree = None;
+            choosable = false;
         }
         // Windows takes `A.txt` and `a.txt` for one file.
         let coming: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
@@ -313,11 +356,79 @@ impl GitCli {
                 theirs_count,
                 commits,
                 files: files.into_iter().collect(),
+                choosable: choosable && !both.is_empty(),
                 both,
                 in_the_way,
             },
             tree,
         })
+    }
+
+    /// The files of `ours`, with `coming` as they are in `theirs`. Or the paths
+    /// that would be lost by that: a file where the other side has a folder.
+    async fn chosen_tree(
+        &self,
+        ours: &str,
+        theirs: &str,
+        coming: &BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<Result<String, BTreeSet<String>>, GitError> {
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["ls-tree", "-r", "-z", "--full-tree", theirs]),
+                "git ls-tree",
+                cancel,
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // `<mode> <type> <id>\t<path>`
+        let there: HashMap<&str, (&str, &str)> = text
+            .split_terminator('\0')
+            .filter_map(|line| {
+                let (entry, path) = line.split_once('\t')?;
+                let mut parts = entry.split(' ');
+                Some((path, (parts.next()?, parts.nth(1)?)))
+            })
+            .collect();
+        // What goes comes first: a new folder may need the name.
+        let (mut lines, mut new) = (String::new(), String::new());
+        for path in coming {
+            match there.get(path.as_str()) {
+                Some((mode, id)) => new.push_str(&format!("{mode} {id}\t{path}\0")),
+                None => lines.push_str(&format!("0 {}\t{path}\0", "0".repeat(40))),
+            }
+        }
+        lines.push_str(&new);
+
+        let index = self.git_dir().join(OWN_INDEX);
+        let forget = || {
+            for left in [index.clone(), index.with_extension("lock")] {
+                let _ = std::fs::remove_file(left);
+            }
+        };
+        forget();
+        let command = || self.writing_command().env("GIT_INDEX_FILE", &index);
+        let made = async {
+            self.run_ok(command().args(["read-tree", ours]), "git read-tree", cancel)
+                .await?;
+            let update = command()
+                .args(["update-index", "-z", "--index-info"])
+                .stdin(lines.into_bytes());
+            self.run_ok(update, "git update-index", cancel).await?;
+            self.run_ok(command().arg("write-tree"), "git write-tree", cancel)
+                .await
+        }
+        .await;
+        forget();
+        let tree = String::from_utf8_lossy(&made?.stdout).trim().to_owned();
+        let lost: BTreeSet<String> = self
+            .changed_between(ours, &tree, cancel)
+            .await?
+            .difference(coming)
+            .cloned()
+            .collect();
+        Ok(if lost.is_empty() { Ok(tree) } else { Err(lost) })
     }
 
     /// Files that come although one of here has that name in another case: git
