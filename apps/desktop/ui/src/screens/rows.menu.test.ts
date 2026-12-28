@@ -65,7 +65,7 @@ describe("the menu of a changed file", () => {
     const fresh = changes.unstaged.find((e) => e.unstaged === "?")!;
     await fireEvent.contextMenu(row(container, `unstaged:${fresh.path}`));
     expect(fresh.path).toMatch(/\.md$/);
-    expect(labels()).toEqual(["Stage", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
+    expect(labels()).toEqual(["Stage", "Ignore", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
     const theirs = changes.unstaged.find((e) => e.lockOwner)!;
     await fireEvent.contextMenu(row(container, `unstaged:${theirs.path}`));
     // Gate opens text and pictures only.

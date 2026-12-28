@@ -569,7 +569,27 @@ export interface RulePreview {
   tracked: Met;
 }
 
+/** What the menu of a new file ignores: itself, all with its ending, or its folder. */
+export type IgnoreTarget = "file" | "kind" | "folder";
+
+export interface IgnoreRule {
+  source: string;
+  line: number;
+  pattern: string;
+  ignores: boolean;
+}
+
+/** What `ignore` wrote. */
+export interface Ignored {
+  rules: string[];
+  /** These two go back to `undo_ignore`. */
+  added: string;
+  created: boolean;
+  /** The rule that still shows one of the files. */
+  shownBy: IgnoreRule | null;
+}
+
 export interface IgnoreReason {
-  rule: { source: string; line: number; pattern: string; ignores: boolean } | null;
+  rule: IgnoreRule | null;
   tracked: boolean;
 }

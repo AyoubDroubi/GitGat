@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import type { AffectedFile, ChangeEntry, FileDiff, Replaced, Side, StatusView, Suspect } from "../types";
+import type { AffectedFile, ChangeEntry, FileDiff, IgnoreRule, IgnoreTarget, Replaced, Side, StatusView, Suspect } from "../types";
 import { drafts } from "./drafts.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -51,6 +51,8 @@ class ChangesStore {
   last = $state<{ id: string; summary: string } | null>(null);
   /** A solved conflict whose two versions are shown again. */
   choosing = $state<string | null>(null);
+  /** An ignore rule was added, and `by` still shows the file. */
+  shownAgain = $state.raw<{ by: IgnoreRule; undo: (() => void) | null } | null>(null);
   /** Files with a conflict, whatever the filter shows. */
   openConflicts = $derived((this.view?.entries ?? []).filter((e) => e.conflicted).length);
   private suspected = $state<Suspect[]>([]);
@@ -148,6 +150,7 @@ class ChangesStore {
     toasts.dismissLeftFiles();
     toasts.dropUndo();
     this.choosing = null;
+    this.shownAgain = null;
     this.last = null;
     this.view = null;
     this.suspected = [];
@@ -536,6 +539,24 @@ class ChangesStore {
         const files = discarded.files === 1 ? "file" : "files";
         this.offerUndo(`Discarded ${discarded.files.toLocaleString("en")} ${files}.`, discarded.id);
       }
+    });
+  }
+
+  /** Ignores new files, and offers Undo. */
+  ignore(paths: string[], target: IgnoreTarget, onlyHere: boolean): Promise<void> {
+    return this.mutate(async () => {
+      const here = repo.here();
+      const { rules, added, created, shownBy } = await api.ignore(paths, target, onlyHere);
+      if (!here.isOpen()) return;
+      const undo = added === "" ? null : () => void this.mutate(() => api.undoIgnore(added, created, onlyHere));
+      if (shownBy) {
+        this.shownAgain = { by: shownBy, undo };
+        return;
+      }
+      const what = rules.length === 1 ? rules[0] : `${rules.length} rules`;
+      const message = onlyHere ? `Ignored ${what} only on this computer.` : `Added ${what} to .gitignore.`;
+      if (undo) toasts.undo(message, undo);
+      else toasts.info(`${what} was there already.`);
     });
   }
 

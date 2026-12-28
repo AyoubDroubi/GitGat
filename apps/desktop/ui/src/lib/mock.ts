@@ -39,6 +39,7 @@ import type {
   Merging,
   Kept,
   KeptCommit,
+  Ignored,
   RevertView,
 } from "./types";
 import { licenceOf, gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
@@ -431,12 +432,15 @@ function settingKey(args: Record<string, unknown>): string {
 let state: MockState = fixture();
 /** What was discarded, for Undo. */
 const thrownAway = new Map<string, ChangeEntry[]>();
+/** What `ignore` wrote → the new files that it took out of the list. */
+const ignored = new Map<string, ChangeEntry[]>();
 let discards = 0;
 
 /** Restores the fixture (tests). */
 export function resetMock(): void {
   drafts.clear();
   thrownAway.clear();
+  ignored.clear();
   state = fixture();
   mockCalls.length = 0;
   holds.clear();
@@ -1381,6 +1385,35 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       .join("");
     f.texts.gitignore = (f.texts.gitignore ?? "") + added;
     return added;
+  },
+
+  ignore(args) {
+    const r = repoOrFail();
+    const paths = checkPaths(args.paths);
+    const [first] = paths;
+    const folder = first.slice(0, first.lastIndexOf("/") + 1);
+    const ending = first.slice(first.lastIndexOf("."));
+    const isMet = (path: string) =>
+      args.target === "file"
+        ? paths.includes(path)
+        : args.target === "kind"
+          ? path.endsWith(ending)
+          : path.startsWith(folder);
+    const rules =
+      args.target === "file" ? paths.map((p) => `/${p}`) : [args.target === "kind" ? `*${ending}` : `/${folder}`];
+    const added = rules.map((rule) => `${rule}\n`).join("");
+    const met = r.entries.filter((e) => e.unstaged === "?" && isMet(e.path));
+    ignored.set(added, met);
+    r.entries = r.entries.filter((e) => !met.includes(e));
+    return { rules, added, created: false, shownBy: null } satisfies Ignored;
+  },
+
+  undo_ignore(args) {
+    const r = repoOrFail();
+    const added = str(args, "added");
+    r.entries = [...r.entries, ...(ignored.get(added) ?? [])];
+    ignored.delete(added);
+    return null;
   },
 
   undo_add_rules(args) {

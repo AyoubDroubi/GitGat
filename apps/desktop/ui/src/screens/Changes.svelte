@@ -14,6 +14,7 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LfsNotice from "../lib/components/LfsNotice.svelte";
+  import IgnoreBackDialog from "../lib/components/IgnoreBackDialog.svelte";
   import MergeNotice from "../lib/components/MergeNotice.svelte";
   import ConflictPane from "../lib/components/ConflictPane.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
@@ -28,7 +29,7 @@
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { view } from "../lib/view.svelte";
-  import type { AffectedFile, ChangeEntry, Side } from "../lib/types";
+  import type { AffectedFile, ChangeEntry, IgnoreTarget, Side } from "../lib/types";
 
   type Item =
     | { t: "header"; side: Side; label: string; count: number; total: number }
@@ -230,9 +231,35 @@
       !entry.conflicted &&
         entry.unstaged !== "?" &&
         !changes.leftOver.has(path) && { label: "Discard changes…", danger: true, why, run: () => void askDiscard([path]) },
+      ignoreItem([path], why),
       "line",
       ...place,
     ];
+  }
+
+  /** Ignoring does something only for files that Git does not hold. */
+  function ignoreItem(paths: string[], why: string | undefined): MenuEntry {
+    const fresh = changes.unstaged.filter((e) => e.unstaged === "?").map((e) => e.path);
+    if (!paths.every((path) => fresh.includes(path))) return null;
+    const [first] = paths;
+    const { name } = splitPath(first);
+    const dot = name.lastIndexOf(".");
+    const ending = dot > 0 && dot < name.length - 1 ? name.slice(dot) : null;
+    const folder = first.slice(0, first.lastIndexOf("/") + 1);
+    const count = ending === null ? 0 : fresh.filter((path) => path.endsWith(ending)).length;
+    const isOne = paths.length === 1;
+    const variants = (onlyHere: boolean): MenuEntry[] => {
+      const entry = (label: string, target: IgnoreTarget): MenuEntry => ({
+        label: onlyHere ? `${label}, only on this computer` : label,
+        run: () => void changes.ignore(paths, target, onlyHere),
+      });
+      return [
+        entry(isOne ? "This file" : `These ${files(paths.length)}`, "file"),
+        isOne && ending !== null && entry(`All ${ending} files${onlyHere ? "" : ` (${count})`}`, "kind"),
+        isOne && folder !== "" && entry(`Folder ${folder}`, "folder"),
+      ];
+    };
+    return { label: "Ignore", why, items: [...variants(false), "line", ...variants(true)] };
   }
 
   function menuOfSeveral(path: string): MenuEntry[] {
@@ -256,6 +283,7 @@
         why,
         run: () => void askDiscard(severalToDiscard),
       },
+      changes.selected?.side === "unstaged" && ignoreItem(paths, why),
       "line",
       explorerItem(path),
       "line",
@@ -518,6 +546,7 @@
           <LfsNotice />
           <LockabilityBanner {lockability} />
           <MergeNotice />
+          <IgnoreBackDialog />
           <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
         </div>
 

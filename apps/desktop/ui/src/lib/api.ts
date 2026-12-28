@@ -7,7 +7,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   CombineView,
+  Ignored,
   IgnoreReason,
+  IgnoreTarget,
   LicenceId,
   RepoFileId,
   RepoFilesView,
@@ -266,6 +268,11 @@ export const showInExplorer = (path: string | null) => callRepo<null>("show_in_e
 export const openTerminal = () => callRepo<null>("open_terminal");
 /** Adds lines to the end of the `.gitignore`; returns what was added. */
 export const addRules = (rules: string[]) => callRepo<string>("add_rules", { rules });
+/** Ignores new files, in the `.gitignore` or only on this computer. */
+export const ignore = (paths: string[], target: IgnoreTarget, onlyHere: boolean) =>
+  callRepo<Ignored>("ignore", { paths, target, onlyHere });
+export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =>
+  callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const undoAddRules = (added: string) => callRepo<null>("undo_add_rules", { added });
 /** Staged files that look as if they hold a password. */
