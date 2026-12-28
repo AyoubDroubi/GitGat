@@ -604,6 +604,22 @@ export interface RemovedRecent {
 /** How a file was made readable for Git, for its Undo. */
 export type Repair = { kind: "renamed"; from: string } | { kind: "recoded"; big_endian: boolean };
 
+/** A folder that is ignored as a whole, with `/` at its end, or one file. */
+export interface IgnoredRow {
+  path: string;
+  example: string;
+  files: number;
+}
+
+export interface IgnoredFiles {
+  /** At most 500; the numbers are always whole. */
+  rows: IgnoredRow[];
+  rowCount: number;
+  files: number;
+  /** Assets of Unreal in a `Content` folder. */
+  assets: number;
+}
+
 /** Files of one type that no rule sends to LFS. */
 export interface Unprotected {
   /** With its dot. */

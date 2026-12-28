@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import * as api from "../lib/api";
   import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
+  import { ignored } from "../lib/stores/ignored.svelte";
   import ProtectDialog from "../lib/components/ProtectDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
   import EmptyFoldersDialog from "../lib/components/EmptyFoldersDialog.svelte";
@@ -44,6 +45,8 @@
   let licence = $state<{ id: LicenceId; year: number; holder: string } | null>(null);
   /** The rules offered in the dialog; null while it is closed. */
   let adding = $state<string[] | null>(null);
+  /** Assets in Content that a rule hides: almost always a mistake. */
+  let hiddenAssets = $state(0);
   /** Types that no rule protects, and those that the dialog offers. */
   let open = $state.raw<Unprotected[]>([]);
   let protecting = $state.raw<Unprotected[] | null>(null);
@@ -78,6 +81,7 @@
       view = null;
       creating = adding = licence = protecting = null;
       open = [];
+      hiddenAssets = 0;
       choosing = keeping = false;
       busy = false;
       asked = "";
@@ -116,6 +120,8 @@
   async function lookForTypes(mine: number) {
     const next = await api.unprotected().catch(() => []);
     if (mine === loads) open = next;
+    const hidden = await api.ignoredFiles().catch(() => null);
+    if (mine === loads) hiddenAssets = hidden?.assets ?? 0;
   }
 
   function note(f: RepoFileView): string {
@@ -127,11 +133,18 @@
     return f.id === "gitignore" ? [found, ...rulesNote()].join(" ") : found;
   }
 
+  function showIgnored() {
+    changes.filter = "";
+    ignored.show();
+    route.go("changes");
+  }
+
   /** The usual rules that the .gitignore lacks, and why some of them are not offered. */
   function rulesNote(): string[] {
     const lacking = view?.missingRules.length ?? 0;
     const said = (view?.leftOutRules ?? []).map((r) => `${r.rule} is left out: it would hide what ${r.keeps} keeps.`);
     if (lacking > 0) said.unshift(`${lacking === 1 ? "1 usual rule is" : `${lacking} usual rules are`} not in it.`);
+    if (hiddenAssets > 0) said.push(`${count(hiddenAssets, "asset")} in Content ${hiddenAssets === 1 ? "is" : "are"} ignored, which is almost always a mistake.`);
     return said;
   }
 
@@ -377,6 +390,9 @@
             <button type="button" aria-label={`Save ${f.name} as UTF-8`} disabled={busy} onclick={() => void repair(f)}>Save as UTF-8</button>
           {:else if f.id === "gitignore" && f.state === "found" && (view?.missingRules.length ?? 0) > 0}
             <button type="button" aria-label="Add rules to .gitignore" disabled={busy} onclick={() => (adding = [...(view?.missingRules ?? [])])}>Add rules…</button>
+          {/if}
+          {#if f.id === "gitignore" && f.state === "found"}
+            <button type="button" disabled={busy} onclick={showIgnored}>Show ignored files</button>
           {/if}
           {#if f.id === "gitattributes" && (f.state === "found" || f.state === "missing") && open.length > 0}
             <button type="button" disabled={busy} onclick={() => (protecting = open)}>Protect file types…</button>

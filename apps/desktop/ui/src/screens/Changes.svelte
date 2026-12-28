@@ -36,11 +36,15 @@
   import { historyItem } from "../lib/stores/finder.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { view } from "../lib/view.svelte";
-  import type { AffectedFile, ChangeEntry, DiffLine, IgnoreTarget, Side } from "../lib/types";
+  import WhyIgnoredDialog from "../lib/components/WhyIgnoredDialog.svelte";
+  import { ignored } from "../lib/stores/ignored.svelte";
+  import type { AffectedFile, ChangeEntry, DiffLine, IgnoredRow, IgnoreTarget, Side } from "../lib/types";
 
   type Item =
     | { t: "header"; side: Side; label: string; count: number; total: number }
-    | { t: "row"; side: Side; entry: ChangeEntry };
+    | { t: "row"; side: Side; entry: ChangeEntry }
+    | { t: "ignoredHeader"; files: number; more: number }
+    | { t: "ignored"; row: IgnoredRow };
 
   /** Row pitch: 44 px row + 2 px gap. */
   const ROW = 46;
@@ -83,7 +87,24 @@
     }
     out.push({ t: "header", side: "unstaged", label: "Changes", count: changes.unstaged.length, total: changes.unstagedTotal });
     for (const entry of changes.unstaged) out.push({ t: "row", side: "unstaged", entry });
+    if (ignored.shown && ignored.view) {
+      const { files, rowCount, rows } = ignored.view;
+      out.push({ t: "ignoredHeader", files, more: rowCount - rows.length });
+      for (const row of ignored.rows(changes.filter)) out.push({ t: "ignored", row });
+    }
     return out;
+  });
+
+  const itemKey = (i: Item) =>
+    i.t === "header" ? `header:${i.side}` : i.t === "row" ? `${i.side}:${i.entry.path}` : i.t === "ignored" ? `ignored:${i.row.path}` : "header:ignored";
+  const nameOf = (path: string) => path.slice(path.lastIndexOf("/", path.length - 2) + 1);
+
+  // Another status can mean other ignored files.
+  $effect(() => {
+    void changes.view;
+    untrack(() => {
+      if (ignored.shown) void ignored.load();
+    });
   });
 
   /** Recents offered on the no-repository screen (existing folders only). */
@@ -631,6 +652,7 @@
           <MergeNotice />
           <NoIgnoreNotice />
           <IgnoreBackDialog />
+          <WhyIgnoredDialog />
           <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
         </div>
 
@@ -659,7 +681,7 @@
               </div>
             {/each}
           </div>
-        {:else if changes.total === 0}
+        {:else if changes.total === 0 && !(ignored.shown && ignored.view)}
           <div class="clean">
             <EmptyState
               icon="changes"
@@ -669,7 +691,7 @@
                 : "There is nothing to commit."}
             />
           </div>
-        {:else if changes.staged.length + changes.unstaged.length === 0}
+        {:else if changes.total > 0 && changes.staged.length + changes.unstaged.length === 0 && !(ignored.shown && ignored.rows(changes.filter).length > 0)}
           <div class="clean">
             <EmptyState
               icon="search"
@@ -677,11 +699,14 @@
               actionLabel="Show all files"
               onaction={() => (changes.filter = "")}
             />
+            {#if !ignored.shown}
+              <button type="button" class="link" onclick={() => ignored.show()}>Look in the ignored files too</button>
+            {/if}
           </div>
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
-            <VirtualList bind:this={list} {items} rowHeight={ROW} keyOf={(i) => (i.t === "header" ? `header:${i.side}` : `${i.side}:${i.entry.path}`)} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
+            <VirtualList bind:this={list} {items} rowHeight={ROW} keyOf={itemKey} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
               {#snippet row(item: Item)}
                 {#if item.t === "header"}
                   <div class="section" data-row="header">
@@ -702,6 +727,20 @@
                         {item.count < item.total ? `${item.count} shown` : "all"}
                       </button>
                     {/if}
+                  </div>
+                {:else if item.t === "ignoredHeader"}
+                  <div class="section" data-row="header">
+                    <span class="section-label">Ignored · {item.files.toLocaleString("en")}{item.more > 0 ? `, the first ${ignored.view?.rows.length} rows` : ""}</span>
+                    <div class="grow"></div>
+                    <button type="button" class="link" aria-label="Hide the ignored files" onclick={() => ignored.hide()}>Hide</button>
+                  </div>
+                {:else if item.t === "ignored"}
+                  <div class="ignored">
+                    <span class="text">
+                      <bdi class="mono" dir="ltr" title={item.row.path}>{nameOf(item.row.path)}</bdi>
+                      <small>{#if item.row.path.endsWith("/")}{item.row.files === 1 ? "1 file" : `${item.row.files.toLocaleString("en")} files`}{:else}<bdi dir="ltr">{item.row.path.slice(0, -nameOf(item.row.path).length)}</bdi>{/if}</small>
+                    </span>
+                    <button type="button" class="link" aria-label={`Why is ${item.row.path} ignored?`} onclick={() => (ignored.asked = item.row)}>Why?</button>
                   </div>
                 {:else}
                   <div class="row-wrap" data-row="file" data-key="{item.side}:{item.entry.path}">
@@ -1182,6 +1221,29 @@
   }
   .grow {
     flex: 1;
+  }
+  .ignored {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    padding: 0 12px;
+    color: var(--fg-1);
+  }
+  .ignored .text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .ignored bdi,
+  .ignored small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ignored small {
+    font-size: var(--fs-xs);
   }
   .filter {
     display: flex;

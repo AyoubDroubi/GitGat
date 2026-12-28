@@ -22,6 +22,7 @@ import type {
   CommitFile,
   CommitWarning,
   Unprotected,
+  IgnoredFiles,
   RemovedRecent,
   Repair,
   CommitFiles,
@@ -478,6 +479,7 @@ export function resetMock(): void {
   gitCase = null;
   warned = [];
   unprotectedTypes = [];
+  ignoredList = NOTHING_IGNORED;
   noIgnore = null;
   notArrived = notOnServer = [];
   merging = null;
@@ -1638,6 +1640,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  ignored_files() {
+    repoOrFail();
+    return ignoredList;
+  },
+
   unprotected() {
     repoOrFail();
     return unprotectedTypes;
@@ -1770,6 +1777,8 @@ let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let warned: CommitWarning[] = [];
 let unprotectedTypes: Unprotected[] = [];
+const NOTHING_IGNORED: IgnoredFiles = { rows: [], rowCount: 0, files: 0, assets: 0 };
+let ignoredList = NOTHING_IGNORED;
 let noIgnore: number | null = null;
 const optimised = new WeakSet<object>();
 const forgotten: RecentEntry[] = [];
@@ -1792,6 +1801,10 @@ export function mockMissingAssets(missing: string[], lacking: string[] = []): vo
 }
 
 /** What `staged_warnings` says while the files are staged. */
+export function mockIgnored(list: IgnoredFiles): void {
+  ignoredList = list;
+}
+
 /** What no rule of `.gitattributes` protects. */
 export function mockUnprotected(types: Unprotected[]): void {
   unprotectedTypes = types;
