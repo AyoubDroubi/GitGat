@@ -51,9 +51,14 @@ const LARGE_REPO_SETTINGS: [LocalSetting; 4] = [
 
 const CHECK_REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `command` with `BatchMode` as ssh's first option (the first one wins);
+/// Ends a connection after a minute without an answer. ssh asks for one itself,
+/// so a server that works in silence is not cut off.
+const SSH_QUIET: &str = " -oConnectTimeout=30 -oServerAliveInterval=15 -oServerAliveCountMax=4";
+
+/// `command` with `BatchMode` as ssh's first option and our limits as the last
+/// ones: the first one wins, so those in `command` stay;
 /// `None` if its program is not `ssh`.
-fn batch_mode(command: &str) -> Option<String> {
+fn ssh_command(command: &str) -> Option<String> {
     let command = command.trim();
     let end = match command.chars().next()? {
         quote @ ('"' | '\'') => command[1..].find(quote)? + 2,
@@ -65,7 +70,8 @@ fn batch_mode(command: &str) -> Option<String> {
         .rsplit(['/', '\\'])
         .next()?
         .to_ascii_lowercase();
-    matches!(name.as_str(), "ssh" | "ssh.exe").then(|| format!("{program} -oBatchMode=yes{rest}"))
+    matches!(name.as_str(), "ssh" | "ssh.exe")
+        .then(|| format!("{program} -oBatchMode=yes{rest}{SSH_QUIET}"))
 }
 
 impl GitCli {
@@ -299,7 +305,7 @@ impl GitCli {
             None if std::env::var_os("GIT_SSH").is_some() => return Ok(self),
             None => "ssh".to_owned(),
         };
-        Ok(match batch_mode(&command) {
+        Ok(match ssh_command(&command) {
             Some(command) => self.with_env("GIT_SSH_COMMAND", command),
             None => self,
         })
@@ -324,16 +330,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ssh_itself_gets_batch_mode() {
-        assert_eq!(batch_mode("ssh").as_deref(), Some("ssh -oBatchMode=yes"));
+    fn only_ssh_itself_gets_options() {
+        let ours = "-oConnectTimeout=30 -oServerAliveInterval=15 -oServerAliveCountMax=4";
         assert_eq!(
-            batch_mode("\"C:/Program Files/OpenSSH/ssh.exe\" -i 'my key'").as_deref(),
-            Some("\"C:/Program Files/OpenSSH/ssh.exe\" -oBatchMode=yes -i 'my key'")
+            ssh_command("ssh"),
+            Some(format!("ssh -oBatchMode=yes {ours}"))
         );
-        assert_eq!(batch_mode("plink -batch"), None);
-        assert_eq!(batch_mode("/opt/my-ssh"), None);
-        assert_eq!(batch_mode(""), None);
-        assert_eq!(batch_mode("\"unterminated"), None);
+        assert_eq!(
+            ssh_command("\"C:/Program Files/OpenSSH/ssh.exe\" -i 'my key'"),
+            Some(format!(
+                "\"C:/Program Files/OpenSSH/ssh.exe\" -oBatchMode=yes -i 'my key' {ours}"
+            ))
+        );
+        assert_eq!(ssh_command("plink -batch"), None);
+        assert_eq!(ssh_command("/opt/my-ssh"), None);
+        assert_eq!(ssh_command(""), None);
+        assert_eq!(ssh_command("\"unterminated"), None);
     }
 
     #[test]
