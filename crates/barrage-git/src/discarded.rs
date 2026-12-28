@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use barrage_core::RepoPath;
+use barrage_core::{ChangeKind, RepoPath};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +34,16 @@ pub struct Discarded {
     pub id: String,
     /// How many files were really discarded.
     pub files: usize,
+}
+
+/// A discard that is still kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub id: String,
+    /// When it was discarded, in milliseconds since 1970.
+    pub time: u64,
+    pub files: Vec<String>,
 }
 
 /// Tells a file from the same file written again: length and time of the last
@@ -179,20 +189,24 @@ struct NotBack {
     failed: Vec<(RepoPath, io::Error)>,
 }
 
-fn bring_back(root: &Path, folder: &Path, entries: Vec<Entry>) -> io::Result<NotBack> {
+/// With `over`, also in place of what somebody changed since.
+fn bring_back(root: &Path, folder: &Path, entries: Vec<Entry>, over: bool) -> io::Result<NotBack> {
     let mut not_back = NotBack::default();
     let mut rest = Vec::new();
     for entry in entries {
         let file = root.join(entry.path.as_str());
         let result = match stamp(&file) {
-            Ok(now) if now != entry.left => {
+            Ok(now) if now != entry.left && !over => {
                 not_back.changed.push(entry.path.clone());
                 rest.push(entry);
                 continue;
             }
             Ok(_) => match &entry.kept {
                 Some(name) => move_back(&folder.join(name), &file),
-                None => fs::remove_file(&file),
+                None => match fs::remove_file(&file) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                    other => other,
+                },
             },
             Err(e) => Err(e),
         };
@@ -259,6 +273,28 @@ fn new_folder(all: &Path, now: Duration) -> io::Result<PathBuf> {
             other => return other.map(|()| folder),
         }
     }
+}
+
+fn list_kept(all: &Path) -> io::Result<Vec<Kept>> {
+    let folders = match fs::read_dir(all) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut kept: Vec<Kept> = folders
+        .flatten()
+        .filter_map(|f| {
+            let id = f.file_name().into_string().ok()?;
+            let time = id.parse().ok()?;
+            let files = read_list(&f.path())?;
+            is_id(&id).then(|| Kept {
+                id,
+                time,
+                files: files.iter().map(|e| e.path.as_str().to_owned()).collect(),
+            })
+        })
+        .collect();
+    kept.sort_unstable_by_key(|k| std::cmp::Reverse(k.time));
+    Ok(kept)
 }
 
 fn since_epoch() -> Duration {
@@ -347,19 +383,99 @@ impl GitCli {
         }
     }
 
+    /// Takes new files, which git does not know, out of the folder. They are
+    /// kept like discarded ones. Never a folder.
+    pub async fn put_away(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> (Result<(), GitError>, Option<Discarded>) {
+        let status = match self.status(cancel).await {
+            Ok(status) => status,
+            Err(e) => return (Err(e), None),
+        };
+        let is_new = |path: &RepoPath| {
+            status
+                .iter()
+                .any(|c| c.path == *path && c.unstaged == Some(ChangeKind::Untracked))
+                && fs::symlink_metadata(self.root().join(path.as_str())).is_ok_and(|m| m.is_file())
+        };
+        if let Some(other) = paths.iter().find(|p| !is_new(p)) {
+            let why = format!("`{}` is not a new file", other.as_str());
+            return (Err(GitError::InvalidInput(why)), None);
+        }
+        let files: Vec<PathBuf> = paths.iter().map(|p| self.root().join(p.as_str())).collect();
+        let remove = async move {
+            // Goes on after one that cannot be removed, as git does.
+            let failures = blocking("the new files could not be removed", move || {
+                Ok(files
+                    .iter()
+                    .filter_map(|f| {
+                        let name = f.file_name().unwrap_or_default().to_string_lossy();
+                        let e = fs::remove_file(f).err()?;
+                        Some((name.into_owned(), e.to_string()))
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await?;
+            let Some((_, why)) = failures.first() else {
+                return Ok(());
+            };
+            let names: Vec<&str> = failures.iter().map(|(name, _)| name.as_str()).collect();
+            Err(GitError::specific(
+                GitErrorKind::FilesInUse,
+                format!(
+                    "could not remove {}, probably open in another program ({why})",
+                    name_files(&names)
+                ),
+            ))
+        };
+        self.keeping(paths, remove).await
+    }
+
+    /// Every discard that can still be taken back, the latest first.
+    pub async fn kept(&self) -> Result<Vec<Kept>, GitError> {
+        let all = self.git_dir().join(FOLDER);
+        blocking("the discarded files could not be listed", move || {
+            list_kept(&all)
+        })
+        .await
+    }
+
     /// Brings back what a discard threw away. Returns the files that somebody
     /// changed since: those are left as they are, and stay kept.
     pub async fn undo_discard(&self, id: &str) -> Result<Vec<RepoPath>, GitError> {
+        self.bring_back(id, false).await
+    }
+
+    /// [`GitCli::undo_discard`] also in place of newer versions. Those are kept
+    /// in turn: the result says where.
+    pub async fn undo_discard_over(&self, id: &str) -> Result<Option<Discarded>, GitError> {
+        let entries = self.entries_of(id).await?;
+        let paths: Vec<RepoPath> = entries.into_iter().map(|e| e.path).collect();
+        let work = async { self.bring_back(id, true).await.map(|_| ()) };
+        let (result, newer) = self.keeping(&paths, work).await;
+        result.map(|()| newer)
+    }
+
+    async fn entries_of(&self, id: &str) -> Result<Vec<Entry>, GitError> {
         const GONE: &str = "these files are not kept any more";
         if !is_id(id) {
             return Err(GitError::InvalidInput(format!("no discard `{id}`")));
         }
         let folder = self.git_dir().join(FOLDER).join(id);
+        blocking("the discarded files could not be brought back", move || {
+            read_list(&folder).ok_or_else(|| io::Error::new(ErrorKind::NotFound, GONE))
+        })
+        .await
+    }
+
+    async fn bring_back(&self, id: &str, over: bool) -> Result<Vec<RepoPath>, GitError> {
+        let entries = self.entries_of(id).await?;
+        let folder = self.git_dir().join(FOLDER).join(id);
         let root = self.root().to_owned();
         let not_back = blocking("the discarded files could not be brought back", move || {
-            let entries =
-                read_list(&folder).ok_or_else(|| io::Error::new(ErrorKind::NotFound, GONE))?;
-            bring_back(&root, &folder, entries)
+            bring_back(&root, &folder, entries, over)
         })
         .await?;
         if let Some((_, why)) = not_back.failed.first() {

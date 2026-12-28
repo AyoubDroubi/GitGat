@@ -152,3 +152,73 @@ async fn a_file_in_use_stays_and_the_others_can_come_back() {
     assert_eq!(read(&repo, "empty"), b"");
     assert_eq!(read(&repo, HERO), b"my\r\nwork\0");
 }
+
+#[tokio::test]
+async fn a_new_file_is_put_away_and_comes_back() {
+    let repo = edited();
+    repo.write("Content/New map.umap", b"only\0here");
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let new = [rp("Content/New map.umap")];
+    let (result, kept) = cli.put_away(&new, &cancel).await;
+    result.unwrap();
+    let kept = kept.expect("something to take back");
+    assert_eq!(kept.files, 1);
+    assert!(!repo.work.path().join("Content/New map.umap").exists());
+    assert!(cli.undo_discard(&kept.id).await.unwrap().is_empty());
+    assert_eq!(read(&repo, "Content/New map.umap"), b"only\0here");
+}
+
+/// Only files that git does not know, one by one: never a folder.
+#[tokio::test]
+async fn only_new_files_are_put_away() {
+    let repo = edited();
+    repo.write("new/a.txt", b"a");
+    repo.write("staged.txt", b"s");
+    repo.git(&["add", "staged.txt"]);
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    for path in [HERO, "new", "staged.txt", "nowhere.txt"] {
+        let (result, kept) = cli.put_away(&[rp("new/a.txt"), rp(path)], &cancel).await;
+        assert_eq!(
+            result.unwrap_err().kind().as_str(),
+            "invalid_input",
+            "{path}"
+        );
+        assert_eq!(kept, None);
+    }
+    assert_eq!(read(&repo, "new/a.txt"), b"a");
+    assert_eq!(read(&repo, "staged.txt"), b"s");
+    assert_eq!(kept_folders(&repo), 0);
+}
+
+#[tokio::test]
+async fn what_is_kept_is_listed_the_latest_first() {
+    let repo = edited();
+    let cli = repo.cli().await;
+    assert!(cli.kept().await.unwrap().is_empty());
+    let first = discard(&repo, &[rp(HERO)]).await;
+    let second = discard(&repo, &[rp("empty"), rp("gone")]).await;
+    // A folder that cannot be read is left out, not an error.
+    repo.write(".git/barrage-discarded/7/list", b"half");
+    let kept = cli.kept().await.unwrap();
+    let ids: Vec<&str> = kept.iter().map(|k| k.id.as_str()).collect();
+    assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
+    assert_eq!(kept[0].files, ["empty", "gone"]);
+    assert_eq!(kept[1].files, [HERO]);
+    assert_eq!(kept[1].time.to_string(), first.id);
+}
+
+/// The version of now is kept as well, so nothing is lost either way.
+#[tokio::test]
+async fn an_older_version_can_replace_a_newer_one() {
+    let repo = edited();
+    let cli = repo.cli().await;
+    let old = discard(&repo, &[rp(HERO)]).await;
+    repo.write(HERO, b"newer work");
+    assert_eq!(cli.undo_discard(&old.id).await.unwrap(), [rp(HERO)]);
+    let newer = cli.undo_discard_over(&old.id).await.unwrap().unwrap();
+    assert_eq!(read(&repo, HERO), b"my\r\nwork\0");
+    assert!(cli.undo_discard(&newer.id).await.unwrap().is_empty());
+    assert_eq!(read(&repo, HERO), b"newer work");
+}

@@ -3,7 +3,7 @@
 //! Argument names are camelCase on the JS side (`maxLines`); Tauri maps them
 //! to the snake_case parameters here.
 
-use barrage_git::{CommitFiles, FileDiff, Replaced, Side, Versions};
+use barrage_git::{CommitFiles, Discarded, FileDiff, Kept, Replaced, Side, Versions};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -116,6 +116,29 @@ pub async fn undo_discard(
     id: String,
 ) -> Result<Vec<String>, ApiError> {
     changes::undo_discard(&state, repo, id).await
+}
+
+#[tauri::command]
+pub async fn put_away(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<DiscardView, ApiError> {
+    changes::put_away(&state, repo, paths).await
+}
+
+#[tauri::command]
+pub async fn kept(state: State<'_, AppState>, repo: u64) -> Result<Vec<Kept>, ApiError> {
+    changes::kept(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn undo_discard_over(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<Option<Discarded>, ApiError> {
+    changes::undo_discard_over(&state, repo, id).await
 }
 
 #[tauri::command]

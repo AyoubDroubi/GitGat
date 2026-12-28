@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError, Merging,
+    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError, Kept, Merging,
     OperationSlot::Worktree, Replaced, Side, Unfinished, Versions,
 };
 use serde::Serialize;
@@ -384,15 +384,62 @@ pub async fn discard(
 ) -> Result<DiscardView, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let parsed = parse_paths(&paths)?;
-    let (result, discarded) = repo.git.discard_kept(&parsed, &repo.cancel).await;
-    let (detail, outcome) = match &result {
-        Ok(()) => (format!("{} file(s)", parsed.len()), "ok".to_owned()),
-        Err(e) => (
-            format!("{} file(s)", parsed.len()),
-            e.kind().as_str().to_owned(),
-        ),
+    let done = repo.git.discard_kept(&parsed, &repo.cancel).await;
+    discarded(state, &repo, "discard", parsed.len(), done).await
+}
+
+/// Takes new files out of the folder. They are kept, as in [`discard`].
+pub async fn put_away(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<DiscardView, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
+    let parsed = parse_paths(&paths)?;
+    let done = repo.git.put_away(&parsed, &repo.cancel).await;
+    discarded(state, &repo, "put_away", parsed.len(), done).await
+}
+
+/// Every discard that can still be taken back, the latest first.
+pub async fn kept(state: &AppState, repo: u64) -> Result<Vec<Kept>, ApiError> {
+    Ok(state.repo(repo).await?.git.kept().await?)
+}
+
+/// [`undo_discard`] also in place of newer versions, which are kept in turn.
+pub async fn undo_discard_over(
+    state: &AppState,
+    repo: u64,
+    id: String,
+) -> Result<Option<Discarded>, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
+    let result = repo.git.undo_discard_over(&id).await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(e) => e.kind().as_str(),
     };
-    journal(state, &repo, "discard", detail, outcome).await;
+    journal(state, &repo, "undo_discard_over", id, outcome.to_owned()).await;
+    Ok(result?)
+}
+
+async fn discarded(
+    state: &AppState,
+    repo: &OpenRepo,
+    what: &'static str,
+    count: usize,
+    (result, discarded): (Result<(), GitError>, Option<Discarded>),
+) -> Result<DiscardView, ApiError> {
+    let outcome = match &result {
+        Ok(()) => "ok",
+        Err(e) => e.kind().as_str(),
+    };
+    journal(
+        state,
+        repo,
+        what,
+        format!("{count} file(s)"),
+        outcome.to_owned(),
+    )
+    .await;
     match result {
         Err(e) if discarded.is_none() => Err(e.into()),
         result => Ok(DiscardView {
