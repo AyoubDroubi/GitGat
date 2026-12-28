@@ -10,6 +10,7 @@
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
+  import { repoFiles } from "../lib/stores/repoFiles.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
   import type { IgnoreReason, LicenceId, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
 
@@ -33,14 +34,10 @@
   let view = $state<RepoFilesView | null>(null);
   let failed = $state<string | null>(null);
   let creating = $state<RepoFileView | null>(null);
-  /** The file that was just created, for Undo. */
-  let created = $state<{ file: RepoFileView; text: string } | null>(null);
   let choosing = $state(false);
   let licence = $state<{ id: LicenceId; year: number; holder: string } | null>(null);
   /** The rules offered in the dialog; null while it is closed. */
   let adding = $state<string[] | null>(null);
-  /** The rules that were just added, for Undo. */
-  let added = $state<{ count: number; text: string } | null>(null);
   let busy = $state(false);
   let stopDialog: HTMLDialogElement | undefined = $state();
   /** The files that the dialog names, and no others, stop being tracked. */
@@ -56,6 +53,7 @@
   let whySeq = 0;
   let trySeq = 0;
 
+  const done = $derived(repoFiles.done);
   const found = $derived(reason?.answer.rule);
   const pick = (ids: RepoFileId[]) => ids.flatMap((id) => view?.files.filter((f) => f.id === id) ?? []);
   const rareFound = $derived(pick(RARE).filter((f) => f.state !== "missing"));
@@ -67,7 +65,7 @@
     void repo.opened;
     untrack(() => {
       view = null;
-      created = creating = added = adding = licence = null;
+      creating = adding = licence = null;
       choosing = false;
       busy = false;
       path = rule = "";
@@ -90,6 +88,7 @@
   async function load() {
     const mine = ++loads;
     failed = null;
+    void repoFiles.check();
     try {
       const next = await api.repoFiles();
       if (mine === loads) view = next;
@@ -132,28 +131,24 @@
 
   function onAdded(count: number, text: string) {
     adding = null;
-    created = null;
-    added = count > 0 ? { count, text } : null;
+    repoFiles.done = count > 0 ? { what: "added", count, text } : null;
     forgetWhy();
     void load();
   }
 
   function onCreated(file: RepoFileView, written: string) {
     creating = null;
-    added = null;
-    created = { file, text: written };
+    repoFiles.done = { what: "created", file, text: written };
     forgetWhy();
     void load();
   }
 
   async function undo() {
-    if ((!created && !added) || busy) return;
+    if (!done || busy) return;
     const here = repo.here();
     busy = true;
     try {
-      if (created) await api.undoRepoFile(created.file.id, created.text);
-      else if (added) await api.undoAddRules(added.text);
-      if (here.isOpen()) created = added = null;
+      await repoFiles.undo();
     } catch (e) {
       here.failed(e);
     } finally {
@@ -163,6 +158,17 @@
         void load();
       }
     }
+  }
+
+  async function showInChanges() {
+    const path = done?.what === "created" ? done.file.name : ".gitignore";
+    const here = repo.here();
+    changes.filter = "";
+    route.go("changes");
+    // The status may not know the file yet.
+    await changes.refresh();
+    const entry = changes.view?.entries.find((e) => e.path === path);
+    if (here.isOpen() && entry) changes.select({ path, side: entry.unstaged === null ? "staged" : "unstaged" });
   }
 
   function askStop() {
@@ -281,13 +287,13 @@
     {:else}
       <div class="body">
         <div class="main">
-          {#if created || added}
+          {#if done}
             <div class="alert done" role="status">
               <span class="text">
-                {created ? `Created ${created.file.name}.` : `Added ${count(added?.count ?? 0, "rule")} to .gitignore.`} It is not committed.
+                {done.what === "created" ? `Created ${done.file.name}.` : `Added ${count(done.count, "rule")} to .gitignore.`} It is not committed.
               </span>
               <button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
-              <button type="button" onclick={() => route.go("changes")}>Show in Changes</button>
+              <button type="button" onclick={() => void showInChanges()}>Show in Changes</button>
             </div>
           {/if}
           {#if view.trackedIgnored.length > 0}

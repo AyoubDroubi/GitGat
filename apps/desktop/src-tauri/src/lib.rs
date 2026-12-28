@@ -82,6 +82,7 @@ pub fn run() {
             commands::suggest_repo_file,
             commands::create_repo_file,
             commands::undo_repo_file,
+            commands::can_undo_repo_file,
             commands::preview_rules,
             commands::why_ignored,
             commands::open_file,

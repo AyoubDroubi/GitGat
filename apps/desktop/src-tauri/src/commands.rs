@@ -351,6 +351,17 @@ pub async fn undo_repo_file(
 }
 
 #[tauri::command]
+pub async fn can_undo_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    text: String,
+    added: bool,
+) -> Result<bool, ApiError> {
+    files::can_undo(&state, repo, &id, &text, added).await
+}
+
+#[tauri::command]
 pub async fn preview_rules(
     state: State<'_, AppState>,
     repo: u64,
@@ -473,6 +484,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 51);
+        assert_eq!(seen, 52);
     }
 }

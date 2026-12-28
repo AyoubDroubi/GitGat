@@ -499,6 +499,17 @@ pub fn undo_create(root: &Path, file: StandardFile, text: &str) -> Result<(), Wr
     Ok(fs::remove_file(path)?)
 }
 
+/// Whether [`undo_create`] would still work, or with `added` [`undo_add_rules`].
+pub fn can_undo(root: &Path, file: StandardFile, text: &str, added: bool) -> bool {
+    read_plain(&root.join(file.name())).is_ok_and(|now| {
+        if added {
+            now.ends_with(text.as_bytes())
+        } else {
+            now == text.as_bytes()
+        }
+    })
+}
+
 /// `before` with `rules` at its end. What a person wrote stays byte for byte;
 /// a rule that is already a line of its own is not added again, except one with
 /// `!` that a later line undoes. `None` when nothing is missing.

@@ -1,7 +1,8 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as api from "../lib/api";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
+import { route } from "../lib/route.svelte";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
@@ -176,6 +177,51 @@ describe("Repository files", () => {
     await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
     await waitFor(() => expect(dialog.getByRole("alert").textContent).toContain("already exists"));
     expect(text().value).toBe("/mine/\n");
+  });
+
+  describe("after leaving the screen and coming back", () => {
+    async function createdAndLeft() {
+      const { view, dialog } = await openCreate();
+      await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
+      await waitFor(() => expect(view.getByText(/Created \.gitignore/)).toBeTruthy());
+      view.unmount();
+    }
+
+    it("still offers Undo for what was created", async () => {
+      await createdAndLeft();
+      const view = await screen();
+      expect(view.getByText(/Created \.gitignore/)).toBeTruthy();
+      await fireEvent.click(view.getByRole("button", { name: "Undo" }));
+      await waitFor(() => expect(row(view, ".gitignore").getByText(/^Missing/)).toBeTruthy());
+      expect(view.queryByText(/Created/)).toBeNull();
+    });
+
+    it("offers none once the file was changed", async () => {
+      await createdAndLeft();
+      await api.addRules(["/mine/"]);
+      const view = await screen();
+      await waitFor(() => expect(view.queryByRole("button", { name: "Undo" })).toBeNull());
+    });
+
+    it("keeps Undo when it could not be checked: the backend looks again anyway", async () => {
+      await createdAndLeft();
+      failMock("can_undo_repo_file", { kind: "io", message: "no" });
+      const view = await screen();
+      await waitFor(() => expect(sent("can_undo_repo_file").length).toBeGreaterThan(0));
+      expect(view.getByRole("button", { name: "Undo" })).toBeTruthy();
+    });
+  });
+
+  it("Show in Changes marks the file, also when a filter would hide it", async () => {
+    const { view, dialog } = await openCreate();
+    await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(view.getByText(/Created \.gitignore/)).toBeTruthy());
+    mockAddFile(".gitignore");
+    changes.filter = "Hero";
+    await fireEvent.click(view.getByRole("button", { name: "Show in Changes" }));
+    expect(route.current).toBe("changes");
+    await waitFor(() => expect(changes.selected).toEqual({ path: ".gitignore", side: "unstaged" }));
+    expect(changes.filter).toBe("");
   });
 
   it("offers no Undo for a repository that is no longer open", async () => {

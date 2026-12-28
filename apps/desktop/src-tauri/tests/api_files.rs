@@ -94,6 +94,28 @@ async fn a_new_gitignore_goes_from_the_suggestion_to_the_disk_and_back() {
     assert!(!on_disk.exists());
 }
 
+/// The window asks before it offers Undo again.
+#[tokio::test]
+async fn undo_is_offered_only_for_what_is_still_there_and_not_committed() {
+    let (repo, state, id) = opened().await;
+    let can =
+        |text: &'static str, added: bool| files::can_undo(&state, id, "gitignore", text, added);
+    assert!(!can("/a/\n", false).await.unwrap(), "there is no file");
+    files::create(&state, id, "gitignore", "/a/\n".into())
+        .await
+        .unwrap();
+    assert!(can("/a/\n", false).await.unwrap());
+    files::add_rules(&state, id, vec!["/b/".into()])
+        .await
+        .unwrap();
+    assert!(!can("/a/\n", false).await.unwrap(), "it was changed");
+    assert!(can("/b/\n", true).await.unwrap());
+    repo.git(&["add", ".gitignore"]);
+    assert!(can("/b/\n", true).await.unwrap(), "staged is not committed");
+    repo.git(&["commit", "-q", "-m", "rules"]);
+    assert!(!can("/b/\n", true).await.unwrap());
+}
+
 #[tokio::test]
 async fn a_file_of_a_person_is_neither_replaced_nor_removed() {
     let (repo, state, id) = opened().await;

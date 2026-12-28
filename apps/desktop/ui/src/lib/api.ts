@@ -208,6 +208,12 @@ export const suggestRepoFile = (id: RepoFileId, options: SuggestOptions) =>
 export const createRepoFile = (id: RepoFileId, text: string) => callRepo<null>("create_repo_file", { id, text });
 /** Removes the file that was just created, only while it still says `text`. */
 export const undoRepoFile = (id: RepoFileId, text: string) => callRepo<null>("undo_repo_file", { id, text });
+/**
+ * Whether the last action can still be taken back: the file says what was
+ * written (with `added`: ends with it), and it is not committed.
+ */
+export const canUndoRepoFile = (id: RepoFileId, text: string, added: boolean) =>
+  callRepo<boolean>("can_undo_repo_file", { id, text, added });
 export const licenceText = (id: LicenceId, year: number, holder: string) =>
   call<string>("licence_text", { id, year, holder });
 /** Opens a text file or a picture in the person's own program for it. */

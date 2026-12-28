@@ -291,6 +291,28 @@ pub async fn undo_add_rules(state: &AppState, repo: u64, added: String) -> Resul
     result
 }
 
+/// Whether the last action can still be taken back: the file says what was
+/// written (with `added`: ends with it), and that is not committed. Read-only.
+pub async fn can_undo(
+    state: &AppState,
+    repo: u64,
+    id: &str,
+    text: &str,
+    added: bool,
+) -> Result<bool, ApiError> {
+    let file = file_of(id)?;
+    let repo = state.repo(repo).await?;
+    let (root, text) = (repo.root.clone(), text.to_owned());
+    let holds = tokio::task::spawn_blocking(move || standard::can_undo(&root, file, &text, added))
+        .await
+        .map_err(join_error)?;
+    if !holds {
+        return Ok(false);
+    }
+    let changes = repo.git.status(&repo.cancel).await?;
+    Ok(changes.iter().any(|c| c.path.as_str() == file.name()))
+}
+
 /// Staged files that look as if they hold a password. A hint, never a refusal.
 pub async fn staged_secrets(state: &AppState, repo: u64) -> Result<Vec<SuspectView>, ApiError> {
     let repo = state.repo(repo).await?;

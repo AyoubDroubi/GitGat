@@ -1192,6 +1192,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  can_undo_repo_file(args) {
+    const now = repoFilesOf(repoOrFail()).texts[str(args, "id") as RepoFileId];
+    return args.added ? (now?.endsWith(str(args, "text")) ?? false) : now === str(args, "text");
+  },
+
   // The browser has no other programs to open.
   open_file: () => null,
   show_in_explorer: () => null,
