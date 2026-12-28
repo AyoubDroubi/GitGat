@@ -366,11 +366,14 @@ pub async fn stage_all(
     Ok(left_out)
 }
 
-pub async fn unstage(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+pub async fn unstage(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<Vec<Replaced>, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
     let paths = parse_paths(&paths)?;
-    repo.git.unstage(&paths, &repo.cancel).await?;
-    Ok(())
+    Ok(repo.git.unstage_again(&paths, &repo.cancel).await?.1)
 }
 
 /// What a discard did. With `failed`, some files are as they were.

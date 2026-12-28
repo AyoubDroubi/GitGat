@@ -115,7 +115,7 @@ pub async fn unstage_paths(
     state: State<'_, AppState>,
     repo: u64,
     paths: Vec<String>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<Replaced>, ApiError> {
     changes::unstage(&state, repo, paths).await
 }
 

@@ -81,7 +81,24 @@ impl GitCli {
     ) -> Result<(Vec<RepoPath>, Vec<Replaced>), GitError> {
         let work = self.stage_impl(paths, cancel);
         let (staged, before) = self.interruptible("stage", work).await?;
-        // It is staged: what follows must not say that it failed.
+        Ok((staged, self.replaced(before, cancel).await))
+    }
+
+    /// [`GitCli::unstage`] that also tells which staged versions are now
+    /// neither staged nor in the folder: those of files changed again since.
+    pub async fn unstage_again(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<RepoPath>, Vec<Replaced>), GitError> {
+        let work = self.unstage_impl(paths, cancel);
+        let (files, before) = self.interruptible("unstage", work).await?;
+        Ok((files, self.replaced(before, cancel).await))
+    }
+
+    /// Which entries of `before` are other ones now. It is done: this must not
+    /// say that it failed.
+    async fn replaced(&self, before: Entries, cancel: &CancellationToken) -> Vec<Replaced> {
         let twice: Vec<RepoPath> = before
             .keys()
             .filter_map(|path| RepoPath::parse(path).ok())
@@ -102,7 +119,7 @@ impl GitCli {
             },
         );
         replaced.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        Ok((staged, replaced))
+        replaced
     }
 
     /// Stages the replaced versions again. The folder is left alone. Returns

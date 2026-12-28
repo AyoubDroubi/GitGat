@@ -588,17 +588,20 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> Result<Vec<RepoPath>, GitError> {
-        self.interruptible("unstage", self.unstage_impl(paths, cancel))
-            .await
+        let (files, _) = self
+            .interruptible("unstage", self.unstage_impl(paths, cancel))
+            .await?;
+        Ok(files)
     }
 
-    async fn unstage_impl(
+    /// Returns also the staged versions that the folder does not hold.
+    pub(crate) async fn unstage_impl(
         &self,
         paths: &[RepoPath],
         cancel: &CancellationToken,
-    ) -> Result<Vec<RepoPath>, GitError> {
+    ) -> Result<(Vec<RepoPath>, Entries), GitError> {
         if paths.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Entries::new()));
         }
         let changes = self.status(cancel).await?;
         let selection = Selection::new(paths);
@@ -625,6 +628,12 @@ impl GitCli {
         let mut named = selection.spelled_as(&files).map_err(bad_path)?;
         named.extend(files.iter().filter(|p| !selection.covers(p)).cloned());
         let paths = named.as_slice();
+        let changed_again: Vec<RepoPath> = staged
+            .iter()
+            .filter(|c| c.unstaged.is_some())
+            .map(|c| c.path.clone())
+            .collect();
+        let before = self.index_entries(&changed_again, cancel).await?;
         // On an unborn HEAD (first commit) `restore --staged` cannot resolve
         // HEAD; dropping the index entries is the equivalent.
         let head = run(
@@ -656,7 +665,7 @@ impl GitCli {
                 )));
             }
         }
-        Ok(files)
+        Ok((files, before))
     }
 
     /// Commits the index. The message goes in on stdin; returns the full sha.

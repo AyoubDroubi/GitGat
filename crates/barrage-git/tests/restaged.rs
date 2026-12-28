@@ -87,3 +87,22 @@ async fn what_is_no_entry_is_refused() {
     let err = cli.undo_stage(&replaced, &cancel).await.unwrap_err();
     assert_eq!(err.kind().as_str(), "invalid_input", "{err}");
 }
+
+#[tokio::test]
+async fn an_unstaged_version_that_the_folder_lacks_comes_back() {
+    let repo = staged_and_changed();
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    repo.write("only staged", b"the folder has it too");
+    repo.git(&["add", "only staged"]);
+    let all = [rp(HERO), rp("[a]"), rp("only staged")];
+    let (_, replaced) = cli.unstage_again(&all, &cancel).await.unwrap();
+    let names: Vec<&str> = replaced.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(names, [HERO, "[a]"]);
+    assert_eq!(staged(&repo, HERO).trim(), "first");
+    assert!(cli.undo_stage(&replaced, &cancel).await.unwrap().is_empty());
+    assert_eq!(staged(&repo, HERO).trim(), "second");
+    assert_eq!(staged(&repo, "[a]").trim(), "new");
+    let file = repo.work.path().join(HERO);
+    assert_eq!(std::fs::read(file).unwrap(), b"third");
+}
