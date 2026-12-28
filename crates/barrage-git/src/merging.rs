@@ -281,6 +281,22 @@ impl GitCli {
         self.keeping(paths, self.interruptible("merge", work)).await
     }
 
+    /// Opens the conflict of `path` again after it was marked as resolved. The
+    /// file in the folder is left alone.
+    pub async fn unresolve(
+        &self,
+        path: &RepoPath,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.needs_conflict(path, cancel).await?;
+        let spec =
+            self.writing_command()
+                .args(["update-index", "--unresolve", "--", path.as_str()]);
+        self.interruptible("merge", self.run_ok(spec, "git update-index", cancel))
+            .await?;
+        Ok(())
+    }
+
     /// Gives the merge up: every file goes back to how it was before it.
     /// `git merge --abort` deletes a new file that somebody staged meanwhile,
     /// and takes back what else was staged, so that is refused. What somebody

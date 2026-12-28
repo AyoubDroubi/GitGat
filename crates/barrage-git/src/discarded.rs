@@ -194,7 +194,8 @@ fn allow_replacing(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn move_back(from: &Path, to: &Path) -> io::Result<()> {
+/// In place of what is there, also when that is read-only.
+pub(crate) fn move_back(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }

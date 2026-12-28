@@ -556,6 +556,31 @@ pub async fn take_version(
     discarded(state, &repo, "take_version", format!("{side:?}"), done).await
 }
 
+/// Puts `path` in the folder as commit `id` had it, there under the name
+/// `then`. What the file held is kept like the content of a discard.
+pub async fn put_old_version(
+    state: &AppState,
+    repo: u64,
+    path: &str,
+    id: &str,
+    then: &str,
+) -> Result<DiscardView, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
+    let (path, then) = (RepoPath::parse(path)?, RepoPath::parse(then)?);
+    let done = repo
+        .git
+        .put_old_version(&path, id, &then, &repo.cancel)
+        .await;
+    discarded(state, &repo, "put_old_version", id.to_owned(), done).await
+}
+
+/// Opens a conflict again that was marked as resolved; the file stays as it is.
+pub async fn unresolve(state: &AppState, repo: u64, path: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "merge").await?;
+    let path = RepoPath::parse(path)?;
+    Ok(repo.git.unresolve(&path, &repo.cancel).await?)
+}
+
 /// Gives the merge up. What somebody wrote into its files is kept like the
 /// content of a discard.
 pub async fn abort_merge(state: &AppState, repo: u64) -> Result<DiscardView, ApiError> {

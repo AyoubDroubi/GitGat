@@ -118,6 +118,29 @@ async fn a_choice_can_be_changed_until_the_merge_is_finished() {
 }
 
 #[tokio::test]
+async fn a_conflict_marked_as_resolved_opens_again() {
+    let repo = stopped();
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let open = || repo.git(&["ls-files", "--unmerged"]);
+    let before = open();
+    repo.write(MAP, b"joined by hand\n");
+    for path in [MAP, "deleted there"] {
+        cli.stage(&[rp(path)], &cancel).await.unwrap();
+        assert_ne!(open(), before);
+        cli.unresolve(&rp(path), &cancel).await.unwrap();
+        assert_eq!(open(), before);
+    }
+    assert_eq!(read(&repo, MAP).unwrap(), "joined by hand\n");
+    // Not in conflict, and later no merge at all: git itself would open it.
+    assert!(cli.unresolve(&rp("new"), &cancel).await.is_err());
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "merged"]);
+    assert!(cli.unresolve(&rp(MAP), &cancel).await.is_err());
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
 async fn what_was_written_by_hand_is_kept() {
     let repo = stopped();
     let cli = repo.cli().await;

@@ -229,6 +229,26 @@ pub async fn take_version(
 #[tauri::command]
 pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<DiscardView, ApiError> {
     changes::abort_merge(&state, repo).await
+#[tauri::command]
+pub async fn put_old_version(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    id: String,
+    then: String,
+) -> Result<DiscardView, ApiError> {
+    changes::put_old_version(&state, repo, &path, &id, &then).await
+}
+
+#[tauri::command]
+pub async fn unresolve(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+) -> Result<(), ApiError> {
+    changes::unresolve(&state, repo, &path).await
+}
+
 }
 
 #[tauri::command]

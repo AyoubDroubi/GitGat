@@ -23,6 +23,7 @@ mod lfs;
 mod lines;
 mod merging;
 mod names;
+mod old_version;
 mod operation;
 mod outgoing;
 mod porcelain;

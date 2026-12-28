@@ -78,6 +78,8 @@ pub fn run() {
             commands::undo_stage,
             commands::merge_versions,
             commands::take_version,
+            commands::put_old_version,
+            commands::unresolve,
             commands::abort_merge,
             commands::revert_preview,
             commands::revert,
