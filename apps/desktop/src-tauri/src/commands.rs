@@ -293,6 +293,16 @@ pub async fn pull(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError>
 }
 
 #[tauri::command]
+pub async fn pull_choosing(
+    state: State<'_, AppState>,
+    repo: u64,
+    paths: Vec<String>,
+    side: Side,
+) -> Result<(), ApiError> {
+    branches::pull_choosing(&state, repo, &paths, side).await
+}
+
+#[tauri::command]
 pub async fn combine_preview(
     state: State<'_, AppState>,
     repo: u64,

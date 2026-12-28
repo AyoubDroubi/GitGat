@@ -21,6 +21,7 @@ mod names;
 mod operation;
 mod outgoing;
 mod porcelain;
+mod pull_choice;
 mod restaged;
 mod secrets;
 mod selection;

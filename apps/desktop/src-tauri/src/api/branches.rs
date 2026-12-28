@@ -15,7 +15,10 @@ use barrage_git::{
 use serde::Serialize;
 
 use crate::{
-    api::{changes::journal, repo::join_error},
+    api::{
+        changes::{journal, parse_paths},
+        repo::join_error,
+    },
     error::ApiError,
     state::{AppState, OpenRepo},
 };
@@ -195,6 +198,21 @@ pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {
     let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
     let result = repo.git.pull(&repo.cancel).await;
     record(state, &repo, "pull", "", &result).await;
+    Ok(result?)
+}
+
+/// [`pull`] past open changes in `paths`: `side` says which version stays.
+pub async fn pull_choosing(
+    state: &AppState,
+    repo: u64,
+    paths: &[String],
+    side: Side,
+) -> Result<(), ApiError> {
+    let paths = parse_paths(paths)?;
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
+    let result = repo.git.pull_choosing(&paths, side, &repo.cancel).await;
+    record(state, &repo, "pull", "chosen", &result).await;
     Ok(result?)
 }
 

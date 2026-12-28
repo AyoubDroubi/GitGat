@@ -255,7 +255,7 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
     })
 }
 
-fn parse_paths(paths: &[String]) -> Result<Vec<RepoPath>, ApiError> {
+pub(crate) fn parse_paths(paths: &[String]) -> Result<Vec<RepoPath>, ApiError> {
     paths
         .iter()
         .map(|p| RepoPath::parse(p).map_err(ApiError::from))

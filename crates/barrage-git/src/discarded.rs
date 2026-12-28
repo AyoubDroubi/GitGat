@@ -470,7 +470,7 @@ impl GitCli {
         .await
     }
 
-    async fn bring_back(&self, id: &str, over: bool) -> Result<Vec<RepoPath>, GitError> {
+    pub(crate) async fn bring_back(&self, id: &str, over: bool) -> Result<Vec<RepoPath>, GitError> {
         let entries = self.entries_of(id).await?;
         let folder = self.git_dir().join(FOLDER).join(id);
         let root = self.root().to_owned();
