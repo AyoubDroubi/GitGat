@@ -75,6 +75,8 @@ pub struct RepoFilesView {
     pub missing_rules: Vec<String>,
     /// Usual rules that are not offered because of a line with `!`.
     pub left_out_rules: Vec<LeftOutRule>,
+    /// Rules that hide files only on this computer.
+    pub own_rules: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -187,13 +189,16 @@ fn not_written(name: &str, e: &WriteError) -> ApiError {
 pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError> {
     let repo = state.repo(repo).await?;
     let root = repo.root.clone();
-    let (states, projects, kind, (missing_rules, left_out_rules)) =
+    let own = repo.git.own_ignore_file();
+    let (states, projects, kind, (missing_rules, left_out_rules), own_rules) =
         tokio::task::spawn_blocking(move || {
             let states = standard::standard_files(&root)?;
             let kind = IgnoreKind::guess(&root)?;
             let missing = compare_rules(&root, &states, kind)?;
             let projects = standard::unreal_projects(&root)?;
-            Ok::<_, std::io::Error>((states, projects, kind, missing))
+            // A list that cannot be read must not take the others away.
+            let own_rules = standard::rules_in(&own).unwrap_or_default();
+            Ok::<_, std::io::Error>((states, projects, kind, missing, own_rules))
         })
         .await
         .map_err(join_error)?
@@ -224,6 +229,7 @@ pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError
         kind: kind.as_str(),
         missing_rules,
         left_out_rules,
+        own_rules,
     })
 }
 
@@ -645,6 +651,106 @@ pub async fn missing_ignore(state: &AppState, repo: u64) -> Result<Option<usize>
     }
     let met = repo.git.try_rules(&rules.join("\n"), &repo.cancel).await?;
     Ok((!met.hidden.is_empty()).then_some(met.hidden.len()))
+}
+
+/// Folders that a teammate does not get, because Git keeps no empty ones.
+pub async fn empty_folders(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.empty_folders(&repo.cancel).await?)
+}
+
+/// Puts an empty `.gitkeep` into folders. Returns those that got one, for
+/// [`undo_keep_folders`]. Stages nothing.
+pub async fn keep_folders(
+    state: &AppState,
+    repo: u64,
+    folders: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let files = keep_files(folders)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let empty = repo.git.empty_folders(&repo.cancel).await?;
+    let root = repo.root.clone();
+    let wanted: Vec<(String, RepoPath)> = folders.iter().cloned().zip(files).collect();
+    let made = tokio::task::spawn_blocking(move || {
+        // One that is no longer empty needs no such file.
+        wanted
+            .into_iter()
+            .filter(|(folder, file)| {
+                empty.contains(folder)
+                    && std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(root.join(file.as_str()))
+                        .is_ok()
+            })
+            .map(|(folder, _)| folder)
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(join_error)?;
+    let outcome = format!("{} of {}", made.len(), folders.len());
+    journal(
+        state,
+        &repo,
+        "keep_folders",
+        barrage_git::KEEP.into(),
+        outcome,
+    )
+    .await;
+    Ok(made)
+}
+
+/// Takes [`keep_folders`] back. A file that got content meanwhile stays.
+pub async fn undo_keep_folders(
+    state: &AppState,
+    repo: u64,
+    folders: &[String],
+) -> Result<(), ApiError> {
+    let files = keep_files(folders)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let stays = tokio::task::spawn_blocking(move || {
+        // Every other one goes, also when one stays.
+        let mut stay = files.into_iter().filter(|file| {
+            let path = root.join(file.as_str());
+            let is_ours = std::fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+            !is_ours || std::fs::remove_file(&path).is_err()
+        });
+        let first = stay.next();
+        stay.for_each(drop);
+        first
+    })
+    .await
+    .map_err(join_error)?;
+    let outcome = if stays.is_none() {
+        "ok"
+    } else {
+        "file_changed"
+    };
+    journal(
+        state,
+        &repo,
+        "undo_keep_folders",
+        barrage_git::KEEP.into(),
+        outcome.into(),
+    )
+    .await;
+    match stays {
+        Some(file) => Err(not_written(file.as_str(), &standard::WriteError::Changed)),
+        None => Ok(()),
+    }
+}
+
+fn keep_files(folders: &[String]) -> Result<Vec<RepoPath>, ApiError> {
+    if folders.is_empty() {
+        return Err(ApiError::invalid_input("no folder was chosen"));
+    }
+    let files: Vec<String> = folders
+        .iter()
+        .map(|folder| format!("{folder}/{}", barrage_git::KEEP))
+        .collect();
+    parse_paths(&files)
 }
 
 /// Removes the file that [`create`] wrote, only while it still says `text`.

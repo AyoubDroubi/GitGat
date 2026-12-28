@@ -323,3 +323,23 @@ fn a_rule_that_would_undo_a_line_with_an_exclamation_mark_is_not_offered() {
     let rules = ["/Game/Saved/".to_owned()];
     assert!(left_out_rules(own.as_bytes(), &rules).is_empty());
 }
+
+#[tokio::test]
+async fn finds_the_folders_that_git_does_not_keep() {
+    let repo = TestRepo::new();
+    let cli = repo.cli().await;
+    let make = |folder: &str| std::fs::create_dir_all(repo.work.path().join(folder)).unwrap();
+    repo.write("Content/a.txt", b"a\n");
+    repo.write(".gitignore", b"Saved/\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "content"]);
+    make("Content/Audio/Voice");
+    make("Content/Boss");
+    make("Saved/Logs");
+    repo.write("New/file.txt", b"n\n");
+    make("New/Empty");
+    make("New/Saved");
+    let mut found = cli.empty_folders(&CancellationToken::new()).await.unwrap();
+    found.sort();
+    assert_eq!(found, ["Content/Audio/Voice", "Content/Boss", "New/Empty"]);
+}

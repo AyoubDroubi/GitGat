@@ -54,7 +54,7 @@ pub use history::{
     CommitSummary, commit_body, commit_summaries, commit_summary, find_commit, head_oid, history,
     history_from,
 };
-pub use ignore::{IgnoreReason, IgnoreRule, RulePreview};
+pub use ignore::{IgnoreReason, IgnoreRule, KEEP, RulePreview};
 pub use kind::GitErrorKind;
 pub use lfs::lfs_is_set_up;
 pub use lines::LineAction;

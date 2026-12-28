@@ -700,6 +700,29 @@ pub async fn missing_ignore(
 }
 
 #[tauri::command]
+pub async fn empty_folders(state: State<'_, AppState>, repo: u64) -> Result<Vec<String>, ApiError> {
+    files::empty_folders(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn keep_folders(
+    state: State<'_, AppState>,
+    repo: u64,
+    folders: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    files::keep_folders(&state, repo, &folders).await
+}
+
+#[tauri::command]
+pub async fn undo_keep_folders(
+    state: State<'_, AppState>,
+    repo: u64,
+    folders: Vec<String>,
+) -> Result<(), ApiError> {
+    files::undo_keep_folders(&state, repo, &folders).await
+}
+
+#[tauri::command]
 pub async fn undo_repo_file(
     state: State<'_, AppState>,
     repo: u64,

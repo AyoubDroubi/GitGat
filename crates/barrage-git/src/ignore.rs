@@ -4,7 +4,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use barrage_core::RepoPath;
@@ -131,6 +131,49 @@ impl GitCli {
         })
     }
 
+    /// Folders without a file in them, which Git does not keep: only the
+    /// innermost ones, and none that a rule hides. Read-only.
+    pub async fn empty_folders(&self, cancel: &CancellationToken) -> Result<Vec<String>, GitError> {
+        // A folder that git does not know stands for all that is in it.
+        let out = self
+            .run_ok(
+                self.command()
+                    .args(["--no-optional-locks", "ls-files", "--others", "-z"])
+                    .args(["--directory", "--exclude-standard"]),
+                "git ls-files",
+                cancel,
+            )
+            .await?;
+        let unknown: Vec<String> = out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|s| s.ends_with(b"/"))
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        let root = self.root().to_owned();
+        let empty = tokio::task::spawn_blocking(move || {
+            let mut found = Vec::new();
+            for folder in &unknown {
+                find_empty(&root, folder.trim_end_matches('/'), &mut found);
+            }
+            found
+        })
+        .await
+        .map_err(|e| GitError::InvalidInput(format!("the folders cannot be read: {e}")))?;
+        let mut kept = Vec::new();
+        for folder in empty {
+            // Asked about the file that would keep it.
+            let Ok(file) = RepoPath::parse(&format!("{folder}/{KEEP}")) else {
+                continue;
+            };
+            let reason = self.why_ignored(&file, cancel).await?;
+            if !reason.rule.is_some_and(|rule| rule.ignores()) {
+                kept.push(folder);
+            }
+        }
+        Ok(kept)
+    }
+
     /// Files that Git holds although a rule ignores them. Read-only.
     pub async fn tracked_but_ignored(
         &self,
@@ -208,6 +251,38 @@ impl GitCli {
         // else.
         self.run_with_paths(&["rm", "--cached", "--quiet"], paths, cancel)
             .await
+    }
+}
+
+/// The empty file that keeps a folder in Git.
+pub const KEEP: &str = ".gitkeep";
+/// More than a person would go through one by one.
+const MOST_EMPTY: usize = 200;
+
+/// Adds the innermost folders below `folder` that hold nothing at all.
+fn find_empty(root: &Path, folder: &str, found: &mut Vec<String>) {
+    if found.len() >= MOST_EMPTY {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
+        return;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    if entries.is_empty() {
+        found.push(folder.to_owned());
+        return;
+    }
+    // Another repository keeps its own folders.
+    if entries.iter().any(|e| e.file_name() == ".git") {
+        return;
+    }
+    for entry in entries {
+        // Not through a link, which can lead out of the repository.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Some(name) = entry.file_name().to_str()
+        {
+            find_empty(root, &format!("{folder}/{name}"), found);
+        }
     }
 }
 

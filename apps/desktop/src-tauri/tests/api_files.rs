@@ -426,3 +426,37 @@ async fn an_unreal_project_without_rules_is_told_once_it_has_generated_files() {
     let error = files::repair(&state, id, "readme").await.unwrap_err();
     assert_eq!(error.kind, "file_changed");
 }
+
+#[tokio::test]
+async fn an_empty_folder_is_kept_and_let_go_again() {
+    let (repo, state, id) = opened().await;
+    std::fs::create_dir_all(repo.work.path().join("Game/Content/Boss")).unwrap();
+    let boss = ["Game/Content/Boss".to_owned()];
+    assert_eq!(files::empty_folders(&state, id).await.unwrap(), boss);
+    let made = files::keep_folders(&state, id, &boss).await.unwrap();
+    assert_eq!(made, boss);
+    assert!(
+        shown(&state, id)
+            .await
+            .contains("Game/Content/Boss/.gitkeep")
+    );
+    assert!(files::empty_folders(&state, id).await.unwrap().is_empty());
+    // It is not empty any more, so there is nothing to do.
+    let again = files::keep_folders(&state, id, &boss).await.unwrap();
+    assert!(again.is_empty());
+    files::undo_keep_folders(&state, id, &made).await.unwrap();
+    assert_eq!(files::empty_folders(&state, id).await.unwrap(), boss);
+    repo.write("Game/Content/Boss/.gitkeep", b"why it is here");
+    let error = files::undo_keep_folders(&state, id, &made)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "file_changed");
+}
+
+#[tokio::test]
+async fn the_rules_of_this_computer_are_listed_without_comments() {
+    let (repo, state, id) = opened().await;
+    repo.write(".git/info/exclude", b"# mine\n\n*.user\n/notes/\n");
+    let view = listed(&state, id).await;
+    assert_eq!(view["ownRules"], json!(["*.user", "/notes/"]));
+}

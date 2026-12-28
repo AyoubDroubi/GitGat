@@ -820,6 +820,21 @@ pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
     replace(root, file, &now, before)
 }
 
+/// The rules in a file, without its comments. Empty when there is none.
+pub fn rules_in(path: &Path) -> io::Result<Vec<String>> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(String::from_utf8_lossy(&text)
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// What [`ignore_in`] wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AddedRules {
