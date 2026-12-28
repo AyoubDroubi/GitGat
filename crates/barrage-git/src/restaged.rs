@@ -181,7 +181,7 @@ mod tests {
         ] {
             assert!(!is_entry(&bad), "{bad}");
         }
-        let out = format!("100644 {id} 0\tä b\0100644 {id} 2\tconflict\0");
+        let out = format!("100644 {id} 0\tä b\x00100644 {id} 2\tconflict\0");
         let entries = parse(out.as_bytes());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries["ä b"], format!("100644 {id}"));

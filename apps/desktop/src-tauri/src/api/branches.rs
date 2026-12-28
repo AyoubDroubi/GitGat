@@ -495,7 +495,7 @@ pub async fn combine_versions(
     let path = RepoPath::parse(path)?;
     Ok(repo
         .git
-        .versions_between(ours, theirs, &path, &repo.cancel)
+        .versions_in(ours, theirs, &path, &repo.cancel)
         .await?)
 }
 

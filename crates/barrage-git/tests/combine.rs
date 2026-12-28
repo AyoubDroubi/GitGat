@@ -468,13 +468,13 @@ async fn the_two_versions_are_told_apart() {
     let plan = look(&cli).await;
     let path = RepoPath::parse("base.txt").unwrap();
     let two = cli
-        .versions_between(&plan.ours, &plan.theirs, &path, &cancel)
+        .versions_in(&plan.ours, &plan.theirs, &path, &cancel)
         .await
         .unwrap();
     assert_eq!((two.mine.size, two.theirs.size), (Some(5), Some(7)));
     assert_eq!(two.theirs.author_name, "Barrage Test B");
     let bad = cli
-        .versions_between("--output=x", &plan.theirs, &path, &cancel)
+        .versions_in("--output=x", &plan.theirs, &path, &cancel)
         .await;
     assert_eq!(code(bad), "invalid_input");
 }

@@ -202,7 +202,7 @@ impl GitCli {
     }
 
     /// The versions of a file in two commits, before they are joined.
-    pub async fn versions_between(
+    pub async fn versions_in(
         &self,
         ours: &str,
         theirs: &str,
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_path_with_three_stages_is_named_once() {
-        let out = b"100644 a 1\ta b\0100644 b 2\ta b\0100644 c 3\ta b\0100644 d 2\tc\0";
+        let out = b"100644 a 1\ta b\x00100644 b 2\ta b\x00100644 c 3\ta b\x00100644 d 2\tc\0";
         assert_eq!(paths_of(out), ["a b", "c"]);
     }
 
