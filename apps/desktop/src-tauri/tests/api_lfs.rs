@@ -33,6 +33,7 @@ async fn the_status_tells_that_lfs_is_not_set_up_until_it_is() {
     let error = changes::stage(&state, id, paths.clone()).await.unwrap_err();
     assert_eq!(error.kind, "lfs_not_set_up");
 
+    settings::allow_long_paths(&state, id).await.unwrap();
     settings::set_up_lfs(&state, id).await.unwrap();
     assert!(!changes::status(&state, id).await.unwrap().lfs_missing);
     assert!(settings::lfs_ready(&state, id).await.unwrap());

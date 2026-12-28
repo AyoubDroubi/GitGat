@@ -207,6 +207,21 @@ pub async fn set_up_lfs(state: &AppState, repo: u64) -> Result<(), ApiError> {
     Ok(result?)
 }
 
+/// Paths over 260 characters, for the open repository only.
+pub async fn allow_long_paths(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "long_paths").await?;
+    let result = repo
+        .git
+        .set_local_config(barrage_git::LocalSetting::LongPaths, &repo.cancel)
+        .await;
+    let outcome = match &result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e.kind().as_str().to_owned(),
+    };
+    journal(state, &repo, "long_paths", "on".into(), outcome).await;
+    Ok(result?)
+}
+
 /// `git --version` and `git lfs version`. A missing tool is `None`, never an
 /// error: the Settings screen explains what it means.
 pub async fn tool_versions(state: &AppState) -> Result<ToolVersions, ApiError> {

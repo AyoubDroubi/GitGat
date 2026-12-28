@@ -600,6 +600,11 @@ pub async fn lfs_ready(state: State<'_, AppState>, repo: u64) -> Result<bool, Ap
 }
 
 #[tauri::command]
+pub async fn allow_long_paths(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    settings::allow_long_paths(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn set_up_lfs(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     settings::set_up_lfs(&state, repo).await
 }

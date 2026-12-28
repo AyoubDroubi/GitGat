@@ -25,6 +25,8 @@ pub enum LocalSetting {
     UntrackedCache,
     /// `index.version=4`.
     IndexVersion4,
+    /// `core.longpaths=true`: more than 260 characters on Windows.
+    LongPaths,
 }
 
 impl LocalSetting {
@@ -37,6 +39,7 @@ impl LocalSetting {
             LocalSetting::Fsmonitor => ("core.fsmonitor", "true"),
             LocalSetting::UntrackedCache => ("core.untrackedCache", "true"),
             LocalSetting::IndexVersion4 => ("index.version", "4"),
+            LocalSetting::LongPaths => ("core.longpaths", "true"),
         }
     }
 }

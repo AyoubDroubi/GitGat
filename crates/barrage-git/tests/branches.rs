@@ -634,7 +634,9 @@ async fn a_path_that_is_too_long_is_named_as_the_reason() {
         assert!(!text.contains("another program"), "{text}");
 
         repo.git(&["reset", "-q", "--hard"]);
-        repo.git(&["config", "core.longpaths", "true"]);
+        cli.set_local_config(barrage_git::LocalSetting::LongPaths, &cancel)
+            .await
+            .unwrap();
         cli.switch("long", &cancel).await.unwrap();
     }
 }
