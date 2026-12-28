@@ -1,5 +1,7 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MOCK_ROOT, mockCalls, resetMock } from "../mock";
+import { repo } from "../stores/repo.svelte";
 import { toasts } from "../stores/toast.svelte";
 import Toast from "./Toast.svelte";
 import EmptyState from "./EmptyState.svelte";
@@ -192,5 +194,37 @@ describe("Toast de-duplication", () => {
     toasts.dismiss(toasts.items[0].id);
     toasts.error({ ...err }, { background: true });
     expect(toasts.items).toHaveLength(0);
+  });
+});
+
+describe("a path that is too long for Windows", () => {
+  const long = {
+    kind: "path_too_long",
+    message:
+      "A path is too long for Windows, which stops at 260 characters. Allow long paths in this repository with `git config core.longpaths true`, then try again.",
+  };
+
+  beforeEach(async () => {
+    toasts.clear();
+    resetMock();
+    await repo.open(MOCK_ROOT);
+  });
+
+  it("has a button in place of the command", async () => {
+    toasts.error(long);
+    const { getByRole, container } = render(Toast);
+    expect(container.textContent).not.toContain("git config");
+    await fireEvent.click(getByRole("button", { name: "Allow long paths" }));
+    await vi.waitFor(() => expect(container.textContent).toContain("Long paths are allowed in this repository. Try again."));
+    expect(mockCalls.filter((c) => c.command === "allow_long_paths")).toHaveLength(1);
+    expect(toasts.items.some((t) => t.tone === "error")).toBe(false);
+  });
+
+  it("offers nothing for a repository that is no longer open", async () => {
+    toasts.error({ message: `Other: ${long.message}` });
+    expect(toasts.items[0].action).toBeUndefined();
+    toasts.error(long);
+    toasts.dismissLeftFiles();
+    expect(toasts.items).toHaveLength(1);
   });
 });

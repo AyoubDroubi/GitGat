@@ -266,6 +266,8 @@ export const toolVersions = () => call<ToolVersions>("tool_versions");
 /** Whether git has the filter that hands files to Git LFS. */
 export const lfsReady = () => callRepo<boolean>("lfs_ready");
 /** `git lfs install --local`: for this repository only. */
+/** Paths over 260 characters, in this repository only. */
+export const allowLongPaths = () => callRepo<null>("allow_long_paths");
 export const setUpLfs = () => callRepo<null>("set_up_lfs");
 /** Writes fsmonitor / untracked-cache / index v4 / manyFiles to the local config. */
 export const applyLargeRepoSettings = () => callRepo<null>("apply_large_repo_settings");

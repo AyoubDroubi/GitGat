@@ -1,3 +1,4 @@
+import * as api from "../api";
 import { KIND_MESSAGE, leavesFiles } from "../messages";
 import type { ApiErrorData } from "../types";
 
@@ -30,6 +31,9 @@ const UNDO_MS = 10_000;
 const BESIDE_NOTICE_MS = 8000;
 /** An identical background error (same kind and message) within this window shows once. */
 export const ERROR_DEDUP_MS = 10_000;
+
+/** What git says when a path is too long, up to the command that the button runs. */
+const LONG_PATHS = " with `git config core.longpaths true`";
 
 class ToastStore {
   items = $state<ToastItem[]>([]);
@@ -79,9 +83,25 @@ class ToastStore {
     const shown = this.items.find((t) => this.errorKeys.get(t.id) === key);
     if (shown) this.dismiss(shown.id);
     const stays = kind !== "" && leavesFiles(e as ApiErrorData);
-    const id = this.push("error", message, stays);
+    // Without a kind it is about a repository that is no longer open.
+    const isLong = kind !== "" && message.includes(LONG_PATHS);
+    const id = this.push("error", isLong ? message.replace(LONG_PATHS, "") : message, stays, isLong ? this.longPaths() : undefined);
     this.errorKeys.set(id, key);
     if (stays) this.leftFiles.set(id, { at: now, listed: false });
+  }
+
+  private longPaths(): ToastItem["action"] {
+    const id = this.next;
+    return {
+      label: "Allow long paths",
+      run: () => {
+        this.dismiss(id);
+        void api.allowLongPaths().then(
+          () => this.success("Long paths are allowed in this repository. Try again."),
+          (e: unknown) => this.error(api.toApiError(e)),
+        );
+      },
+    };
   }
 
   /** Every toast shown so far has a lower id. Pass it to `filesChecked`. */
@@ -116,6 +136,7 @@ class ToastStore {
   /** Another repository is open: what was left in the one before is not its concern. */
   dismissLeftFiles(): void {
     for (const id of this.leftFiles.keys()) this.dismiss(id);
+    for (const t of this.items) if (t.tone === "error" && t.action) this.dismiss(t.id);
   }
 
   private expire(id: number, shownAt: number): void {
@@ -166,7 +187,7 @@ class ToastStore {
 
   /** Stays until it is used, closed, or `dropUndo`: there is only one. */
   undo(message: string, run: () => void): void {
-    for (const t of this.items) if (t.action && !this.lives.has(t.id)) this.dismiss(t.id);
+    for (const t of this.items) if (t.tone !== "error" && t.action && !this.lives.has(t.id)) this.dismiss(t.id);
     const id = this.push("success", message, false, {
       label: "Undo",
       run: () => {
@@ -189,7 +210,7 @@ class ToastStore {
   }
 
   dropUndo(): void {
-    for (const t of this.items) if (t.action) this.dismiss(t.id);
+    for (const t of this.items) if (t.tone !== "error" && t.action) this.dismiss(t.id);
   }
 
   dismiss(id: number): void {

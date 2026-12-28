@@ -1457,6 +1457,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return currentGitCase() !== "no-lfs" || lfsSetUp;
   },
 
+  allow_long_paths() {
+    repoOrFail();
+    return null;
+  },
+
   set_up_lfs() {
     repoOrFail();
     lfsSetUp = true;
