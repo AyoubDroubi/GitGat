@@ -111,6 +111,16 @@ describe("Repository files", () => {
     await waitFor(() => expect(row(view, ".gitignore").getByText(/6 usual rules/)).toBeTruthy());
   });
 
+  it("names a usual rule that a line with ! leaves out", async () => {
+    const { view, dialog: create, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "/Game/Saved/\n!/Game/Binaries/\n" } });
+    await fireEvent.click(create.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(row(view, ".gitignore").getByText(/5 usual rules are not in it/)).toBeTruthy());
+    expect(
+      row(view, ".gitignore").getByText(/\/Game\/Binaries\/ is left out: it would hide what !\/Game\/Binaries\/ keeps/),
+    ).toBeTruthy();
+  });
+
   it("counts only the rules that were really added", async () => {
     const { view, dialog: create, text } = await openCreate();
     await fireEvent.input(text(), { target: { value: "/Game/Saved/\n" } });

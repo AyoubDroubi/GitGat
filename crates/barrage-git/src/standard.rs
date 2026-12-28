@@ -561,6 +561,17 @@ fn has_line(lines: &[&str], rule: &str) -> bool {
 /// are missing, and the line with `!` comes after the rule once more.
 /// Only a comparison of words. Git itself is asked before a rule is added.
 pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
+    compare_rules(before, rules).0
+}
+
+/// Those of `rules` that [`missing_rules`] leaves out because of a line with
+/// `!`, each with that line.
+pub fn left_out_rules(before: &[u8], rules: &[String]) -> Vec<(String, String)> {
+    compare_rules(before, rules).1
+}
+
+/// The missing rules, and those left out with the line that is the reason.
+fn compare_rules(before: &[u8], rules: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     let bare = |rule: &str| {
         let rule = rule.trim_start_matches('/').replace("**", "*");
         let rule = rule.strip_prefix("*/").unwrap_or(&rule);
@@ -594,30 +605,32 @@ pub fn missing_rules(before: &[u8], rules: &[String]) -> Vec<String> {
             (bare(line), anywhere)
         })
         .collect();
-    let is_missing = |rule: &str, later: &[String]| {
+    let is_there = |rule: &str| {
         let wanted = bare(rule);
         let last = wanted.rsplit('/').next().unwrap_or_default();
-        let is_there = there
+        there
             .iter()
-            .any(|(line, anywhere)| covers(line, &wanted) || (*anywhere && covers(line, last)));
-        !is_there
-            && !kept
-                .iter()
-                .any(|line| hides(rule, &line[1..]) && !later.iter().any(|r| r == line))
+            .any(|(line, anywhere)| covers(line, &wanted) || (*anywhere && covers(line, last)))
     };
-    let mut missing = Vec::new();
+    let (mut missing, mut left_out) = (Vec::new(), Vec::new());
     for (at, rule) in rules.iter().enumerate() {
-        let wanted = if rule.starts_with('!') {
-            !has_line(&lines, rule)
-        } else {
-            is_missing(rule, &rules[at + 1..])
-        };
-        if wanted {
-            lines.push(rule);
-            missing.push(rule.clone());
+        if rule.starts_with('!') {
+            if has_line(&lines, rule) {
+                continue;
+            }
+        } else if is_there(rule) {
+            continue;
+        } else if let Some(line) = kept
+            .iter()
+            .find(|line| hides(rule, &line[1..]) && !rules[at + 1..].iter().any(|r| r == *line))
+        {
+            left_out.push((rule.clone(), (*line).to_owned()));
+            continue;
         }
+        lines.push(rule);
+        missing.push(rule.clone());
     }
-    missing
+    (missing, left_out)
 }
 
 /// Whether `rule` hides what the rule `kept` is about, or a folder it is in.

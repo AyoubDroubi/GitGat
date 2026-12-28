@@ -64,6 +64,15 @@ pub struct RepoFilesView {
     pub kind: &'static str,
     /// Usual rules for this kind that the `.gitignore` does not have.
     pub missing_rules: Vec<String>,
+    /// Usual rules that are not offered because of a line with `!`.
+    pub left_out_rules: Vec<LeftOutRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOutRule {
+    pub rule: String,
+    /// The line of the `.gitignore` that keeps what the rule would hide.
+    pub keeps: String,
 }
 
 /// A staged file that looks as if it holds a password. Never says which.
@@ -169,16 +178,17 @@ fn not_written(name: &str, e: &WriteError) -> ApiError {
 pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError> {
     let repo = state.repo(repo).await?;
     let root = repo.root.clone();
-    let (states, projects, kind, missing_rules) = tokio::task::spawn_blocking(move || {
-        let states = standard::standard_files(&root)?;
-        let kind = IgnoreKind::guess(&root)?;
-        let missing = missing_rules(&root, &states, kind)?;
-        let projects = standard::unreal_projects(&root)?;
-        Ok::<_, std::io::Error>((states, projects, kind, missing))
-    })
-    .await
-    .map_err(join_error)?
-    .map_err(|e| unreadable(&e))?;
+    let (states, projects, kind, (missing_rules, left_out_rules)) =
+        tokio::task::spawn_blocking(move || {
+            let states = standard::standard_files(&root)?;
+            let kind = IgnoreKind::guess(&root)?;
+            let missing = compare_rules(&root, &states, kind)?;
+            let projects = standard::unreal_projects(&root)?;
+            Ok::<_, std::io::Error>((states, projects, kind, missing))
+        })
+        .await
+        .map_err(join_error)?
+        .map_err(|e| unreadable(&e))?;
     let files = states
         .into_iter()
         .filter_map(|(file, state)| {
@@ -204,21 +214,22 @@ pub async fn list(state: &AppState, repo: u64) -> Result<RepoFilesView, ApiError
         tracked_ignored: repo.git.tracked_but_ignored(&repo.cancel).await?,
         kind: kind.as_str(),
         missing_rules,
+        left_out_rules,
     })
 }
 
-/// The usual rules that an existing `.gitignore` lacks.
-fn missing_rules(
+/// The usual rules that an existing `.gitignore` lacks, and those left out.
+fn compare_rules(
     root: &std::path::Path,
     states: &[(StandardFile, FileState)],
     kind: IgnoreKind,
-) -> std::io::Result<Vec<String>> {
+) -> std::io::Result<(Vec<String>, Vec<LeftOutRule>)> {
     let file = StandardFile::GitIgnore;
     let is_found = states
         .iter()
         .any(|(f, state)| *f == file && matches!(state, FileState::Found { .. }));
     if !is_found {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let usual = standard::suggestion(root, file, kind, UnrealChoice::default())?;
     let rules: Vec<String> = usual
@@ -228,7 +239,11 @@ fn missing_rules(
         .map(str::to_owned)
         .collect();
     let there = std::fs::read(root.join(file.name()))?;
-    Ok(standard::missing_rules(&there, &rules))
+    let left_out = standard::left_out_rules(&there, &rules)
+        .into_iter()
+        .map(|(rule, keeps)| LeftOutRule { rule, keeps })
+        .collect();
+    Ok((standard::missing_rules(&there, &rules), left_out))
 }
 
 /// The text of a licence that the person chose.

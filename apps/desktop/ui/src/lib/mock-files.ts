@@ -73,6 +73,13 @@ const rulesOf = (text: string) =>
 const met = (text: string, paths: string[]) => paths.filter((p) => rulesOf(text).some((r) => matches(r.pattern, p)));
 
 export function viewOf(f: MockFiles): RepoFilesView {
+  const own = rulesOf(f.texts.gitignore ?? "").map((r) => r.pattern);
+  const lacking =
+    f.states.gitignore?.state === "found"
+      ? rulesOf(suggest(f, "gitignore", { kind: kindOf(f), pluginPrograms: false, bakedLighting: false }))
+          .map((r) => r.pattern)
+          .filter((p) => !own.includes(p))
+      : [];
   return {
     files: (Object.keys(NAMES) as RepoFileId[]).map((id) => ({
       id,
@@ -83,12 +90,8 @@ export function viewOf(f: MockFiles): RepoFilesView {
     projects: f.projects,
     trackedIgnored: met(f.texts.gitignore ?? "", f.tracked),
     kind: kindOf(f),
-    missingRules:
-      f.states.gitignore?.state === "found"
-        ? rulesOf(suggest(f, "gitignore", { kind: kindOf(f), pluginPrograms: false, bakedLighting: false }))
-            .map((r) => r.pattern)
-            .filter((p) => !rulesOf(f.texts.gitignore ?? "").some((r) => r.pattern === p))
-        : [],
+    missingRules: lacking.filter((p) => !own.includes(`!${p}`)),
+    leftOutRules: lacking.filter((p) => own.includes(`!${p}`)).map((rule) => ({ rule, keeps: `!${rule}` })),
   };
 }
 

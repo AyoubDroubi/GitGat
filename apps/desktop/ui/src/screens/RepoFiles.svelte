@@ -104,9 +104,16 @@
     if (f.state === "utf16") return "Saved as UTF-16, so Git reads nothing in it. Save it again as UTF-8.";
     if (f.state === "wrongName") return `Only ${f.foundName} is there, and Git does not read that name. Rename it.`;
     if (f.state === "notAFile") return "A folder or a link has this name. Gate leaves it alone.";
-    const lacking = f.id === "gitignore" ? (view?.missingRules.length ?? 0) : 0;
-    if (lacking > 0) return `Found. ${lacking === 1 ? "1 usual rule is" : `${lacking} usual rules are`} not in it.`;
-    return f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
+    const found = f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
+    return f.id === "gitignore" ? [found, ...rulesNote()].join(" ") : found;
+  }
+
+  /** The usual rules that the .gitignore lacks, and why some of them are not offered. */
+  function rulesNote(): string[] {
+    const lacking = view?.missingRules.length ?? 0;
+    const said = (view?.leftOutRules ?? []).map((r) => `${r.rule} is left out: it would hide what ${r.keeps} keeps.`);
+    if (lacking > 0) said.unshift(`${lacking === 1 ? "1 usual rule is" : `${lacking} usual rules are`} not in it.`);
+    return said;
   }
 
   const needsLook = (f: RepoFileView) =>

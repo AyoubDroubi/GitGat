@@ -6,8 +6,8 @@ use barrage_core::RepoPath;
 use barrage_git::{
     GitCli, GitError, IgnoreReason,
     standard::{
-        IgnoreKind, StandardFile, UnrealChoice, add_rules, missing_rules, suggestion,
-        unreal_projects, unreal_rules,
+        IgnoreKind, StandardFile, UnrealChoice, add_rules, left_out_rules, missing_rules,
+        suggestion, unreal_projects, unreal_rules,
     },
 };
 use support::TestRepo;
@@ -303,6 +303,10 @@ fn a_rule_that_would_undo_a_line_with_an_exclamation_mark_is_not_offered() {
         ("!Tools.sln", "/*.sln"),
     ] {
         assert!(!offered(own, rule), "{own} and {rule}");
+        assert_eq!(
+            left_out_rules(own.as_bytes(), &[rule.to_owned()]),
+            [(rule.to_owned(), own.to_owned())]
+        );
     }
     for (own, rule) in [
         ("!/Game/Content/", "/Game/Saved/"),
@@ -312,5 +316,10 @@ fn a_rule_that_would_undo_a_line_with_an_exclamation_mark_is_not_offered() {
         ("!.env", "!.env.example"),
     ] {
         assert!(offered(own, rule), "{own} and {rule}");
+        assert!(left_out_rules(own.as_bytes(), &[rule.to_owned()]).is_empty());
     }
+    // A rule that is there already is not left out.
+    let own = "/Game/Saved/\n!/Game/Saved/Keep/\n";
+    let rules = ["/Game/Saved/".to_owned()];
+    assert!(left_out_rules(own.as_bytes(), &rules).is_empty());
 }

@@ -457,6 +457,8 @@ export interface RepoFilesView {
   kind: IgnoreKind;
   /** Usual rules for this kind that an existing `.gitignore` does not have. */
   missingRules: string[];
+  /** Usual rules that are not offered: the line `keeps` (with `!`) keeps what the rule would hide. */
+  leftOutRules: { rule: string; keeps: string }[];
 }
 
 export type LicenceId = "mit" | "apache2" | "gpl3";

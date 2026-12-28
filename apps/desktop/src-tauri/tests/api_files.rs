@@ -225,6 +225,16 @@ async fn rules_are_added_to_a_gitignore_and_taken_back() {
     assert!(!missing.contains(&"/Game/Saved/".to_owned()));
     assert!(!missing.contains(&"/Game/*.sln".to_owned()));
 
+    assert_eq!(view["leftOutRules"], json!([]));
+    repo.write(
+        ".gitignore",
+        b"# mine\r\nSaved/\r\n!/Game/Binaries/Keep/\r\n",
+    );
+    let view = listed(&state, id).await;
+    let left_out = json!([{ "rule": "/Game/Binaries/", "keeps": "!/Game/Binaries/Keep/" }]);
+    assert_eq!(view["leftOutRules"], left_out);
+    repo.write(".gitignore", b"# mine\r\nSaved/\r\n*.sln\r\n");
+
     let added = files::add_rules(&state, id, vec!["/Game/Intermediate/".into()])
         .await
         .unwrap();
