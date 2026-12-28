@@ -58,6 +58,7 @@ pub fn run() {
             commands::stage_all,
             commands::unstage_paths,
             commands::discard_paths,
+            commands::undo_discard,
             commands::restore_left_over,
             commands::commit,
             commands::file_diff,

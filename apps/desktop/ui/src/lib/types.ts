@@ -61,6 +61,13 @@ export interface RepoSummary {
 }
 
 /** What `stage_all` did not stage. */
+/** What a discard did. With `failed`, some files are as they were. */
+export interface DiscardResult {
+  /** What `undo_discard` can bring back. */
+  discarded: { id: string; files: number } | null;
+  failed: ApiErrorData | null;
+}
+
 export interface LeftOut {
   conflicts: string[];
   /** Folders that are repositories of their own. */

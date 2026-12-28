@@ -34,6 +34,9 @@
         {#if t.toChanges && route.current !== "changes"}
           <button type="button" class="action" onclick={() => route.go("changes")}>Open Changes</button>
         {/if}
+        {#if t.action}
+          <button type="button" class="action" onclick={firstClick(t.action.run)}>{t.action.label}</button>
+        {/if}
       </div>
       <button type="button" class="close" aria-label="Close" onclick={firstClick(() => toasts.dismiss(t.id))}>
         <Icon name="close" size={12} />

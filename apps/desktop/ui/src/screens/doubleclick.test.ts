@@ -79,7 +79,7 @@ describe("what Discard says", () => {
     const text = () => view.container.querySelector("dialog.confirm[open], dialog[open]")!.textContent!.replace(/\s+/g, " ");
     await fireEvent.click(row(both!.path));
     await fireEvent.click(view.getByRole("button", { name: "Discard" }));
-    await waitFor(() => expect(text()).toContain("Your edits are replaced by the version you staged. This can't be undone."));
+    await waitFor(() => expect(text()).toContain("Your edits are replaced by the version you staged. Undo brings them back."));
     await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await fireEvent.click(row(plain.path));
     await fireEvent.click(view.getByRole("button", { name: "Discard" }));

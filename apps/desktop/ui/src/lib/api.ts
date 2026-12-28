@@ -24,6 +24,7 @@ import type {
   FileDiff,
   HeadView,
   HistoryPage,
+  DiscardResult,
   LeftOut,
   LockRules,
   RecentEntry,
@@ -138,7 +139,9 @@ export const stagePaths = (paths: string[]) => callRepo<null>("stage_paths", { p
 /** Stages `paths` except files with conflicts and nested repositories; resolves with those. */
 export const stageAll = (paths: string[]) => callRepo<LeftOut>("stage_all", { paths });
 export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths", { paths });
-export const discardPaths = (paths: string[]) => callRepo<null>("discard_paths", { paths });
+export const discardPaths = (paths: string[]) => callRepo<DiscardResult>("discard_paths", { paths });
+/** Returns the files that changed since, which are left as they are. */
+export const undoDiscard = (id: string) => callRepo<string[]>("undo_discard", { id });
 /** Resolves with the new 40-char commit id. */
 /** Rejects with `left_over_staged` when it would contain left-over files, unless `withLeftOver`. */
 export const commit = (message: string, withLeftOver = false) => callRepo<string>("commit", { message, withLeftOver });

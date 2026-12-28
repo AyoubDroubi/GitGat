@@ -149,7 +149,7 @@ async fn a_command_during_an_open_acts_on_its_own_repository_or_not_at_all() {
             let last = opening.is_finished();
             a.write(FILE, EDITED);
             match changes::discard(&state, old, files()).await {
-                Ok(()) => {
+                Ok(_) => {
                     done += 1;
                     assert_eq!(picture(&a).0, b"# test\n");
                 }

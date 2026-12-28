@@ -828,7 +828,7 @@
             : "Some of these files may hold somebody's own work. Look at each before you discard them."}
         </p>
       {/if}
-      <p>Your edits are replaced by {discardBrings}. This can't be undone.</p>
+      <p>Your edits are replaced by {discardBrings}. Undo brings them back.</p>
     {/if}
     <ul>
       {#each discardTargets.slice(0, 10) as p (p)}

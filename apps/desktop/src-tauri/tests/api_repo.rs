@@ -419,13 +419,17 @@ async fn stage_commit_unstage_and_discard_round_trip() {
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "add a b");
 
     repo.write("README.md", b"# edited\n");
-    changes::discard(&state, state.current_generation(), vec!["README.md".into()])
+    let done = changes::discard(&state, state.current_generation(), vec!["README.md".into()])
         .await
         .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(repo.work.path().join("README.md")).unwrap(),
-        "# test\n"
-    );
+    let text = || std::fs::read_to_string(repo.work.path().join("README.md")).unwrap();
+    assert_eq!(text(), "# test\n");
+    let id = done.discarded.unwrap().id;
+    let left = changes::undo_discard(&state, state.current_generation(), id)
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(text(), "# edited\n");
 }
 
 #[tokio::test]

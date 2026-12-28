@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use barrage_core::{ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, DEFAULT_MAX_LINES, FileDiff, FileState, GitError, OperationSlot::Worktree,
-    Unfinished,
+    AffectedFile, DEFAULT_MAX_LINES, Discarded, FileDiff, FileState, GitError,
+    OperationSlot::Worktree, Unfinished,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -343,12 +343,25 @@ pub async fn unstage(state: &AppState, repo: u64, paths: Vec<String>) -> Result<
     Ok(())
 }
 
+/// What a discard did. With `failed`, some files are as they were.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardView {
+    /// What [`undo_discard`] can bring back.
+    pub discarded: Option<Discarded>,
+    pub failed: Option<ApiError>,
+}
+
 /// Reverts working-tree changes of tracked files; never deletes untracked
-/// files (`untracked_discard`).
-pub async fn discard(state: &AppState, repo: u64, paths: Vec<String>) -> Result<(), ApiError> {
+/// files (`untracked_discard`). An error means that nothing was discarded.
+pub async fn discard(
+    state: &AppState,
+    repo: u64,
+    paths: Vec<String>,
+) -> Result<DiscardView, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let parsed = parse_paths(&paths)?;
-    let result = repo.git.discard(&parsed, &repo.cancel).await;
+    let (result, discarded) = repo.git.discard_kept(&parsed, &repo.cancel).await;
     let (detail, outcome) = match &result {
         Ok(()) => (format!("{} file(s)", parsed.len()), "ok".to_owned()),
         Err(e) => (
@@ -357,13 +370,36 @@ pub async fn discard(state: &AppState, repo: u64, paths: Vec<String>) -> Result<
         ),
     };
     journal(state, &repo, "discard", detail, outcome).await;
-    result?;
-    Ok(())
+    match result {
+        Err(e) if discarded.is_none() => Err(e.into()),
+        result => Ok(DiscardView {
+            discarded,
+            failed: result.err().map(ApiError::from),
+        }),
+    }
+}
+
+/// Brings back what [`discard`] threw away. Returns the files that somebody
+/// changed since, which are left as they are.
+pub async fn undo_discard(
+    state: &AppState,
+    repo: u64,
+    id: String,
+) -> Result<Vec<String>, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
+    let result = repo.git.undo_discard(&id).await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(e) => e.kind().as_str(),
+    };
+    journal(state, &repo, "undo_discard", id, outcome.to_owned()).await;
+    Ok(result?.iter().map(|p| p.as_str().to_owned()).collect())
 }
 
 /// Restores the named files that a switch or pull left over, and returns those
 /// it did not touch. Each is looked at again first: one that somebody edited
-/// in the meantime, or that is staged, new or of unknown content, is kept.
+/// in the meantime, or that is staged, new or of unknown content, is kept, and
+/// so is what somebody put in its place.
 pub async fn restore_left_over(
     state: &AppState,
     repo: u64,
@@ -384,6 +420,7 @@ pub async fn restore_left_over(
         }) && changes
             .iter()
             .any(|c| c.path == *path && c.staged.is_none())
+            && !repo.git.place_is_taken(path)
     });
     let result = repo.git.discard(&safe, &repo.cancel).await;
     let outcome = match &result {

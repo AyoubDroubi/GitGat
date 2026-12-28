@@ -424,10 +424,14 @@ function settingKey(args: Record<string, unknown>): string {
 }
 
 let state: MockState = fixture();
+/** What was discarded, for Undo. */
+const thrownAway = new Map<string, ChangeEntry[]>();
+let discards = 0;
 
 /** Restores the fixture (tests). */
 export function resetMock(): void {
   drafts.clear();
+  thrownAway.clear();
   state = fixture();
   mockCalls.length = 0;
   holds.clear();
@@ -791,9 +795,19 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     if (untracked) {
       fail("untracked_discard", `refusing to discard untracked file \`${untracked.path}\``);
     }
+    const id = String(++discards);
+    thrownAway.set(id, targets.map((e) => ({ ...e })));
     for (const e of targets) e.unstaged = null;
     r.entries = r.entries.filter((e) => e.staged || e.unstaged);
-    return null;
+    return { discarded: targets.length > 0 ? { id, files: targets.length } : null, failed: null };
+  },
+
+  undo_discard(args) {
+    const r = repoOrFail();
+    const back = thrownAway.get(str(args, "id")) ?? [];
+    thrownAway.delete(str(args, "id"));
+    r.entries = [...r.entries.filter((e) => !back.some((b) => b.path === e.path)), ...back];
+    return [];
   },
 
   restore_left_over(args) {

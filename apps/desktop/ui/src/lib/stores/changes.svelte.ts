@@ -139,6 +139,7 @@ class ChangesStore {
 
   reset(): void {
     toasts.dismissLeftFiles();
+    toasts.dropUndo();
     this.view = null;
     this.suspected = [];
     this.searched = "";
@@ -477,7 +478,34 @@ class ChangesStore {
   }
 
   discard(paths: string[]): Promise<void> {
-    return this.mutate(() => api.discardPaths(paths));
+    return this.mutate(async () => {
+      const { discarded, failed } = await api.discardPaths(paths);
+      if (failed) toasts.error(failed);
+      if (discarded) {
+        const files = discarded.files === 1 ? "file" : "files";
+        this.offerUndo(`Discarded ${discarded.files.toLocaleString("en")} ${files}.`, discarded.id);
+      }
+    });
+  }
+
+  private offerUndo(message: string, id: string): void {
+    toasts.undo(message, () => void this.undoDiscard(id));
+  }
+
+  /** Brings the files back, but none that changed since. */
+  private undoDiscard(id: string): Promise<void> {
+    return this.mutate(async () => {
+      let left: string[];
+      try {
+        left = await api.undoDiscard(id);
+      } catch (e) {
+        // A program may hold a file: what did not come back is still kept.
+        if (api.toApiError(e).kind === "files_in_use") this.offerUndo("Some files are still discarded.", id);
+        throw e;
+      }
+      if (left.length === 1) toasts.info("Left 1 file as it is: it changed after the discard.");
+      else if (left.length > 1) toasts.info(`Left ${left.length} files as they are: they changed after the discard.`);
+    });
   }
 
   /** Restores left-over files; the backend keeps any that changed since. */

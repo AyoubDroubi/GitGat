@@ -10,6 +10,7 @@ mod combine;
 mod commit;
 mod config;
 mod diff;
+mod discarded;
 mod error;
 mod history;
 mod ignore;
@@ -32,6 +33,7 @@ pub use combine::{ChangedOnBoth, Combine};
 pub use commit::{CommitFile, CommitFiles, MAX_COMMIT_FILES};
 pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
+pub use discarded::Discarded;
 pub use error::GitError;
 pub use history::{
     CommitSummary, commit_body, commit_summaries, commit_summary, find_commit, head_oid, history,

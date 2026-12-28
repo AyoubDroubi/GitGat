@@ -9,6 +9,8 @@ export interface ToastItem {
   message: string;
   /** It is about files that Changes lists: offers the way there. */
   toChanges: boolean;
+  /** Something to do about it, for as long as the message is there. */
+  action?: { label: string; run: () => void };
 }
 
 export interface ErrorOptions {
@@ -160,6 +162,22 @@ class ToastStore {
     this.push("success", message);
   }
 
+  /** Stays until it is used, closed, or `dropUndo`: there is only one. */
+  undo(message: string, run: () => void): void {
+    this.dropUndo();
+    const id = this.push("success", message, false, {
+      label: "Undo",
+      run: () => {
+        this.dismiss(id);
+        run();
+      },
+    });
+  }
+
+  dropUndo(): void {
+    for (const t of this.items) if (t.action) this.dismiss(t.id);
+  }
+
   dismiss(id: number): void {
     const timer = this.lives.get(id)?.timer;
     if (timer) clearTimeout(timer);
@@ -180,15 +198,15 @@ class ToastStore {
     this.items = [];
   }
 
-  private push(tone: ToastTone, message: string, stays = false): number {
+  private push(tone: ToastTone, message: string, stays = false, action?: ToastItem["action"]): number {
     const id = this.next++;
     // Keep the newest few; an error storm must not fill the screen. An error
     // goes only when there is nothing else to let go.
     while (this.items.length > 3) {
-      this.dismiss((this.items.find((t) => t.tone !== "error") ?? this.items[0]).id);
+      this.dismiss((this.items.find((t) => t.tone !== "error" && !t.action) ?? this.items.find((t) => !t.action) ?? this.items[0]).id);
     }
-    this.items = [...this.items, { id, tone, message, toChanges: stays }];
-    if (tone !== "error") this.live(id, LIFETIME_MS[tone]);
+    this.items = [...this.items, { id, tone, message, toChanges: stays, action }];
+    if (tone !== "error" && !action) this.live(id, LIFETIME_MS[tone]);
     return id;
   }
 }

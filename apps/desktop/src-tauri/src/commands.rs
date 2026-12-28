@@ -10,7 +10,7 @@ use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{self, BranchView, CombineView, PushSize, RemoteBranchView},
-        changes::{self, LeftOut, StatusView},
+        changes::{self, DiscardView, LeftOut, StatusView},
         files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions, SuspectView},
         history::{self, HistoryPage},
         outside,
@@ -96,8 +96,17 @@ pub async fn discard_paths(
     state: State<'_, AppState>,
     repo: u64,
     paths: Vec<String>,
-) -> Result<(), ApiError> {
+) -> Result<DiscardView, ApiError> {
     changes::discard(&state, repo, paths).await
+}
+
+#[tauri::command]
+pub async fn undo_discard(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<Vec<String>, ApiError> {
+    changes::undo_discard(&state, repo, id).await
 }
 
 #[tauri::command]
