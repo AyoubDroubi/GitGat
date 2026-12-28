@@ -17,7 +17,7 @@ use crate::{
             self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PushSize,
             RemoteBranchView, RevertView,
         },
-        changes::{self, DiscardView, LeftOut, LinesTo, StatusView},
+        changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
         files::{
             self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
             SuggestOptions, SuspectView,
@@ -135,6 +135,21 @@ pub async fn put_away(
     paths: Vec<String>,
 ) -> Result<DiscardView, ApiError> {
     changes::put_away(&state, repo, paths).await
+}
+
+#[tauri::command]
+pub async fn commit_help(state: State<'_, AppState>, repo: u64) -> Result<CommitHelp, ApiError> {
+    changes::commit_help(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn set_identity(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+    email: String,
+) -> Result<(), ApiError> {
+    changes::set_identity(&state, repo, &name, &email).await
 }
 
 #[tauri::command]

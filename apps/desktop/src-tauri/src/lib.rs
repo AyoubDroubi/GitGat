@@ -60,6 +60,8 @@ pub fn run() {
             commands::discard_paths,
             commands::undo_discard,
             commands::put_away,
+            commands::commit_help,
+            commands::set_identity,
             commands::change_lines,
             commands::search_history,
             commands::file_history,

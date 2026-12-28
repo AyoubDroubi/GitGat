@@ -400,6 +400,42 @@ pub async fn put_away(
     discarded(state, &repo, "put_away", parsed.len(), done).await
 }
 
+/// Last messages offered for a new commit.
+const LAST_MESSAGES: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitHelp {
+    /// `None`: git does not know it yet, and refuses to commit.
+    pub name: Option<String>,
+    pub email: Option<String>,
+    /// The person's own last messages, whole.
+    pub messages: Vec<String>,
+    pub template: Option<String>,
+}
+
+pub async fn commit_help(state: &AppState, repo: u64) -> Result<CommitHelp, ApiError> {
+    let repo = state.repo(repo).await?;
+    let who = repo.git.identity(&repo.cancel).await?;
+    Ok(CommitHelp {
+        name: who.name,
+        email: who.email,
+        messages: repo.git.last_messages(LAST_MESSAGES, &repo.cancel).await?,
+        template: repo.git.commit_template(&repo.cancel).await?,
+    })
+}
+
+/// Who commits in this repository. Neither goes into the journal.
+pub async fn set_identity(
+    state: &AppState,
+    repo: u64,
+    name: &str,
+    email: &str,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "index").await?;
+    Ok(repo.git.set_identity(name, email, &repo.cancel).await?)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LinesTo {
