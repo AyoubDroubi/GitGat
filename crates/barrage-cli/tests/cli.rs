@@ -239,6 +239,64 @@ fn diff_reports_text_sizes_and_unknown_paths() {
 }
 
 #[test]
+fn a_commit_is_shown_with_its_message_and_its_files() {
+    let repo = with_rules();
+    repo.write("docs/خطة.md", b"one\n");
+    repo.write("README.md", b"# other\n");
+    ok(&repo, &["stage", "--all"]);
+    let made = ok(
+        &repo,
+        &["commit", "-m", "Add the plan\n\nWhy: أحمد asked.\nMore."],
+    );
+    let id = made["id"].as_str().unwrap();
+
+    let s = ok(&repo, &["show"]);
+    assert_eq!(s["id"], id);
+    assert_eq!(s["summary"], "Add the plan");
+    assert_eq!(s["body"], "Why: أحمد asked.\nMore.");
+    assert_eq!(s["truncated"], false);
+    let files = s["files"].as_array().unwrap();
+    let of = |path: &str| files.iter().find(|f| f["path"] == path).unwrap();
+    assert_eq!(of("docs/خطة.md")["status"], "A");
+    assert_eq!(of("README.md")["status"], "M");
+    // By the first characters of its id, and by the name of its branch.
+    assert_eq!(ok(&repo, &["show", &id[..8]]), s);
+    assert_eq!(ok(&repo, &["show", "main"]), s);
+    assert_ne!(ok(&repo, &["show", "HEAD~1"])["id"], id);
+    let cut = ok(&repo, &["show", "--limit", "1"]);
+    assert_eq!(cut["files"].as_array().unwrap().len(), 1);
+    assert_eq!(cut["truncated"], true);
+
+    // The working tree goes on, the commit stays what it was.
+    repo.write("README.md", b"# third\n");
+    let d = ok(&repo, &["diff", "readme.MD", "--commit", id]);
+    let lines = d["kind"]["hunks"][0]["lines"].as_array().unwrap();
+    assert!(lines.iter().any(|l| l["text"] == "# other"), "{d}");
+    assert!(!d.to_string().contains("third"), "{d}");
+
+    let log = ok(&repo, &["log", "--limit", "1"]);
+    assert_eq!(log["commits"][0].get("body"), None);
+    let log = ok(&repo, &["log", "--limit", "1", "--body"]);
+    assert_eq!(log["commits"][0]["body"], s["body"]);
+
+    for name in ["nope", "0000000", "--", ""] {
+        fails(&repo, &["show", "--", name], 1, "commit_not_found");
+    }
+    fails(
+        &repo,
+        &["diff", "nope.txt", "--commit", "main"],
+        1,
+        "path_not_found",
+    );
+    fails(
+        &repo,
+        &["diff", "README.md", "--commit", "main", "--staged"],
+        2,
+        "usage",
+    );
+}
+
+#[test]
 fn assets_are_filtered_and_say_when_they_were_cut() {
     let repo = with_rules();
     repo.write("Content/BP_New.uasset", b"12345");
@@ -492,6 +550,7 @@ fn reading_leaves_no_trace_and_writing_turns_off_lfs_read_only_flags() {
         &["assets"],
         &["rules"],
         &["log"],
+        &["show"],
         &["branches"],
     ] {
         ok(&repo, args);
@@ -620,6 +679,7 @@ fn no_remote_and_no_commits_have_their_own_codes() {
         (&Value::Null, &false.into())
     );
     assert_eq!(ok(&repo, &["log"])["commits"], Value::Array(Vec::new()));
+    fails(&repo, &["show"], 1, "no_commits");
     fails(&repo, &["branch", "create", "other"], 1, "no_commits");
 }
 

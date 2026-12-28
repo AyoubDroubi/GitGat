@@ -33,7 +33,8 @@ pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use error::GitError;
 pub use history::{
-    CommitSummary, commit_body, commit_summaries, commit_summary, head_oid, history, history_from,
+    CommitSummary, commit_body, commit_summaries, commit_summary, find_commit, head_oid, history,
+    history_from,
 };
 pub use ignore::{IgnoreReason, IgnoreRule, RulePreview};
 pub use kind::GitErrorKind;

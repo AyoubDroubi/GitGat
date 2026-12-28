@@ -52,6 +52,9 @@ pub enum Command {
         /// Compare the staged version with the last commit instead of the working tree with the index
         #[arg(long)]
         staged: bool,
+        /// Show what this commit changed in the file, not the working tree
+        #[arg(long, value_name = "COMMIT", conflicts_with = "staged")]
+        commit: Option<String>,
         #[command(flatten)]
         list: Limit<5000>,
     },
@@ -60,8 +63,19 @@ pub enum Command {
         /// Leave out this many of the newest commits
         #[arg(long, default_value_t = 0, value_name = "N")]
         skip: usize,
+        /// Give the whole message of each commit, not only its first line
+        #[arg(long)]
+        body: bool,
         #[command(flatten)]
         list: Limit<50>,
+    },
+    /// Show one commit: its whole message and the files it changed
+    Show {
+        /// Id from `log`, whole or its first characters, or the name of a branch
+        #[arg(default_value = "HEAD")]
+        commit: String,
+        #[command(flatten)]
+        list: Limit<1000>,
     },
     /// List local branches
     Branches {
@@ -278,7 +292,7 @@ impl Access {
     /// name that is not a command, which a test rules out for every real one.
     pub fn of(name: &str) -> Option<Access> {
         Some(match name {
-            "status" | "assets" | "diff" | "log" | "branches" | "rules" | "describe"
+            "status" | "assets" | "diff" | "log" | "show" | "branches" | "rules" | "describe"
             | "files list" | "why" | "try-rule" => Access::ReadOnly,
             "stage" | "unstage" | "commit" | "switch" | "branch create" | "branch delete"
             | "files create" | "skill" => Access::Local,

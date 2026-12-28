@@ -205,6 +205,7 @@ mod tests {
                 "assets",
                 "diff",
                 "log",
+                "show",
                 "branches",
                 "rules",
                 "files list",

@@ -23,8 +23,9 @@ It gives the branch, what changed, which files are protected (`lockable`), and u
 |---|---|
 | `barrage status` | Branch, changed files, leftovers |
 | `barrage assets --kind blueprint --search hero` | Finds protected files by kind and name |
-| `barrage diff <path>` | The lines of one file, `--staged` for what is staged |
-| `barrage log` | Commits, newest first |
+| `barrage diff <path>` | The lines of one file, `--staged` for what is staged, `--commit <id>` for what a commit changed |
+| `barrage log` | Commits, newest first, `--body` with their whole messages |
+| `barrage show <id>` | One commit: its whole message and its files |
 | `barrage branches` | Local branches, `--remote` for the server's |
 | `barrage rules` | Which patterns the default branch protects |
 | `barrage files list` | The standard files of the repository, such as `.gitignore`: missing or found |

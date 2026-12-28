@@ -31,7 +31,7 @@ Uninstall **Barrage Gate** in Windows Settings, under Apps. Your repositories st
 `barrage` does the same without a window, for people, scripts and AI agents. Download `barrage-cli-<version>-preview-windows-x64.zip` from [Releases](https://github.com/AyoubDroubi/GitGat/releases) and unzip it; the installer of the window does not contain it. Keep `barrage.exe` and `barrage-guard.exe` in the same folder: without the second one, programs that git leaves running end with each command.
 
 ```
-barrage status | assets | diff | log | branches | rules      read only
+barrage status | assets | diff | log | show | branches | rules   read only
 barrage stage | unstage | commit | switch | branch           local changes
 barrage fetch | pull | push                                  network
 barrage doctor                                               checks git, git-lfs, the remote and the rules

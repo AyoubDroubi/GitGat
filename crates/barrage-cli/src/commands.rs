@@ -8,9 +8,9 @@ use std::{
 
 use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, Branch, CommitFile, DiffKind, FileDiff, FileState, GitCli, GitError,
-    GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Suspect, Unfinished,
-    standard::UnrealChoice,
+    AffectedFile, Branch, CommitFile, CommitSummary, DiffKind, FileDiff, FileState, GitCli,
+    GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Suspect,
+    Unfinished, standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use chrono::DateTime;
@@ -41,10 +41,20 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
         Command::Assets { kind, search, list } => {
             assets(&open(&[]).await?, kind, search, list.count()).await
         }
-        Command::Diff { path, staged, list } => {
-            diff(&open(&[]).await?, &path, staged, list.limit).await
+        Command::Diff {
+            path,
+            staged,
+            commit,
+            list,
+        } => {
+            let repo = open(&[]).await?;
+            match commit {
+                Some(commit) => commit_diff(&repo, &path, &commit, list.limit).await,
+                None => diff(&repo, &path, staged, list.limit).await,
+            }
         }
-        Command::Log { skip, list } => log(&open(&[]).await?, skip, list.count()).await,
+        Command::Log { skip, body, list } => log(&open(&[]).await?, skip, body, list.count()).await,
+        Command::Show { commit, list } => show(&open(&[]).await?, &commit, list.count()).await,
         Command::Branches { remote, list } => {
             branches(&open(&[]).await?, remote, list.count()).await
         }
@@ -560,7 +570,47 @@ async fn diff(repo: &Repo<'_>, path: &str, staged: bool, limit: usize) -> Answer
             ));
         }
     };
-    Ok(reply(diff, |d| match &d.kind {
+    Ok(diff_reply(diff))
+}
+
+/// What a commit changed in one file, compared with its first parent.
+async fn commit_diff(repo: &Repo<'_>, path: &str, commit: &str, limit: usize) -> Answer {
+    let path = parse_path(path)?;
+    let commit = find_commit(repo, commit).await?;
+    let changed = repo.git.commit_files(&commit.id, repo.cancel).await?;
+    let parsed: Vec<RepoPath> = changed
+        .files
+        .iter()
+        .filter_map(|f| RepoPath::parse(&f.path).ok())
+        .collect();
+    let spelled = parsed
+        .iter()
+        .find(|p| p.as_str() == path.as_str())
+        .or_else(|| parsed.iter().find(|p| **p == path));
+    let path = match spelled {
+        Some(found) => found.clone(),
+        // The list was cut, so git has to say.
+        None if changed.truncated => path,
+        None => {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::PathNotFound),
+                format!(
+                    "`{path}` is not among the files that {} changed",
+                    short(&commit.id)
+                ),
+            ));
+        }
+    };
+    let limit = (limit != 0).then_some(limit);
+    let diff = repo
+        .git
+        .commit_file_diff(&commit.id, &path, limit, repo.cancel)
+        .await?;
+    Ok(diff_reply(diff))
+}
+
+fn diff_reply(diff: FileDiff) -> Box<dyn Reply> {
+    reply(diff, |d| match &d.kind {
         DiffKind::Binary {
             old_size,
             new_size,
@@ -596,7 +646,7 @@ async fn diff(repo: &Repo<'_>, path: &str, staged: bool, limit: usize) -> Answer
             }
             out.join("\n")
         }
-    }))
+    })
 }
 
 #[derive(Serialize)]
@@ -610,6 +660,99 @@ struct Commit {
     /// The same as RFC 3339, in UTC.
     date: Option<String>,
     summary: String,
+    /// The message after its first line; only when it was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+}
+
+impl Commit {
+    fn new(c: CommitSummary, body: Option<String>) -> Commit {
+        Commit {
+            id: c.id,
+            parents: c.parents,
+            author: c.author_name,
+            time: c.time,
+            date: DateTime::from_timestamp(c.time, 0).map(|d| d.to_rfc3339()),
+            summary: c.summary,
+            body,
+        }
+    }
+
+    /// One line, and the rest of the message below it.
+    fn text(&self) -> String {
+        let mut out = format!(
+            "{} {} ({})",
+            short(&self.id),
+            clean(&self.summary),
+            clean(&self.author)
+        );
+        for line in self.body.iter().flat_map(|b| b.lines()) {
+            let _ = write!(out, "\n    {}", clean(line));
+        }
+        out
+    }
+}
+
+fn short(id: &str) -> &str {
+    id.get(..SHORT_ID).unwrap_or(id)
+}
+
+async fn find_commit(repo: &Repo<'_>, name: &str) -> Result<CommitSummary, Failure> {
+    let root = repo.git.root().to_path_buf();
+    let name = name.to_owned();
+    blocking(move || {
+        if name == "HEAD" && barrage_git::head_oid(&root)?.is_none() {
+            return Err(Failure::new(
+                Code::NoCommits,
+                "the current branch has no commits yet",
+            ));
+        }
+        Ok(barrage_git::find_commit(&root, &name)?)
+    })
+    .await?
+}
+
+#[derive(Serialize)]
+struct Show {
+    #[serde(flatten)]
+    commit: Commit,
+    /// Against the first parent.
+    files: Vec<CommitFile>,
+    /// It changed more files.
+    truncated: bool,
+}
+
+async fn show(repo: &Repo<'_>, name: &str, limit: usize) -> Answer {
+    let found = find_commit(repo, name).await?;
+    let root = repo.git.root().to_path_buf();
+    let id = found.id.clone();
+    let body = blocking(move || barrage_git::commit_body(&root, &id)).await??;
+    let mut changed = repo.git.commit_files(&found.id, repo.cancel).await?;
+    let truncated = changed.truncated || changed.files.len() > limit;
+    changed.files.truncate(limit);
+    Ok(reply(
+        Show {
+            commit: Commit::new(found, Some(body)),
+            files: changed.files,
+            truncated,
+        },
+        |s| {
+            let mut out = s.commit.text();
+            for f in &s.files {
+                let _ = write!(out, "\n{} {}", clean(&f.status), clean(&f.path));
+                if let Some(from) = &f.renamed_from {
+                    let _ = write!(out, " (from {})", clean(from));
+                }
+            }
+            if s.files.is_empty() {
+                out.push_str("\nNo files changed");
+            }
+            if s.truncated {
+                out.push_str("\nMore files follow");
+            }
+            out
+        },
+    ))
 }
 
 #[derive(Serialize)]
@@ -619,47 +762,35 @@ struct Log {
     truncated: bool,
 }
 
-async fn log(repo: &Repo<'_>, skip: usize, limit: usize) -> Answer {
+async fn log(repo: &Repo<'_>, skip: usize, body: bool, limit: usize) -> Answer {
     let root = repo.git.root().to_path_buf();
     // One more than asked for tells whether there are more.
-    let mut commits =
-        blocking(move || barrage_git::history(&root, "HEAD", skip, limit.saturating_add(1)))
-            .await??;
-    let truncated = commits.len() > limit;
-    commits.truncate(limit);
-    Ok(reply(
-        Log {
-            commits: commits
-                .into_iter()
-                .map(|c| Commit {
-                    id: c.id,
-                    parents: c.parents,
-                    author: c.author_name,
-                    time: c.time,
-                    date: DateTime::from_timestamp(c.time, 0).map(|d| d.to_rfc3339()),
-                    summary: c.summary,
-                })
-                .collect(),
-            truncated,
-        },
-        |l| {
-            let mut out: Vec<String> = l
-                .commits
-                .iter()
-                .map(|c| {
-                    let id = c.id.get(..SHORT_ID).unwrap_or(&c.id);
-                    format!("{id} {} ({})", clean(&c.summary), clean(&c.author))
-                })
-                .collect();
-            if out.is_empty() {
-                out.push("No commits".to_owned());
-            }
-            if l.truncated {
-                out.push("More commits follow; use --limit or --skip".to_owned());
-            }
-            out.join("\n")
-        },
-    ))
+    let (commits, truncated) = blocking(move || {
+        let mut found = barrage_git::history(&root, "HEAD", skip, limit.saturating_add(1))?;
+        let truncated = found.len() > limit;
+        found.truncate(limit);
+        let commits = found
+            .into_iter()
+            .map(|c| {
+                let text = body
+                    .then(|| barrage_git::commit_body(&root, &c.id))
+                    .transpose()?;
+                Ok(Commit::new(c, text))
+            })
+            .collect::<Result<Vec<_>, GitError>>()?;
+        Ok::<_, GitError>((commits, truncated))
+    })
+    .await??;
+    Ok(reply(Log { commits, truncated }, |l| {
+        let mut out: Vec<String> = l.commits.iter().map(Commit::text).collect();
+        if out.is_empty() {
+            out.push("No commits".to_owned());
+        }
+        if l.truncated {
+            out.push("More commits follow; use --limit or --skip".to_owned());
+        }
+        out.join("\n")
+    }))
 }
 
 // ---- branches -----------------------------------------------------------

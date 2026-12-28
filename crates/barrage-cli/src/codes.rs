@@ -164,6 +164,9 @@ impl Code {
                 PathNotFound => {
                     "Paths start at the root of the repository. Copy them from `barrage status`."
                 }
+                CommitNotFound => {
+                    "Use an id from `barrage log`, whole or its first characters, or the name of a branch."
+                }
                 PathTooLong => {
                     "A person decides whether this repository may have long paths: `git config core.longpaths true`. Then run the same command again."
                 }

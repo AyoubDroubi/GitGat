@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gix::revision::walk::Sorting;
 
-use crate::GitError;
+use crate::{GitError, GitErrorKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSummary {
@@ -103,6 +103,30 @@ pub fn history_from(
 pub fn commit_summary(root: &Path, id: &str) -> Result<CommitSummary, GitError> {
     let repo = open(root)?;
     summary_of(&repo, id)
+}
+
+/// The commit that `name` means: an id, also a short one, a branch, a tag, or
+/// one of them with `~2` or `^` behind it.
+pub fn find_commit(root: &Path, name: &str) -> Result<CommitSummary, GitError> {
+    let repo = open(root)?;
+    let missing = || {
+        GitError::specific(
+            GitErrorKind::CommitNotFound,
+            format!("`{name}` is not the name of one commit here"),
+        )
+    };
+    if name.is_empty() {
+        return Err(missing());
+    }
+    let id = repo
+        .rev_parse_single(name)
+        .map_err(|_| missing())?
+        .object()
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(|_| missing())?
+        .id;
+    summary_of(&repo, &id.to_string())
 }
 
 /// The message of a commit after its first line, without the empty lines
