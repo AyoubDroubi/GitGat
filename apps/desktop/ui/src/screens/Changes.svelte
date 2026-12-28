@@ -4,12 +4,12 @@
   import CommitBox from "../lib/components/CommitBox.svelte";
   import { drafts } from "../lib/stores/drafts.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
-  import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import FileRow from "../lib/components/FileRow.svelte";
   import type { RowLock } from "../lib/components/FileRow.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import Splitter from "../lib/components/Splitter.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
@@ -25,6 +25,7 @@
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
+  import { view } from "../lib/view.svelte";
   import type { AffectedFile, ChangeEntry, Side } from "../lib/types";
 
   type Item =
@@ -42,7 +43,6 @@
   let diffView: { focusBody(): void } | undefined = $state();
   let dialog: HTMLDialogElement | undefined = $state();
   let cancelButton: HTMLButtonElement | undefined = $state();
-  let diffMode = $state<DiffMode>("unified");
   let discardTargets = $state<string[]>([]);
   /** What git puts in place of the edits: what is staged, where something is. */
   const discardBrings = $derived.by(() => {
@@ -483,7 +483,11 @@
     </TopBar>
 
     <div class="panes">
-      <section class="list-pane" aria-label="Changed files">
+      <section
+        class="list-pane"
+        aria-label="Changed files"
+        style:width={view.files === null ? undefined : `${view.files}px`}
+      >
         <div class="notices">
           <LfsNotice />
           <LockabilityBanner {lockability} />
@@ -652,6 +656,14 @@
         </CommitBox>
       </section>
 
+      <Splitter
+        label="Width of the file list"
+        value={view.files}
+        min={300}
+        pane="before"
+        onchange={(w) => (view.files = w)}
+      />
+
       {#snippet conflict()}
         <div class="conflict-card" tabindex="-1" data-focus-target>
           <Icon name="alert" size={20} />
@@ -700,7 +712,7 @@
         {:else if changes.selected}
           <DiffView
             bind:this={diffView}
-            bind:mode={diffMode}
+            bind:mode={view.diff}
             diff={changes.diff}
             path={changes.selected.path}
             loading={changes.diffLoading}
@@ -1029,6 +1041,7 @@
   }
   .list-pane {
     width: clamp(300px, 38vw, 440px);
+    max-width: 60%;
     flex: none;
     display: flex;
     flex-direction: column;

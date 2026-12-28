@@ -2,11 +2,11 @@
   import { tick, untrack } from "svelte";
   import CommitDetails from "../lib/components/CommitDetails.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
-  import type { DiffMode } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
+  import Splitter from "../lib/components/Splitter.svelte";
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { commitDescription } from "../lib/api";
@@ -17,6 +17,7 @@
   import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
+  import { view } from "../lib/view.svelte";
   import type { HistoryRow } from "../lib/types";
 
   /** Lanes beyond this many are clipped (the column would crowd the message). */
@@ -29,7 +30,6 @@
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
-  let diffMode = $state<DiffMode>("unified");
   let visible = $state.raw({ first: 0, last: 1 });
 
   /** The one row that Tab reaches: the selected one, or the first in view. */
@@ -262,7 +262,7 @@
         {#if history.selectedFile}
           <section class="diff-panel" aria-label="Diff of {history.selectedFile}">
             <DiffView
-              bind:mode={diffMode}
+              bind:mode={view.diff}
               diff={history.fileDiff}
               path={history.selectedFile}
               loading={history.fileDiffLoading}
@@ -279,7 +279,19 @@
         {/if}
       </section>
 
-      <aside class="details" aria-label="Commit details">
+      <Splitter
+        label="Width of the commit details"
+        value={view.details}
+        min={240}
+        pane="after"
+        onchange={(w) => (view.details = w)}
+      />
+
+      <aside
+        class="details"
+        aria-label="Commit details"
+        style:width={view.details === null ? undefined : `${view.details}px`}
+      >
         {#if history.selected}
           <CommitDetails
             bind:this={details}
@@ -470,6 +482,7 @@
   }
   .details {
     width: clamp(240px, 25vw, 400px);
+    max-width: 60%;
     flex: none;
     display: flex;
     flex-direction: column;
