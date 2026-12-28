@@ -263,14 +263,14 @@ describe("the toast about files a switch left", () => {
     expect(toasts.items).toHaveLength(0);
   });
 
-  it("is not lost at once when no status ever lists the files", async () => {
+  it("stays when no status ever lists the files: it is the only word of the failure", async () => {
     await openIn("switch-in-use");
     vi.useFakeTimers({ shouldAdvanceTime: true });
     toasts.error({ kind: "partly_updated", message: "x", files: [{ path: "a", state: "previous", isNew: false }] });
     await changes.refresh();
     expect(toasts.items).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(9_000);
-    expect(toasts.items).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(LONG_AFTER);
+    expect(toasts.items).toHaveLength(1);
   });
 
   it("goes when another repository opens", async () => {

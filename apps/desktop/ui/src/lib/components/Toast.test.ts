@@ -38,12 +38,82 @@ describe("EmptyState", () => {
 });
 
 describe("Toast live region", () => {
-  it("uses one live region without nested alerts", () => {
-    toasts.clear();
+  beforeEach(() => toasts.clear());
+
+  it("says an error at once, and only once", () => {
     toasts.error({ kind: "x", message: "Broken" });
+    const { container, getByRole } = render(Toast);
+    expect(getByRole("alert").textContent).toContain("Broken");
+    expect(container.querySelector("[aria-live] [role='alert'], [role='alert'] [aria-live]")).toBeNull();
+  });
+
+  it("says the rest when there is a pause", () => {
+    toasts.success("Pushed");
+    toasts.info("Cancelled");
+    const { container, queryByRole } = render(Toast);
+    expect(queryByRole("alert")).toBeNull();
+    const polite = container.querySelector("[aria-live='polite']")!;
+    expect(polite.textContent).toContain("Pushed");
+    expect(polite.textContent).toContain("Cancelled");
+  });
+
+  it("keeps the newest message lowest, whatever its kind", () => {
+    toasts.error({ kind: "x", message: "Broken" });
+    toasts.success("Pushed");
     const { container } = render(Toast);
-    expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
-    expect(container.querySelector("[aria-live] [role='alert'], [aria-live] [role='status']")).toBeNull();
+    const order = (words: string) =>
+      Number([...container.querySelectorAll<HTMLElement>(".toast")].find((t) => t.textContent!.includes(words))!.style.order);
+    expect(order("Pushed")).toBeGreaterThan(order("Broken"));
+  });
+});
+
+describe("how long a message stays", () => {
+  beforeEach(() => {
+    toasts.clear();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a short error stays until it is closed", () => {
+    toasts.error({ kind: "x", message: "Broken" });
+    vi.advanceTimersByTime(600_000);
+    expect(toasts.items).toHaveLength(1);
+  });
+
+  it("a done message goes by itself", () => {
+    toasts.success("Pushed");
+    vi.advanceTimersByTime(3_900);
+    expect(toasts.items).toHaveLength(1);
+    vi.advanceTimersByTime(200);
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("the time stops under the pointer and goes on after it", async () => {
+    toasts.success("Pushed");
+    const { container } = render(Toast);
+    vi.advanceTimersByTime(3_000);
+    await fireEvent.pointerEnter(container.querySelector(".toast")!);
+    vi.advanceTimersByTime(60_000);
+    expect(toasts.items).toHaveLength(1);
+    await fireEvent.pointerLeave(container.querySelector(".toast")!);
+    vi.advanceTimersByTime(900);
+    expect(toasts.items).toHaveLength(1);
+    vi.advanceTimersByTime(200);
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("the time stops while a button in it has the focus, also when the pointer leaves", async () => {
+    toasts.success("Pushed");
+    const { container, getByRole } = render(Toast);
+    const close = getByRole("button", { name: "Dismiss" });
+    await fireEvent.focusIn(close);
+    await fireEvent.pointerEnter(container.querySelector(".toast")!);
+    await fireEvent.pointerLeave(container.querySelector(".toast")!);
+    vi.advanceTimersByTime(60_000);
+    expect(toasts.items).toHaveLength(1);
+    await fireEvent.focusOut(close);
+    vi.advanceTimersByTime(4_100);
+    expect(toasts.items).toHaveLength(0);
   });
 });
 
@@ -63,9 +133,11 @@ describe("Toast de-duplication", () => {
     toasts.error({ kind: "timeout", message: "git status failed" }, bg);
     expect(toasts.items).toHaveLength(2);
     vi.advanceTimersByTime(10_001);
+    const before = toasts.items.map((t) => t.id);
     toasts.error(err, bg);
-    expect(toasts.items.filter((t) => t.message === "git status failed")).toHaveLength(1);
-    expect(toasts.items.at(-1)?.message).toBe("git status failed");
+    // The one still on screen takes the newest place instead of standing twice.
+    expect(toasts.items).toHaveLength(2);
+    expect(before).not.toContain(toasts.items.at(-1)?.id);
   });
 
   it("user-initiated repeats always show: a visible identical toast is bumped, not stacked", () => {
@@ -79,7 +151,7 @@ describe("Toast de-duplication", () => {
     const same = toasts.items.filter((t) => t.message === err.message);
     expect(same).toHaveLength(1);
     expect(same[0].id).not.toBe(first);
-    // Bumped to the newest place, with a fresh lifetime.
+    // Bumped to the newest place.
     expect(toasts.items.at(-1)?.message).toBe(err.message);
     vi.advanceTimersByTime(7_000);
     expect(toasts.items.some((t) => t.message === err.message)).toBe(true);

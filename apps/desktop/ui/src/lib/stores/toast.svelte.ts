@@ -20,17 +20,20 @@ export interface ErrorOptions {
   background?: boolean;
 }
 
-/** An error longer than this can't be read in passing: it stays until dismissed. */
-export const LONG_MESSAGE = 160;
-
-const LIFETIME_MS = { error: 8000, info: 4000, success: 4000 } as const;
+/** Errors have no time: they stay until dismissed, for whoever reads late or slowly. */
+const LIFETIME_MS = { info: 4000, success: 4000 } as const;
+/** An error that the notice in Changes now says too goes after this. */
+const BESIDE_NOTICE_MS = 8000;
 /** An identical background error (same kind and message) within this window shows once. */
 export const ERROR_DEDUP_MS = 10_000;
 
 class ToastStore {
   items = $state<ToastItem[]>([]);
   private next = 1;
-  private timers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Toast id → what is left of its time. Without a timer the time stands still. */
+  private lives = new Map<number, { rest: number; since: number; timer: ReturnType<typeof setTimeout> | null }>();
+  /** Toast id → what keeps it: the pointer over it, the focus in it. */
+  private held = new Map<number, Set<"pointer" | "focus">>();
   /** `kind|message` → when it was last shown (ms). */
   private recentErrors = new Map<string, number>();
   /** Toast id → `kind|message` of the error it shows. */
@@ -47,7 +50,7 @@ class ToastStore {
    * Background errors: repeats of the same kind and message within 10 s (a
    * failing watcher-driven refresh every second) are dropped. User-initiated
    * errors always show; an identical one still on screen is bumped (moved to
-   * the newest place with a fresh lifetime) instead of stacking.
+   * the newest place) instead of stacking.
    */
   error(e: ApiErrorData | unknown, { background = false }: ErrorOptions = {}): void {
     const message =
@@ -85,20 +88,19 @@ class ToastStore {
   /**
    * A status requested at `mark` came in; `left`: it lists left-over files, or
    * can't tell. Once they are gone, so are the toasts about them. If they were
-   * never listed, the toast is the only word of the failure: it gets the usual time.
+   * never listed, the toast is the only word of the failure: it stays.
    */
   filesChecked(mark: number, left: boolean): void {
     for (const [id, state] of this.leftFiles) {
       if (id >= mark) continue;
       if (left) state.listed = true;
       else if (state.listed) this.dismiss(id);
-      else this.expire(id, state.at);
     }
   }
 
   /**
    * Changes shows the notice about the files. `now`: the person just came to
-   * it. Otherwise it appeared beside the toast, which stays its usual time.
+   * it. Otherwise it appeared beside the toast, which stays a little longer.
    */
   noticeShown(now: boolean): void {
     for (const [id, state] of this.leftFiles) {
@@ -113,12 +115,41 @@ class ToastStore {
   }
 
   private expire(id: number, shownAt: number): void {
-    if (this.timers.has(id)) return;
-    const rest = Math.max(0, shownAt + LIFETIME_MS.error - Date.now());
-    this.timers.set(
-      id,
-      setTimeout(() => this.dismiss(id), rest),
-    );
+    if (this.lives.has(id)) return;
+    this.live(id, Math.max(0, shownAt + BESIDE_NOTICE_MS - Date.now()));
+  }
+
+  /** Gives a toast its time. It runs only while nothing holds the toast. */
+  private live(id: number, rest: number): void {
+    this.lives.set(id, { rest, since: 0, timer: null });
+    if (!this.held.has(id)) this.run(id);
+  }
+
+  private run(id: number): void {
+    const life = this.lives.get(id);
+    if (!life || life.timer) return;
+    life.since = Date.now();
+    life.timer = setTimeout(() => this.dismiss(id), life.rest);
+  }
+
+  /** Somebody is on this toast: its time stops. */
+  hold(id: number, by: "pointer" | "focus"): void {
+    const holders = this.held.get(id) ?? new Set();
+    this.held.set(id, holders.add(by));
+    const life = this.lives.get(id);
+    if (!life?.timer) return;
+    clearTimeout(life.timer);
+    life.timer = null;
+    life.rest = Math.max(0, life.rest - (Date.now() - life.since));
+  }
+
+  /** Its time goes on once neither the pointer nor the focus is on it. */
+  release(id: number, by: "pointer" | "focus"): void {
+    const holders = this.held.get(id);
+    holders?.delete(by);
+    if (holders?.size) return;
+    this.held.delete(id);
+    this.run(id);
   }
 
   info(message: string): void {
@@ -130,17 +161,19 @@ class ToastStore {
   }
 
   dismiss(id: number): void {
-    const t = this.timers.get(id);
-    if (t) clearTimeout(t);
-    this.timers.delete(id);
+    const timer = this.lives.get(id)?.timer;
+    if (timer) clearTimeout(timer);
+    this.lives.delete(id);
+    this.held.delete(id);
     this.errorKeys.delete(id);
     this.leftFiles.delete(id);
     this.items = this.items.filter((x) => x.id !== id);
   }
 
   clear(): void {
-    for (const t of this.timers.values()) clearTimeout(t);
-    this.timers.clear();
+    for (const { timer } of this.lives.values()) if (timer) clearTimeout(timer);
+    this.lives.clear();
+    this.held.clear();
     this.recentErrors.clear();
     this.errorKeys.clear();
     this.leftFiles.clear();
@@ -152,12 +185,7 @@ class ToastStore {
     // Keep the newest few; an error storm must not fill the screen.
     for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
     this.items = [...this.items, { id, tone, message, toChanges: stays }];
-    if (!stays && (tone !== "error" || message.length <= LONG_MESSAGE)) {
-      this.timers.set(
-        id,
-        setTimeout(() => this.dismiss(id), LIFETIME_MS[tone]),
-      );
-    }
+    if (tone !== "error") this.live(id, LIFETIME_MS[tone]);
     return id;
   }
 }

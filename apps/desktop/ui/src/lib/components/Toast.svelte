@@ -2,13 +2,21 @@
   import { messageParts } from "../messages";
   import { route } from "../route.svelte";
   import { toasts } from "../stores/toast.svelte";
+  import type { ToastItem } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
 </script>
 
-<!-- One polite live region announces every toast; no nested alert roles. -->
-<div class="stack" aria-live="polite" aria-atomic="false">
-  {#each toasts.items as t (t.id)}
-    <div class={["toast", t.tone]}>
+{#snippet toast(t: ToastItem)}
+    <!-- `order`: the two groups below look like one list, the newest message lowest. -->
+    <div
+      class={["toast", t.tone]}
+      style:order={t.id}
+      role={t.tone === "error" ? "alert" : undefined}
+      onpointerenter={() => toasts.hold(t.id, "pointer")}
+      onpointerleave={() => toasts.release(t.id, "pointer")}
+      onfocusin={() => toasts.hold(t.id, "focus")}
+      onfocusout={() => toasts.release(t.id, "focus")}
+    >
       {#if t.tone === "error"}<span class="icon"><Icon name="alert" size={14} /></span>{/if}
       <div class="msg">
         {#if t.tone === "error"}
@@ -30,7 +38,16 @@
         <Icon name="close" size={12} />
       </button>
     </div>
-  {/each}
+{/snippet}
+
+<!-- An error is announced at once, the rest when there is a pause. Never one inside the other: it would be read twice. -->
+<div class="stack">
+  <div class="group" aria-live="polite" aria-atomic="false">
+    {#each toasts.items.filter((t) => t.tone !== "error") as t (t.id)}{@render toast(t)}{/each}
+  </div>
+  <div class="group">
+    {#each toasts.items.filter((t) => t.tone === "error") as t (t.id)}{@render toast(t)}{/each}
+  </div>
 </div>
 
 <style>
@@ -44,6 +61,9 @@
     gap: 8px;
     max-width: 420px;
     pointer-events: none;
+  }
+  .group {
+    display: contents;
   }
   .toast {
     pointer-events: auto;
