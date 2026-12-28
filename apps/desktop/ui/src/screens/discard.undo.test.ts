@@ -33,7 +33,8 @@ describe("Discard with Undo", () => {
     await fireEvent.click(dialog.getByRole("button", { name: "Discard file" }));
     const undo = await messagesShown.findByRole("button", { name: "Undo" });
     expect(messages()).toEqual(["Discarded 1 file."]);
-    expect(edited()).not.toContain(path);
+    // The message comes before the list is read again.
+    await waitFor(() => expect(edited()).not.toContain(path));
     await fireEvent.click(undo);
     await waitFor(() => expect(edited()).toContain(path));
     expect(messages()).toEqual([]);
