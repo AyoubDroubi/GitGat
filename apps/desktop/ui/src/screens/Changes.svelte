@@ -19,6 +19,8 @@
   import ConflictPane from "../lib/components/ConflictPane.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { copyKey, copyPath, copyPaths, pathItems } from "../lib/copy";
+  import { suggestSummary } from "../lib/commitWords";
+  import { commitHelp } from "../lib/stores/commitHelp.svelte";
   import { splitPath } from "../lib/format";
   import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
@@ -184,8 +186,18 @@
     });
   });
 
+  // Another repository has another name, other messages and another template.
+  $effect(() => {
+    const generation = repo.summary?.generation;
+    untrack(() => {
+      commitHelp.reset();
+      if (generation !== undefined) void commitHelp.load();
+    });
+  });
+
   async function commit(message: string): Promise<boolean> {
     const done = await changes.commit(message, confirmLeftOver);
+    if (done) void commitHelp.load();
     await tick();
     const active = document.activeElement;
     // On to the next file, unless the person went elsewhere meanwhile.
@@ -653,6 +665,9 @@
           branch={repo.summary.branch}
           busy={changes.committing}
           blocked={changes.gitLocked ? LOCKED : merge && changes.openConflicts > 0 ? "Solve the conflicts first" : null}
+          suggestion={merge ? null : suggestSummary((changes.view?.entries ?? []).filter((e) => e.staged !== null))}
+          help={commitHelp.value}
+          onidentity={(name, email) => commitHelp.saveIdentity(name, email)}
           oncommit={commit}
         >
           {#snippet status()}

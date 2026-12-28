@@ -34,6 +34,7 @@ import type {
   StatusView,
   ToolVersions,
   SuggestOptions,
+  CommitHelp,
   TypedMessage,
   MergeVersions,
   Merging,
@@ -440,6 +441,7 @@ let discards = 0;
 /** Restores the fixture (tests). */
 export function resetMock(): void {
   drafts.clear();
+  helpByRoot = {};
   thrownAway.clear();
   ignored.clear();
   state = fixture();
@@ -575,6 +577,13 @@ const NO_REPOSITORY = new Set([
   "typed_message",
   "keep_message",
 ]);
+
+/** `commit_help` answers, by root. */
+let helpByRoot: Record<string, CommitHelp> = {};
+/** Another `commit_help` for the big test repository. */
+export function mockCommitHelp(help: Partial<CommitHelp>): void {
+  helpByRoot[MOCK_ROOT] = { name: "Ayoub Aldroubi", email: "ayoub@example.com", messages: [], template: null, ...help };
+}
 
 /** The last identity given out: like in the backend, never one twice. */
 let lastGeneration = 0;
@@ -852,6 +861,27 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   can_undo_commit(args) {
     return repoOrFail().history[0].id === args.id && lastCommit?.id === args.id;
+  },
+
+  commit_help() {
+    const { root } = repoOrFail().summary;
+    return clone(
+      (helpByRoot[root] ??= {
+        name: "Ayoub Aldroubi",
+        email: "ayoub@example.com",
+        messages: ["feat(level): hero door and lighting pass\n\nThe door opens from both sides.", "fix(level): door collision on stairs", "إضافة صوت الباب"],
+        template: null,
+      }),
+    ) satisfies CommitHelp;
+  },
+
+  set_identity(args) {
+    const { root } = repoOrFail().summary;
+    const [name, email] = [str(args, "name").trim(), str(args, "email").trim()];
+    if (!name) fail("invalid_input", "write a name");
+    if (!email.includes("@")) fail("invalid_input", "write an e-mail address");
+    helpByRoot[root] = { ...(helpByRoot[root] ?? { messages: [], template: null }), name, email };
+    return null;
   },
 
   undo_commit(args) {

@@ -38,6 +38,7 @@ import type {
   StatusView,
   ToolVersions,
   TypedMessage,
+  CommitHelp,
   MergeVersions,
   Kept,
   KeptCommit,
@@ -157,6 +158,9 @@ export const revertPreview = (id: string) => callRepo<RevertView>("revert_previe
 export const revert = (id: string, head: string) => callRepo<string>("revert", { id, head });
 export const canUndoCommit = (id: string) => callRepo<boolean>("can_undo_commit", { id });
 /** Takes the last commit back while no server has it. Resolves with its message. */
+export const commitHelp = () => callRepo<CommitHelp>("commit_help");
+/** For this repository only. */
+export const setIdentity = (name: string, email: string) => callRepo<null>("set_identity", { name, email });
 export const undoCommit = (id: string) => callRepo<string>("undo_commit", { id });
 export const kept = () => callRepo<Kept[]>("kept");
 export const keptCommits = () => callRepo<KeptCommit[]>("kept_commits");

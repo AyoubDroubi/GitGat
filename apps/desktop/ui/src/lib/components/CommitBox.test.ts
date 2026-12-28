@@ -1,5 +1,6 @@
 import { fireEvent, render } from "@testing-library/svelte";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeMenu } from "../menu";
 import CommitBox from "./CommitBox.svelte";
 
 describe("CommitBox", () => {
@@ -124,5 +125,83 @@ describe("CommitBox with a dialog open", () => {
     const { getByLabelText } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: vi.fn() });
     expect(getByLabelText("Summary").getAttribute("dir")).toBe("auto");
     expect(getByLabelText("Description").getAttribute("dir")).toBe("auto");
+  });
+});
+
+describe("CommitBox help", () => {
+  const help = {
+    name: "Ayoub",
+    email: "a@example.com",
+    messages: ["feat: door\n\nBoth sides.", "إضافة صوت"],
+    template: "Why:",
+  };
+  const box = (props = {}) => {
+    const oncommit = vi.fn().mockResolvedValue(true);
+    const view = render(CommitBox, { stagedCount: 1, branch: "main", oncommit, help, ...props });
+    const summary = view.getByLabelText("Summary") as HTMLInputElement;
+    const description = view.getByLabelText("Description") as HTMLTextAreaElement;
+    return { ...view, oncommit, summary, description };
+  };
+  afterEach(() => closeMenu(false));
+
+  it("counts a long summary and never blocks it", async () => {
+    const { summary, queryByText, getByText, getByRole } = box();
+    await fireEvent.input(summary, { target: { value: "x".repeat(59) } });
+    expect(queryByText("59")).toBeNull();
+    await fireEvent.input(summary, { target: { value: "x".repeat(72) } });
+    expect(getByText("72").classList.contains("over")).toBe(false);
+    await fireEvent.input(summary, { target: { value: "x".repeat(80) } });
+    expect(getByText("80 · shorter than 73 reads better in lists").classList.contains("over")).toBe(true);
+    expect((getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says why the button is off, and who commits when it is on", async () => {
+    const { summary, getByText, rerender } = box({ stagedCount: 0 });
+    expect(getByText("Stage at least one file.")).toBeTruthy();
+    await rerender({ stagedCount: 1 });
+    expect(getByText("Write a summary.")).toBeTruthy();
+    await fireEvent.input(summary, { target: { value: "x" } });
+    expect(getByText("Ayoub").closest(".hint")?.getAttribute("title")).toBe("a@example.com");
+  });
+
+  it("Tab takes the suggestion only while the summary is empty", async () => {
+    const { summary, queryByText } = box({ suggestion: "Update BP_Door" });
+    expect(await fireEvent.keyDown(summary, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(await fireEvent.keyDown(summary, { key: "Tab" })).toBe(false);
+    expect(summary.value).toBe("Update BP_Door");
+    expect(queryByText(/Tab takes/)).toBeNull();
+    expect(await fireEvent.keyDown(summary, { key: "Tab" })).toBe(true);
+  });
+
+  it("Up in an empty summary offers the last messages and the template", async () => {
+    const { summary, description } = box();
+    await fireEvent.keyDown(summary, { key: "ArrowUp" });
+    const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items().map((i) => i.textContent?.trim())).toEqual(["feat: door", "إضافة صوت", "Use the template of this repository"]);
+    await fireEvent.click(items()[0]);
+    await vi.waitFor(() => expect(summary.value).toBe("feat: door"));
+    expect(description.value).toBe("Both sides.");
+    await fireEvent.keyDown(summary, { key: "ArrowUp" });
+    expect(items()).toHaveLength(0);
+  });
+
+  it("puts the first of several pasted lines into the summary and the rest below", async () => {
+    const { summary, description } = box();
+    const paste = (text: string) => fireEvent.paste(summary, { clipboardData: { getData: () => text } });
+    expect(await paste("one line")).toBe(true);
+    expect(await paste("feat: door\r\n\r\nBoth sides.\r\n")).toBe(false);
+    expect([summary.value, description.value]).toEqual(["feat: door", "Both sides."]);
+  });
+
+  it("asks who is committing before git refuses", async () => {
+    const onidentity = vi.fn().mockResolvedValue(true);
+    const { summary, oncommit, getByLabelText, getByRole } = box({ help: { ...help, name: null }, onidentity });
+    await fireEvent.input(summary, { target: { value: "x" } });
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    expect(oncommit).not.toHaveBeenCalled();
+    expect((getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(getByLabelText("Name"), { target: { value: "أيوب" } });
+    await fireEvent.click(getByRole("button", { name: "Save for this repository" }));
+    expect(onidentity).toHaveBeenCalledWith("أيوب", "a@example.com");
   });
 });

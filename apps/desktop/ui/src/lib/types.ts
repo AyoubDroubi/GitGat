@@ -501,6 +501,16 @@ export type SettingKey = "theme";
 export type Theme = "dark" | "light";
 
 /** A commit message that is being written. */
+/** What helps with a commit (`commit_help`). */
+export interface CommitHelp {
+  /** `null`: git does not know it yet, and refuses to commit. */
+  name: string | null;
+  email: string | null;
+  /** The person's own last messages, whole, the latest first. */
+  messages: string[];
+  template: string | null;
+}
+
 export interface TypedMessage {
   summary: string;
   description: string;
