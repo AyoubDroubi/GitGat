@@ -77,13 +77,16 @@ pub struct Versions {
 }
 
 /// The paths of `ls-files --unmerged -z` or `--resolve-undo -z`, each once.
-fn paths_of(stdout: &[u8]) -> Vec<String> {
-    let mut paths: Vec<String> = String::from_utf8_lossy(stdout)
-        .split_terminator('\0')
-        .filter_map(|line| Some(line.split_once('\t')?.1.to_owned()))
+/// A list that breaks off is an error: it would hide a conflict.
+fn paths_of(stdout: &[u8], truncated: bool) -> Result<Vec<String>, GitError> {
+    let mut paths: Vec<String> = crate::tree::records(stdout, truncated, "ls-files")?
+        .filter_map(|line| {
+            let line = String::from_utf8_lossy(line);
+            Some(line.split_once('\t')?.1.to_owned())
+        })
         .collect();
     paths.dedup();
-    paths
+    Ok(paths)
 }
 
 fn without_comments(message: &str) -> String {
@@ -143,7 +146,7 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        Ok(paths_of(&out.stdout))
+        paths_of(&out.stdout, out.truncated)
     }
 
     /// `origin/main`, or the short id of a commit that no branch is at.
@@ -388,7 +391,10 @@ mod tests {
     #[test]
     fn a_path_with_three_stages_is_named_once() {
         let out = b"100644 a 1\ta b\x00100644 b 2\ta b\x00100644 c 3\ta b\x00100644 d 2\tc\0";
-        assert_eq!(paths_of(out), ["a b", "c"]);
+        assert_eq!(paths_of(out, false).unwrap(), ["a b", "c"]);
+        assert!(paths_of(b"", false).unwrap().is_empty());
+        assert!(paths_of(out, true).is_err());
+        assert!(paths_of(&out[..out.len() - 1], false).is_err());
     }
 
     #[test]

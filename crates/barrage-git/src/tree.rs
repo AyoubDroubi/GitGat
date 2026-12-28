@@ -41,7 +41,7 @@ impl<T> Listing<T> {
 
 /// NUL-terminated records of a listing. A cut-off capture is an error: the
 /// caller would otherwise take a shorter list for the whole one.
-fn records<'a>(
+pub(crate) fn records<'a>(
     stdout: &'a [u8],
     truncated: bool,
     what: &str,
