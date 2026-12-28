@@ -42,7 +42,7 @@ describe("Repository files", () => {
     const view = await screen();
     expect(row(view, ".gitignore").getByText(/^Missing/)).toBeTruthy();
     expect(row(view, "README.md").getByText("Found.")).toBeTruthy();
-    expect(row(view, "README.md").queryByRole("button")).toBeNull();
+    expect(row(view, "README.md").queryByRole("button", { name: /^(Create|Choose)/ })).toBeNull();
     expect(view.getByText(/not needed/).textContent).toContain(".mailmap");
   });
 
@@ -50,7 +50,7 @@ describe("Repository files", () => {
     await repo.open(MOCK_TOOLS_ROOT);
     const view = await screen();
     expect(row(view, ".gitignore").getByText(/UTF-16/)).toBeTruthy();
-    expect(row(view, ".gitignore").queryByRole("button")).toBeNull();
+    expect(row(view, ".gitignore").queryByRole("button", { name: /^Create/ })).toBeNull();
     expect(row(view, ".gitattributes").getByText(/\.gitattributes\.txt/)).toBeTruthy();
   });
 

@@ -26,6 +26,7 @@
   import { menuOn, type MenuEntry } from "../lib/menu";
   import { explorerItem, openItem } from "../lib/outside";
   import { isRestorable, leftOverStep } from "../lib/messages";
+  import { recentMenu } from "../lib/recentMenu";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
@@ -85,6 +86,10 @@
   /** Recents offered on the no-repository screen (existing folders only). */
   /** They are committed too. */
   const hiddenStaged = $derived(changes.stagedTotal - changes.staged.length);
+  let recentList: HTMLUListElement | undefined = $state();
+  $effect(() => {
+    if (recentList) return recentMenu(recentList, (r) => repo.open(r.path));
+  });
   const openableRecents = $derived(repo.recents.filter((r) => r.exists).slice(0, 5));
   const selectedEntry = $derived(changes.entry(changes.selected));
   const lockability = $derived(changes.view?.lockability);
@@ -523,9 +528,9 @@
     {#if openableRecents.length > 0}
       <section class="recent-list" aria-labelledby="changes-recent-label">
         <h3 id="changes-recent-label" class="recent-label">Recent</h3>
-        <ul>
+        <ul bind:this={recentList}>
           {#each openableRecents as r (r.path)}
-            <li>
+            <li data-recent={repo.recents.indexOf(r)}>
               <button
                 type="button"
                 class="recent"

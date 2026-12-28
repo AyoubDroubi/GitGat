@@ -6,10 +6,10 @@
   import Icon from "../lib/components/Icon.svelte";
   import LicenceDialog from "../lib/components/LicenceDialog.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
-  import { copyPath } from "../lib/copy";
+  import { copyKey, copyPath, pathItems } from "../lib/copy";
   import { menuOn } from "../lib/menu";
   import { friendlyMessage } from "../lib/messages";
-  import { explorerItem, openItem } from "../lib/outside";
+  import { explorerItem, openFile, openItem } from "../lib/outside";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -244,6 +244,13 @@
     }
   }
 
+  function onNameKeydown(e: KeyboardEvent, path: string) {
+    const copy = copyKey(e);
+    if (!copy) return;
+    e.preventDefault();
+    copyPath(path, copy === "full");
+  }
+
   let main: HTMLElement | undefined = $state();
 
   $effect(() => {
@@ -255,8 +262,7 @@
           openItem(path),
           explorerItem(path),
           "line",
-          { label: "Copy path", run: () => copyPath(path) },
-          { label: "Copy full path", run: () => copyPath(path, true) },
+          ...pathItems(path),
         ],
       };
     });
@@ -296,7 +302,12 @@
           <span class={["state", needsLook(f) && "look"]} aria-hidden="true">
             <Icon name={f.state === "found" ? "check" : needsLook(f) ? "alert" : "file"} size={14} />
           </span>
-          <span class="text"><bdi class="mono" dir="ltr">{f.name}</bdi><span class="note">{note(f)}</span></span>
+          <span class="text">{#if f.state === "missing"}<bdi class="mono" dir="ltr">{f.name}</bdi>{:else}<button
+              type="button"
+              class="name"
+              title="Open {f.foundName ?? f.name}"
+              onclick={() => void openFile(f.foundName ?? f.name)}
+              onkeydown={(e) => onNameKeydown(e, f.foundName ?? f.name)}><bdi class="mono" dir="ltr">{f.name}</bdi></button>{/if}<span class="note">{note(f)}</span></span>
           {#if canCreate(f)}
             <button type="button" aria-label={`${verb(f)} ${f.name}`} disabled={busy} onclick={() => start(f)}>{verb(f)}…</button>
           {:else if f.id === "gitignore" && f.state === "found" && (view?.missingRules.length ?? 0) > 0}
@@ -519,6 +530,22 @@
     flex: none;
     display: grid;
     color: var(--fg-1);
+  }
+  .name {
+    justify-self: start;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+  .name:hover {
+    background: none;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .state.look {
     color: var(--warn-text);

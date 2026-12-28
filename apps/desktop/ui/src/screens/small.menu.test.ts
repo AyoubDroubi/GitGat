@@ -4,6 +4,7 @@ import { closeMenu } from "../lib/menu";
 import { MOCK_ROOT, mockCalls, resetMock } from "../lib/mock";
 import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
+import Changes from "./Changes.svelte";
 import History from "./History.svelte";
 import RepoFiles from "./RepoFiles.svelte";
 import Repositories from "./Repositories.svelte";
@@ -51,15 +52,36 @@ describe("a recent repository", () => {
   });
 });
 
+describe("a recent repository on the empty Changes screen", () => {
+  it("has the same menu and key", async () => {
+    repo.close();
+    await repo.loadRecents();
+    const { getByText } = render(Changes);
+    const first = repo.recents.find((r) => r.exists)!;
+    const button = getByText(first.name).closest("button")!;
+    await fireEvent.contextMenu(button);
+    expect(labels()).toEqual(["Open", "—", "Copy full path", "—", "Remove from recents"]);
+    closeMenu(false);
+    await fireEvent.keyDown(button, { key: "c", code: "KeyC", ctrlKey: true });
+    expect(writeText).toHaveBeenLastCalledWith(first.path);
+  });
+});
+
 describe("a row of Repository files", () => {
   it("has a menu only when the file is there", async () => {
     const { findByText } = render(RepoFiles);
     const readme = await findByText("README.md", { selector: "li bdi" });
     await fireEvent.contextMenu(readme);
     expect(labels()).toEqual(["Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
-    // The row itself cannot have the focus, so no key works there.
-    expect(items().every((e) => !e.textContent!.includes("Ctrl"))).toBe(true);
     closeMenu(false);
+    const name = readme.closest("button")!;
+    await fireEvent.keyDown(name, { key: "c", code: "KeyC", ctrlKey: true });
+    expect(writeText).toHaveBeenLastCalledWith("README.md");
+    await fireEvent.keyDown(name, { key: "F10", shiftKey: true });
+    expect(labels()).toContain("Show in Explorer");
+    closeMenu(false);
+    await fireEvent.click(name);
+    await waitFor(() => expect(mockCalls).toContainEqual(expect.objectContaining({ command: "open_file", args: { path: "README.md" } })));
     await fireEvent.contextMenu(await findByText(".gitignore", { selector: "li bdi" }));
     expect(labels()).toEqual([]);
   });
