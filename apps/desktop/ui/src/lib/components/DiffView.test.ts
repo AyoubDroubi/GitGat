@@ -1,7 +1,7 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
-import type { FileDiff } from "../types";
-import DiffView from "./DiffView.svelte";
+import type { DiffLine, FileDiff } from "../types";
+import DiffView, { type LineWork } from "./DiffView.svelte";
 
 const textDiff: FileDiff = {
   path: "Config/DefaultEngine.ini",
@@ -102,5 +102,77 @@ describe("DiffView focus", () => {
     const { component, container } = render(DiffView, { diff: textDiff });
     (component as unknown as { focusBody(): void }).focusBody();
     expect(document.activeElement).toBe(container.querySelector("[aria-label='Diff lines']"));
+  });
+});
+
+describe("DiffView, single lines", () => {
+  const kind = textDiff.kind as Extract<FileDiff["kind"], { type: "text" }>;
+  const second = {
+    header: "@@ -30,1 +31,1 @@",
+    oldStart: 30,
+    newStart: 31,
+    lines: [
+      { kind: "deleted" as const, oldNo: 30, newNo: null, text: "a" },
+      { kind: "added" as const, oldNo: null, newNo: 31, text: "b" },
+    ],
+  };
+  const show = (work: Partial<LineWork> = {}, truncated = false) => {
+    const run = vi.fn();
+    const view = render(DiffView, {
+      diff: { ...textDiff, kind: { ...kind, truncated, hunks: [...kind.hunks, second] } },
+      lineWork: { staged: false, disabled: false, run, ...work },
+    });
+    return { ...view, run, lines: view.getByRole("region", { name: "Diff lines" }) };
+  };
+  const texts = (run: ReturnType<typeof vi.fn>) => run.mock.calls.map(([to, lines, what]) => [to, lines.map((l: DiffLine) => l.text), what]);
+
+  it("stages one block, and asks for no line of the others", async () => {
+    const { run, getAllByRole } = show();
+    await fireEvent.click(getAllByRole("button", { name: "Stage block" })[1]);
+    expect(texts(run)).toEqual([["stage", ["a", "b"], "block"]]);
+  });
+
+  it("chooses lines by their number, and with Shift all between", async () => {
+    const { run, getByRole } = show();
+    await fireEvent.click(getByRole("button", { name: "Choose deleted line 13" }));
+    await fireEvent.click(getByRole("button", { name: "Choose added line 14" }), { shiftKey: true });
+    await fireEvent.click(getByRole("button", { name: "Choose added line 13" }));
+    await fireEvent.click(getByRole("button", { name: "Discard 2 lines…" }));
+    expect(texts(run)).toEqual([
+      ["discard", ["r.Lumen.HardwareRayTracing=False", "r.Lumen.TraceMeshSDFs=1"], "2 lines"],
+    ]);
+  });
+
+  it("works with the keys", async () => {
+    const { run, lines } = show();
+    const press = (key: string) => fireEvent.keyDown(lines, { key });
+    await press("ArrowDown");
+    await press("ArrowDown");
+    await press("s");
+    await press("ArrowUp");
+    await press("Enter");
+    await press("ArrowDown");
+    await press(" ");
+    // Out of the lines, but not out of the diff.
+    expect(await press("Escape")).toBe(false);
+    expect(await press("Escape")).toBe(true);
+    await press("s");
+    expect(texts(run)).toEqual([
+      ["stage", ["a", "b"], "block"],
+      ["stage", ["r.Lumen.HardwareRayTracing=True"], "1 line"],
+    ]);
+  });
+
+  it("only unstages on the staged side", () => {
+    const { queryByRole, getAllByRole } = show({ staged: true });
+    expect(getAllByRole("button", { name: "Unstage block" })).toHaveLength(2);
+    expect(queryByRole("button", { name: /Discard/ })).toBeNull();
+  });
+
+  it("offers nothing for a block that was cut, nor for a file that goes as a whole", async () => {
+    const { getAllByRole, rerender, queryByRole } = show({}, true);
+    expect(getAllByRole("button", { name: "Stage block" })).toHaveLength(1);
+    await rerender({ lineWork: null });
+    expect(queryByRole("button", { name: /^(Stage|Choose)/ })).toBeNull();
   });
 });

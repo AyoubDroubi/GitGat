@@ -1,18 +1,27 @@
 <script module lang="ts">
-  import type { DiffLine, Hunk } from "../types";
+  import type { DiffLine, Hunk, LinesTo } from "../types";
 
   export type DiffMode = "unified" | "split";
 
-  export type UnifiedRow = { t: "hunk"; header: string } | { t: "line"; line: DiffLine };
+  /** What can be done with single lines of the diff. */
+  export interface LineWork {
+    staged: boolean;
+    disabled: boolean;
+    run: (to: LinesTo, lines: DiffLine[], what: string) => void;
+  }
+
+  const isChange = (line: DiffLine) => line.kind === "added" || line.kind === "deleted";
+
+  export type UnifiedRow = { t: "hunk"; header: string; hunk: Hunk } | { t: "line"; line: DiffLine };
   export type SplitRow =
-    | { t: "hunk"; header: string }
+    | { t: "hunk"; header: string; hunk: Hunk }
     | { t: "pair"; left: DiffLine | null; right: DiffLine | null; changed: boolean }
     | { t: "note"; line: DiffLine };
 
   export function unifiedRows(hunks: Hunk[]): UnifiedRow[] {
     const out: UnifiedRow[] = [];
     for (const h of hunks) {
-      out.push({ t: "hunk", header: h.header });
+      out.push({ t: "hunk", header: h.header, hunk: h });
       for (const line of h.lines) out.push({ t: "line", line });
     }
     return out;
@@ -22,7 +31,7 @@
   export function splitRows(hunks: Hunk[]): SplitRow[] {
     const out: SplitRow[] = [];
     for (const h of hunks) {
-      out.push({ t: "hunk", header: h.header });
+      out.push({ t: "hunk", header: h.header, hunk: h });
       let deleted: DiffLine[] = [];
       let added: DiffLine[] = [];
       const flush = () => {
@@ -54,7 +63,8 @@
 </script>
 
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
+  import { letterOf } from "../keys";
   import { formatBytes, splitPath } from "../format";
   import type { FileDiff } from "../types";
   import Icon from "./Icon.svelte";
@@ -72,6 +82,7 @@
     actions,
     notice,
     instead,
+    lineWork = null,
   }: {
     diff: FileDiff | null;
     /** Header path while no diff is loaded yet. */
@@ -89,6 +100,8 @@
     notice?: Snippet;
     /** Shown where the diff would be, for a file that has none. */
     instead?: Snippet;
+    /** `null`: this file goes as a whole. */
+    lineWork?: LineWork | null;
   } = $props();
 
   const ROW = 22;
@@ -100,7 +113,83 @@
   const unified = $derived(text ? unifiedRows(text.hunks) : []);
   const split = $derived(text && mode === "split" ? splitRows(text.hunks) : []);
 
-  let list: { focus(): void } | undefined = $state();
+  /** A block that was cut has lines that nobody saw. */
+  const blocks = $derived(text && lineWork ? (text.truncated ? text.hunks.slice(0, -1) : text.hunks) : []);
+  const changesOf = (hunk: Hunk) => hunk.lines.filter(isChange);
+  const choosable = $derived(new Set(blocks.flatMap(changesOf)));
+
+  let chosen = $state.raw<ReadonlySet<DiffLine>>(new Set());
+  /** Where Shift+click starts, and where the keys are: a block, or a line in it. */
+  let at = $state.raw<{ hunk: Hunk; line: DiffLine | null } | null>(null);
+
+  // Another diff has other lines, also when they look the same.
+  $effect(() => {
+    void diff;
+    untrack(() => {
+      chosen = new Set();
+      at = null;
+    });
+  });
+
+  const chosenIn = (hunk: Hunk) => changesOf(hunk).filter((line) => chosen.has(line));
+
+  function choose(hunk: Hunk, line: DiffLine, range: boolean) {
+    const next = new Set(chosen);
+    const all = changesOf(hunk);
+    if (range && at?.hunk === hunk && at.line) {
+      const [from, to] = [all.indexOf(at.line), all.indexOf(line)].sort((a, b) => a - b);
+      for (const l of all.slice(from, to + 1)) next.add(l);
+    } else if (!next.delete(line)) next.add(line);
+    chosen = next;
+    at = { hunk, line };
+  }
+
+  /** The chosen lines of a block, or all of it. */
+  function run(to: LinesTo, hunk: Hunk) {
+    if (!lineWork || lineWork.disabled) return;
+    const some = chosenIn(hunk);
+    lineWork.run(to, some.length > 0 ? some : changesOf(hunk), some.length > 0 ? count(some.length) : "block");
+  }
+
+  const count = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
+  const what = (hunk: Hunk) => (chosenIn(hunk).length > 0 ? count(chosenIn(hunk).length) : "block");
+  const hunkOf = (line: DiffLine) => blocks.find((h) => h.lines.includes(line));
+
+  /** Up and Down go from block to block, after Enter from line to line. */
+  function onLinesKeydown(e: KeyboardEvent) {
+    if (!lineWork || blocks.length === 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target instanceof HTMLButtonElement && (e.key === "Enter" || e.key === " ")) return;
+    const hunk = at?.hunk ?? null;
+    const line = at?.line ?? null;
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (step !== 0) {
+      if (hunk && line) {
+        const all = changesOf(hunk);
+        at = { hunk, line: all[all.indexOf(line) + step] ?? line };
+      } else {
+        const next = hunk ? blocks.indexOf(hunk) + step : step > 0 ? 0 : blocks.length - 1;
+        at = { hunk: blocks[Math.min(blocks.length - 1, Math.max(0, next))], line: null };
+      }
+      showAt();
+    } else if (e.key === "Enter" && hunk && !line) at = { hunk, line: changesOf(hunk)[0] ?? null };
+    else if (e.key === " " && hunk && line) choose(hunk, line, false);
+    else if (e.key === "Escape" && line && hunk) at = { hunk, line: null };
+    else if (letterOf(e) === "s" && !e.shiftKey && hunk) run(lineWork.staged ? "unstage" : "stage", hunk);
+    else return;
+    e.preventDefault();
+  }
+
+  function showAt() {
+    if (!at) return;
+    const { hunk, line } = at;
+    const index =
+      mode === "unified"
+        ? unified.findIndex((r) => (r.t === "hunk" ? !line && r.hunk === hunk : r.line === line))
+        : split.findIndex((r) => (r.t === "hunk" ? !line && r.hunk === hunk : r.t === "pair" && line !== null && (r.left === line || r.right === line)));
+    if (index >= 0) list?.scrollToIndex(index);
+  }
+
+  let list: { focus(): void; scrollToIndex(index: number): void } | undefined = $state();
   let body: HTMLDivElement | undefined = $state();
 
   /**
@@ -119,6 +208,43 @@
   const marker = (kind: DiffLine["kind"]) =>
     kind === "added" ? "+" : kind === "deleted" ? "−" : kind === "noNewline" ? "" : " ";
 </script>
+
+{#snippet block(hunk: Hunk)}
+  <div class={["hunk", at?.hunk === hunk && !at.line && "here"]}>
+    <span>{hunk.header}</span>
+    {#if lineWork && blocks.includes(hunk)}
+      <span class="block-actions">
+        {#if lineWork.staged}
+          <button type="button" tabindex="-1" disabled={lineWork.disabled} onclick={() => run("unstage", hunk)}>Unstage {what(hunk)}</button>
+        {:else}
+          <button type="button" tabindex="-1" disabled={lineWork.disabled} onclick={() => run("stage", hunk)}>Stage {what(hunk)}</button>
+          <button type="button" tabindex="-1" class="danger" disabled={lineWork.disabled} onclick={() => run("discard", hunk)}
+            >Discard {what(hunk)}…</button
+          >
+        {/if}
+      </span>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet number(line: DiffLine | null, side: "old" | "new")}
+  {@const no = side === "old" ? line?.oldNo : line?.newNo}
+  {#if line && choosable.has(line) && no != null}
+    <button
+      type="button"
+      tabindex="-1"
+      class={["num", side]}
+      aria-pressed={chosen.has(line)}
+      aria-label={`Choose ${line.kind} line ${no}`}
+      onclick={(e) => {
+        const hunk = hunkOf(line);
+        if (hunk) choose(hunk, line, e.shiftKey);
+      }}>{no}</button
+    >
+  {:else}
+    <span class={["num", side]}>{no ?? ""}</span>
+  {/if}
+{/snippet}
 
 <header class="bar">
   {#if parts}
@@ -187,7 +313,9 @@
     {#if text.hunks.length === 0}
       <p class="placeholder" tabindex="-1" data-focus-target>No line changes (mode, rename or empty file).</p>
     {:else}
-      <div class="lines">
+      <!-- The keys of the lines in it, which has the focus. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="lines" onkeydown={onLinesKeydown}>
         {#if mode === "unified"}
           <VirtualList
             bind:this={list}
@@ -200,11 +328,11 @@
           >
             {#snippet row(r: UnifiedRow)}
               {#if r.t === "hunk"}
-                <div class="hunk">{r.header}</div>
+                {@render block(r.hunk)}
               {:else}
-                <div class={["line", r.line.kind]}>
-                  <span class="num old">{r.line.oldNo ?? ""}</span>
-                  <span class="num new">{r.line.newNo ?? ""}</span>
+                <div class={["line", r.line.kind, chosen.has(r.line) && "picked", at?.line === r.line && "here"]}>
+                  {@render number(r.line, "old")}
+                  {@render number(r.line, "new")}
                   <span class="mark" aria-hidden="true">{marker(r.line.kind)}</span>
                   <span class="code">{r.line.text}</span>
                 </div>
@@ -222,18 +350,18 @@
           >
             {#snippet row(r: SplitRow)}
               {#if r.t === "hunk"}
-                <div class="hunk">{r.header}</div>
+                {@render block(r.hunk)}
               {:else if r.t === "note"}
                 <div class="line noNewline"><span class="code">{r.line.text}</span></div>
               {:else}
                 <div class={["pair", r.changed && "changed"]}>
-                  <div class={["half", "left", r.left?.kind ?? "empty"]}>
-                    <span class="num old">{r.left?.oldNo ?? ""}</span>
+                  <div class={["half", "left", r.left?.kind ?? "empty", r.left && chosen.has(r.left) && "picked", r.left && at?.line === r.left && "here"]}>
+                    {@render number(r.left, "old")}
                     <span class="mark" aria-hidden="true">{r.left ? marker(r.left.kind) : ""}</span>
                     <span class="code">{r.left?.text ?? ""}</span>
                   </div>
-                  <div class={["half", "right", r.right?.kind ?? "empty"]}>
-                    <span class="num new">{r.right?.newNo ?? ""}</span>
+                  <div class={["half", "right", r.right?.kind ?? "empty", r.right && chosen.has(r.right) && "picked", r.right && at?.line === r.right && "here"]}>
+                    {@render number(r.right, "new")}
                     <span class="mark" aria-hidden="true">{r.right ? marker(r.right.kind) : ""}</span>
                     <span class="code">{r.right?.text ?? ""}</span>
                   </div>
@@ -334,9 +462,45 @@
     line-height: 22px;
   }
   .hunk {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 100%;
     color: var(--fg-2);
     padding: 0 20px;
     white-space: pre;
+  }
+  .block-actions {
+    display: flex;
+    gap: 6px;
+    font-family: var(--font-ui);
+  }
+  .block-actions button {
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-xs);
+    padding: 0 8px;
+    color: var(--fg-0);
+    font-size: var(--fs-xs);
+    line-height: 18px;
+  }
+  .block-actions .danger {
+    color: var(--err);
+  }
+  button.num {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .picked {
+    box-shadow: inset 4px 0 0 var(--volt-text);
+  }
+  .here {
+    outline: 1px solid var(--volt-text);
+    outline-offset: -1px;
   }
   .line {
     display: flex;

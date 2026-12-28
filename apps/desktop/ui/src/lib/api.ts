@@ -39,6 +39,8 @@ import type {
   ToolVersions,
   TypedMessage,
   CommitHelp,
+  DiffLine,
+  LinesTo,
   MergeVersions,
   Kept,
   KeptCommit,
@@ -151,6 +153,9 @@ export const undoStage = (files: Replaced[]) => callRepo<string[]>("undo_stage",
 export const stageAll = (paths: string[]) => callRepo<LeftOut>("stage_all", { paths });
 export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths", { paths });
 export const discardPaths = (paths: string[]) => callRepo<DiscardResult>("discard_paths", { paths });
+/** Lines as the diff showed them. Refused when one of them is not there any more. */
+export const changeLines = (path: string, to: LinesTo, lines: DiffLine[]) =>
+  callRepo<DiscardResult>("change_lines", { path, to, lines });
 /** Returns the files that changed since, which are left as they are. */
 export const undoDiscard = (id: string) => callRepo<string[]>("undo_discard", { id });
 export const revertPreview = (id: string) => callRepo<RevertView>("revert_preview", { id });

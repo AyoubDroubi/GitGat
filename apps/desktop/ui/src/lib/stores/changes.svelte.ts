@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { shortId } from "../format";
-import type { AffectedFile, ChangeEntry, FileDiff, IgnoreRule, IgnoreTarget, Replaced, Side, StatusView, Suspect } from "../types";
+import type { AffectedFile, ChangeEntry, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
 import { drafts } from "./drafts.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
@@ -539,6 +539,15 @@ class ChangesStore {
         const files = discarded.files === 1 ? "file" : "files";
         this.offerUndo(`Discarded ${discarded.files.toLocaleString("en")} ${files}.`, discarded.id);
       }
+    });
+  }
+
+  /** Does it with single lines of the open diff. */
+  changeLines(path: string, to: LinesTo, lines: DiffLine[]): Promise<void> {
+    return this.mutate(async () => {
+      const { discarded, failed } = await api.changeLines(path, to, $state.snapshot(lines));
+      if (failed) toasts.error(failed);
+      if (discarded) this.offerUndo(`Discarded ${lines.length} ${lines.length === 1 ? "line" : "lines"}.`, discarded.id);
     });
   }
 

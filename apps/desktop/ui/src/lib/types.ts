@@ -186,6 +186,8 @@ export interface DiffLine {
   text: string;
 }
 
+export type LinesTo = "stage" | "unstage" | "discard";
+
 export interface Hunk {
   header: string;
   oldStart: number;

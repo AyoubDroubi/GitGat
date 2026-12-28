@@ -16,6 +16,7 @@ import type {
   ChangeEntry,
   CommitFile,
   CommitFiles,
+  DiffLine,
   FileDiff,
   HeadView,
   HistoryPage,
@@ -827,6 +828,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     for (const e of targets) e.unstaged = null;
     r.entries = r.entries.filter((e) => e.staged || e.unstaged);
     return { discarded: targets.length > 0 ? { id, files: targets.length } : null, failed: null };
+  },
+
+  change_lines(args) {
+    const r = repoOrFail();
+    const entry = r.entries.find((e) => e.path === str(args, "path"));
+    if (!entry) fail("diff_changed", "the file changed in the meantime, look at it again");
+    const lines = args!.lines as DiffLine[];
+    if (args!.to !== "discard") return { discarded: null, failed: null };
+    const id = String(++discards);
+    thrownAway.set(id, [{ ...entry }]);
+    return { discarded: lines.length > 0 ? { id, files: 1 } : null, failed: null };
   },
 
   undo_discard(args) {

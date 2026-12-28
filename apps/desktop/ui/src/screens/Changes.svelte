@@ -3,7 +3,7 @@
   import { tick, untrack } from "svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
   import { Draft, drafts } from "../lib/stores/drafts.svelte";
-  import DiffView from "../lib/components/DiffView.svelte";
+  import DiffView, { type LineWork } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import FileRow from "../lib/components/FileRow.svelte";
@@ -31,7 +31,7 @@
   import type { Selection } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { view } from "../lib/view.svelte";
-  import type { AffectedFile, ChangeEntry, IgnoreTarget, Side } from "../lib/types";
+  import type { AffectedFile, ChangeEntry, DiffLine, IgnoreTarget, Side } from "../lib/types";
 
   type Item =
     | { t: "header"; side: Side; label: string; count: number; total: number }
@@ -455,6 +455,42 @@
     cancelButton?.focus();
   }
 
+  /** Lines that were asked to go, and how the buttons called them. */
+  let linesToDiscard = $state.raw<{ path: string; lines: DiffLine[]; what: string } | null>(null);
+  let linesDialog: HTMLDialogElement | undefined = $state();
+  let keepLines: HTMLButtonElement | undefined = $state();
+
+  /** Only a changed text file that both sides have can go line by line. */
+  const lineWork = $derived.by((): LineWork | null => {
+    const sel = changes.selected;
+    const entry = selectedEntry;
+    if (!sel || !entry || entry.conflicted || changes.leftOver.has(sel.path)) return null;
+    if ((sel.side === "staged" ? entry.staged : entry.unstaged) !== "M") return null;
+    const { path } = sel;
+    return {
+      staged: sel.side === "staged",
+      disabled: changes.busy || changes.gitLocked || changes.diffLoading,
+      run: (to, lines, what) => {
+        if (to === "discard") void askLines(path, lines, what);
+        else void changes.changeLines(path, to, lines);
+      },
+    };
+  });
+
+  async function askLines(path: string, lines: DiffLine[], what: string) {
+    linesToDiscard = { path, lines, what };
+    await tick();
+    if (!linesDialog) return;
+    show(linesDialog);
+    keepLines?.focus();
+  }
+
+  function discardLines() {
+    const asked = linesToDiscard;
+    hide(linesDialog);
+    if (asked) void changes.changeLines(asked.path, "discard", asked.lines);
+  }
+
   const closeDialog = () => hide(dialog);
 
   // A question asked about one repository must not be answered for another.
@@ -810,6 +846,7 @@
             failed={changes.diffFailed}
             onretry={() => void changes.loadDiff(false)}
             instead={selectedEntry?.conflicted ? conflict : undefined}
+            {lineWork}
           >
             {#snippet actions()}
               {#if merge && selectedEntry && merge.solved.includes(selectedEntry.path)}
@@ -944,6 +981,16 @@
       <button type="button" class="action danger-solid" onclick={() => void confirmDiscard()}>
         {restoring ? "Restore" : "Discard"} {discardTargets.length === 1 ? "file" : `${discardTargets.length} files`}
       </button>
+    </div>
+  </dialog>
+
+  <dialog bind:this={linesDialog} class="confirm" aria-labelledby="lines-title" onclose={() => (linesToDiscard = null)}>
+    <h2 id="lines-title">Discard {linesToDiscard?.what === "block" ? "this block" : linesToDiscard?.what}?</h2>
+    <p>These lines go back to what Git has, only in the folder. Undo brings your edits back.</p>
+    <ul><li><bdi class="mono" dir="ltr">{linesToDiscard?.path}</bdi></li></ul>
+    <div class="dialog-actions">
+      <button type="button" class="action" bind:this={keepLines} onclick={() => hide(linesDialog)}>Cancel</button>
+      <button type="button" class="action danger-solid" onclick={discardLines}>Discard {linesToDiscard?.what}</button>
     </div>
   </dialog>
 
