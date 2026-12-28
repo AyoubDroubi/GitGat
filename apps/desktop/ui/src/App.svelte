@@ -2,9 +2,10 @@
   import { onMount } from "svelte";
   import * as api from "./lib/api";
   import CombineDialog from "./lib/components/CombineDialog.svelte";
+  import KeysDialog, { keysDialog } from "./lib/components/KeysDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
-  import { route } from "./lib/route.svelte";
+  import { route, routes } from "./lib/route.svelte";
   import { changes } from "./lib/stores/changes.svelte";
   import { repo } from "./lib/stores/repo.svelte";
   import { watchExternalChanges } from "./lib/stores/sync.svelte";
@@ -26,9 +27,20 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key !== "F5") return;
+    const typing = e.target instanceof Element && e.target.closest("input, textarea");
+    if (e.key === "F5") {
+      if (repo.summary) changes.scheduleRefresh();
+    } else if (document.querySelector("dialog[open]")) {
+      // A question waits for its answer first.
+      return;
+    } else if (e.key === "F1" || ((e.key === "?" || e.key === "؟") && !typing)) {
+      keysDialog.open = true;
+    } else if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      const to = routes[Number(/^Digit([1-9])$/.exec(e.code)?.[1]) - 1];
+      if (!to) return;
+      route.go(to);
+    } else return;
     e.preventDefault();
-    if (repo.summary) changes.scheduleRefresh();
   }
 
   /** Tells two windows apart, also in the taskbar and Alt+Tab. */
@@ -101,6 +113,7 @@
   </main>
 </div>
 <CombineDialog />
+<KeysDialog />
 <Toast />
 {/if}
 

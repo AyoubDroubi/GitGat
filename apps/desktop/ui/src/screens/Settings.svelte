@@ -3,6 +3,7 @@
   import * as api from "../lib/api";
   import { isRefused, toApiError } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
+  import { keysDialog } from "../lib/components/KeysDialog.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
   import { theme } from "../lib/theme.svelte";
@@ -162,6 +163,10 @@
             </label>
           {/each}
         </div>
+      </div>
+      <div class="item">
+        <span class="item-label">Keys</span>
+        <button type="button" class="btn" onclick={() => (keysDialog.open = true)}>Keyboard shortcuts</button>
       </div>
     </section>
 
