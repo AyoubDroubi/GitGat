@@ -15,7 +15,7 @@ describe("CommitBox", () => {
 
   it("uses the exact label for one file", () => {
     const { getByRole } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: vi.fn() });
-    expect(getByRole("button", { name: /^Commit/ }).textContent?.trim()).toBe("Commit 1 file to main");
+    expect(getByRole("button", { name: "Commit 1 file to main" })).toBeTruthy();
   });
 
   it("uses the exact label for several files", () => {
@@ -24,9 +24,7 @@ describe("CommitBox", () => {
       branch: "feature/hero-level",
       oncommit: vi.fn(),
     });
-    expect(getByRole("button", { name: /^Commit/ }).textContent?.trim()).toBe(
-      "Commit 2 files to feature/hero-level",
-    );
+    expect(getByRole("button", { name: "Commit 2 files to feature/hero-level" }).querySelector("kbd")?.textContent).toBe("Ctrl Enter");
   });
 
   it("is disabled while the summary is empty", () => {
@@ -42,6 +40,32 @@ describe("CommitBox", () => {
     await fireEvent.input(getByLabelText("Description"), { target: { value: "lighting pass" } });
     await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
     expect(oncommit).toHaveBeenCalledWith("feat(level): hero door\n\nlighting pass");
+  });
+
+  describe("Enter in Summary", () => {
+    async function typed() {
+      const oncommit = vi.fn().mockResolvedValue(true);
+      const { getByLabelText } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit });
+      const summary = getByLabelText("Summary");
+      summary.focus();
+      await fireEvent.input(summary, { target: { value: "half a sen" } });
+      return { oncommit, summary, description: getByLabelText("Description") };
+    }
+
+    it("goes to Description and commits nothing", async () => {
+      const { oncommit, summary, description } = await typed();
+      // A browser submits the form unless the key press was taken.
+      expect(await fireEvent.keyDown(summary, { key: "Enter" })).toBe(false);
+      expect(document.activeElement).toBe(description);
+      expect(oncommit).not.toHaveBeenCalled();
+    });
+
+    it("only ends the word while an input method is composing it", async () => {
+      const { oncommit, summary } = await typed();
+      await fireEvent.keyDown(summary, { key: "Enter", isComposing: true });
+      expect(document.activeElement).toBe(summary);
+      expect(oncommit).not.toHaveBeenCalled();
+    });
   });
 
   it("Ctrl+Enter does nothing with nothing staged", async () => {

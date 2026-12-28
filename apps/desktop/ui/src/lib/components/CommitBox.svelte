@@ -26,6 +26,7 @@
   } = $props();
 
   let summaryInput: HTMLInputElement | undefined = $state();
+  let descriptionInput: HTMLTextAreaElement | undefined = $state();
 
   const canCommit = $derived(stagedCount > 0 && draft.summary.trim().length > 0 && !busy && !blocked);
   const label = $derived(commitLabel(stagedCount, branch));
@@ -42,6 +43,14 @@
     const message = body ? `${sent.summary.trim()}\n\n${body}` : sent.summary.trim();
     const ok = await oncommit(message);
     if (ok) sent.clear();
+  }
+
+  /** Enter would submit the form: a commit after half a sentence, with no way back. */
+  function onSummaryKeydown(e: KeyboardEvent) {
+    // With isComposing the key only ends the word of an input method.
+    if (e.key !== "Enter" || e.isComposing || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    descriptionInput?.focus();
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
@@ -71,6 +80,7 @@
     <input
       bind:this={summaryInput}
       bind:value={draft.summary}
+      onkeydown={onSummaryKeydown}
       dir="auto"
       required
       autocomplete="off"
@@ -80,11 +90,12 @@
   </label>
   <label class="field">
     <span class="field-label">Description</span>
-    <textarea bind:value={draft.description} dir="auto" rows="2" placeholder="Optional"></textarea>
+    <textarea bind:this={descriptionInput} bind:value={draft.description} dir="auto" rows="2" placeholder="Optional"></textarea>
   </label>
   {@render status?.()}
-  <button type="submit" class="commit" disabled={!canCommit} title={blocked ?? "Ctrl+Enter"}>
+  <button type="submit" class="commit" disabled={!canCommit} title={blocked}>
     {busy ? "Committing…" : label}
+    {#if !busy}<kbd aria-hidden="true">Ctrl Enter</kbd>{/if}
   </button>
 </form>
 
@@ -139,6 +150,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .commit kbd {
+    margin-inline-start: 6px;
+    font-family: var(--font-ui);
+    font-size: var(--fs-xs);
+    font-weight: 500;
   }
   .commit:hover:not(:disabled) {
     filter: brightness(1.07);
