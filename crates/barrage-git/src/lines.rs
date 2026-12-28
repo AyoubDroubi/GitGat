@@ -108,8 +108,9 @@ fn rebuild(
     // First compare, and learn whether the folder has `\r\n` where git has `\n`.
     let mut converted = false;
     for (old, new, lines) in &blocks {
-        let mut at = if back { *new } else { *old };
-        for raw in lines.iter().filter(|raw| raw.line.kind != coming) {
+        let start = if back { *new } else { *old };
+        let there = lines.iter().filter(|raw| raw.line.kind != coming);
+        for (at, raw) in (start..).zip(there) {
             let there = base.get(at).ok_or_else(changed)?;
             if without_end(there) != without_end(raw.bytes) {
                 return Err(changed());
@@ -117,7 +118,6 @@ fn rebuild(
             converted |= there.ends_with(b"\r\n")
                 && raw.bytes.ends_with(b"\n")
                 && !raw.bytes.ends_with(b"\r\n");
-            at += 1;
         }
     }
     let end: &[u8] = if converted { b"\r\n" } else { b"\n" };
