@@ -11,7 +11,7 @@ describe("Toast", () => {
     toasts.error({ kind: "dirty_worktree", message: "Commit or discard your changes first" });
     const { getByText, getByRole, queryByText } = render(Toast);
     expect(getByText("Commit or discard your changes first")).toBeTruthy();
-    await fireEvent.click(getByRole("button", { name: "Dismiss" }));
+    await fireEvent.click(getByRole("button", { name: "Close" }));
     expect(queryByText("Commit or discard your changes first")).toBeNull();
   });
 
@@ -19,6 +19,24 @@ describe("Toast", () => {
     toasts.error({ kind: "dirty_worktree", message: "Readable text" });
     const { container } = render(Toast);
     expect(container.textContent).not.toContain("dirty_worktree");
+  });
+});
+
+describe("a full stack of messages", () => {
+  beforeEach(() => toasts.clear());
+
+  it("lets short messages go before an error that nobody has closed", () => {
+    toasts.error({ kind: "process", message: "The push failed" });
+    for (let i = 1; i <= 5; i++) toasts.info(`Path ${i} copied`);
+    const shown = toasts.items.map((t) => t.message);
+    expect(shown).toContain("The push failed");
+    expect(shown).toContain("Path 5 copied");
+    expect(shown).toHaveLength(4);
+  });
+
+  it("drops the oldest when all are errors", () => {
+    for (let i = 1; i <= 5; i++) toasts.error({ kind: "process", message: `Error ${i}` });
+    expect(toasts.items.map((t) => t.message)).toEqual(["Error 2", "Error 3", "Error 4", "Error 5"]);
   });
 });
 
@@ -105,7 +123,7 @@ describe("how long a message stays", () => {
   it("the time stops while a button in it has the focus, also when the pointer leaves", async () => {
     toasts.success("Pushed");
     const { container, getByRole } = render(Toast);
-    const close = getByRole("button", { name: "Dismiss" });
+    const close = getByRole("button", { name: "Close" });
     await fireEvent.focusIn(close);
     await fireEvent.pointerEnter(container.querySelector(".toast")!);
     await fireEvent.pointerLeave(container.querySelector(".toast")!);

@@ -182,8 +182,11 @@ class ToastStore {
 
   private push(tone: ToastTone, message: string, stays = false): number {
     const id = this.next++;
-    // Keep the newest few; an error storm must not fill the screen.
-    for (const old of this.items.slice(0, -3)) this.dismiss(old.id);
+    // Keep the newest few; an error storm must not fill the screen. An error
+    // goes only when there is nothing else to let go.
+    while (this.items.length > 3) {
+      this.dismiss((this.items.find((t) => t.tone !== "error") ?? this.items[0]).id);
+    }
     this.items = [...this.items, { id, tone, message, toChanges: stays }];
     if (tone !== "error") this.live(id, LIFETIME_MS[tone]);
     return id;

@@ -34,7 +34,7 @@
           <button type="button" class="action" onclick={() => route.go("changes")}>Open Changes</button>
         {/if}
       </div>
-      <button type="button" class="close" aria-label="Dismiss" onclick={() => toasts.dismiss(t.id)}>
+      <button type="button" class="close" aria-label="Close" onclick={() => toasts.dismiss(t.id)}>
         <Icon name="close" size={12} />
       </button>
     </div>

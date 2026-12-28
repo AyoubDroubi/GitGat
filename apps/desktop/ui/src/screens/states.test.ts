@@ -296,7 +296,7 @@ describe("long errors", () => {
       expect(text(items[3])).toBe("and 11 more");
       expect(text(container)).toContain("Close that program, then restore the 14 files in Changes.");
       expect(container.textContent).not.toContain("`");
-      await fireEvent.click(getByRole("button", { name: "Dismiss" }));
+      await fireEvent.click(getByRole("button", { name: "Close" }));
       expect(toasts.items).toHaveLength(0);
     } finally {
       vi.useRealTimers();
