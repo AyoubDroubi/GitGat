@@ -29,6 +29,8 @@
 
   /** People without Visual Studio need the built files of the project. */
   const isPrograms = (rule: string) => rule.endsWith("/Binaries/");
+  /** It hides nothing: it takes something out of the rules before it. */
+  const keeps = (rule: string) => rule.startsWith("!");
   const inOrder = $derived(shown.filter((r) => chosen.includes(r)));
 
   $effect(() => {
@@ -39,7 +41,7 @@
         chosen = next.filter((r) => !isPrograms(r));
         hides = {};
         error = null;
-        void count(next);
+        void count(next.filter((r) => !keeps(r)));
       } else asked++;
       setOpen(dialog, next !== null);
     });
@@ -96,7 +98,11 @@
               <span>
                 <bdi class="mono" dir="ltr">{rule}</bdi>
                 <small>
-                  {hides[rule] === undefined ? "Counting…" : `Hides ${files(hides[rule])}.`}
+                  {#if keeps(rule)}
+                    Keeps this visible. Without it, the rules above it can hide it.
+                  {:else}
+                    {hides[rule] === undefined ? "Counting…" : `Hides ${files(hides[rule])}.`}
+                  {/if}
                   {#if isPrograms(rule)}People without Visual Studio then need the built files another way.{/if}
                 </small>
               </span>
