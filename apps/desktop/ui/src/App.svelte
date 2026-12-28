@@ -3,6 +3,7 @@
   import * as api from "./lib/api";
   import CombineDialog from "./lib/components/CombineDialog.svelte";
   import DropFolder from "./lib/components/DropFolder.svelte";
+  import StartRepoDialog from "./lib/components/StartRepoDialog.svelte";
   import KeysDialog, { keysDialog } from "./lib/components/KeysDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
@@ -129,6 +130,7 @@
 <CombineDialog />
 <KeysDialog />
 <DropFolder />
+<StartRepoDialog />
 <Toast />
 {/if}
 

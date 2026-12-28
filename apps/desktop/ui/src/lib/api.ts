@@ -57,6 +57,10 @@ import type {
   IgnoredFiles,
   RemovedRule,
   RuleCheck,
+  Startable,
+  CopiedRules,
+  FreshCopy,
+  RuleLines,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -317,6 +321,10 @@ export const undoRepoFile = (id: RepoFileId, text: string) => callRepo<null>("un
  */
 export const canUndoRepoFile = (id: RepoFileId, text: string, added: boolean) =>
   callRepo<boolean>("can_undo_repo_file", { id, text, added });
+/** Null where no repository can start: only an Unreal project without Git is offered one. */
+export const startable = (path: string) => call<Startable | null>("startable", { path });
+export const startRepo = (path: string, leaveOut: boolean, protect: boolean) =>
+  call<string[]>("start_repo", { path, leaveOut, protect });
 export const licenceText = (id: LicenceId, year: number, holder: string) =>
   call<string>("licence_text", { id, year, holder });
 /** Opens a text file or a picture in the person's own program for it. */
@@ -340,6 +348,10 @@ export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =
   callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const ignoredFiles = () => callRepo<IgnoredFiles>("ignored_files");
+export const freshCopy = () => callRepo<FreshCopy>("fresh_copy");
+export const rulesToCopy = (other: string) => callRepo<RuleLines>("rules_to_copy", { other });
+export const copyRules = (ignore: string[], attributes: string[]) => callRepo<CopiedRules>("copy_rules", { ignore, attributes });
+export const undoCopyRules = (copied: CopiedRules) => callRepo<null>("undo_copy_rules", { copied });
 export const checkRules = () => callRepo<RuleCheck>("check_rules");
 export const removeRule = (line: number, rule: string) => callRepo<RemovedRule>("remove_rule", { line, rule });
 export const undoRemoveRule = (removed: RemovedRule) => callRepo<null>("undo_remove_rule", { ...removed });

@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { route } from "../route.svelte";
-import type { BranchView, RecentEntry, RemovedRecent, RepoSummary } from "../types";
+import type { BranchView, RecentEntry, RemovedRecent, RepoSummary, Startable } from "../types";
 import { friendly, friendlyMessage } from "../messages";
 import { toasts } from "./toast.svelte";
 
@@ -42,6 +42,9 @@ class RepoStore {
     }
   }
 
+  /** The folder that the question "Start a repository here?" is about. */
+  startable = $state.raw<{ path: string; found: Startable } | null>(null);
+
   /** Opens `path`; true on success. Errors are shown as a toast unless `silent`. */
   async open(path: string, { silent = false }: { silent?: boolean } = {}): Promise<boolean> {
     const seq = ++this.openSeq;
@@ -63,7 +66,12 @@ class RepoStore {
       return true;
     } catch (e) {
       // Refused: an open that started later was faster, and its answer comes too.
-      if (seq === this.openSeq && !silent && !api.isRefused(e)) toasts.error(friendly(api.toApiError(e)));
+      if (seq !== this.openSeq || silent || api.isRefused(e)) return false;
+      const error = api.toApiError(e);
+      const found = error.kind === "not_a_repository" ? await api.startable(path).catch(() => null) : null;
+      if (seq !== this.openSeq) return false;
+      if (found) this.startable = { path, found };
+      else toasts.error(friendly(error));
       return false;
     } finally {
       if (seq === this.openSeq) this.opening = false;

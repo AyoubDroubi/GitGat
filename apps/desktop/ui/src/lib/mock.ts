@@ -24,6 +24,7 @@ import type {
   Unprotected,
   IgnoredFiles,
   RuleCheck,
+  Startable,
   RemovedRecent,
   Repair,
   CommitFiles,
@@ -482,6 +483,7 @@ export function resetMock(): void {
   unprotectedTypes = [];
   ignoredList = NOTHING_IGNORED;
   ruleCheck = NO_FAULTS;
+  projectsWithoutGit.clear();
   noIgnore = null;
   notArrived = notOnServer = [];
   merging = null;
@@ -599,6 +601,8 @@ function nameLeftOver(files: AffectedFile[]): string {
 
 /** Commands that have nothing to do with the open repository. */
 const NO_REPOSITORY = new Set([
+  "startable",
+  "start_repo",
   "open_repo",
   "start_warning",
   "recent_repos",
@@ -1642,6 +1646,48 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  startable(args) {
+    return projectsWithoutGit.get(str(args, "path")) ?? null;
+  },
+
+  start_repo(args) {
+    projectsWithoutGit.delete(str(args, "path"));
+    return [args.leaveOut && ".gitignore", args.protect && ".gitattributes"].filter(Boolean);
+  },
+
+  fresh_copy() {
+    repoOrFail();
+    return {
+      assets: ignoredList.rows.filter((r) => /\.(uasset|umap)$/.test(r.path)).map((r) => ({ path: r.example, source: ".gitignore", line: 12 })),
+      assetCount: ignoredList.assets,
+      plugins: ignoredList.rows.filter((r) => /\/Binaries\/$/.test(r.path)),
+    };
+  },
+
+  rules_to_copy() {
+    const there = repoFilesOf(repoOrFail()).texts;
+    return {
+      ignore: ["/Game/.vs/"].filter((l) => !there.gitignore?.includes(l)),
+      attributes: ["*.umap filter=lfs diff=lfs merge=lfs -text lockable"].filter((l) => !there.gitattributes?.includes(l)),
+    };
+  },
+
+  copy_rules(args) {
+    const texts = repoFilesOf(repoOrFail()).texts;
+    const add = (file: "gitignore" | "gitattributes", lines: string[]) => {
+      const text = lines.map((l) => `${l}\n`).join("");
+      const created = texts[file] === undefined;
+      texts[file] = (texts[file] ?? "") + text;
+      return { text, created };
+    };
+    return { ignore: add("gitignore", args.ignore as string[]), attributes: add("gitattributes", args.attributes as string[]) };
+  },
+
+  undo_copy_rules() {
+    repoOrFail();
+    return null;
+  },
+
   check_rules() {
     repoOrFail();
     return ruleCheck;
@@ -1801,6 +1847,7 @@ let warned: CommitWarning[] = [];
 let unprotectedTypes: Unprotected[] = [];
 const NOTHING_IGNORED: IgnoredFiles = { rows: [], rowCount: 0, files: 0, assets: 0 };
 let ignoredList = NOTHING_IGNORED;
+const projectsWithoutGit = new Map<string, Startable>();
 const NO_FAULTS: RuleCheck = { rules: 1, faults: [], idle: [] };
 let ruleCheck = NO_FAULTS;
 let noIgnore: number | null = null;
@@ -1825,6 +1872,10 @@ export function mockMissingAssets(missing: string[], lacking: string[] = []): vo
 }
 
 /** What `staged_warnings` says while the files are staged. */
+export function mockStartable(path: string, found: Startable): void {
+  projectsWithoutGit.set(path, found);
+}
+
 export function mockRuleCheck(check: RuleCheck): void {
   ruleCheck = check;
 }

@@ -644,6 +644,33 @@ export interface RemovedRule {
   after: string;
 }
 
+/** Ignored files that the project may need. */
+export interface FreshCopy {
+  /** At most 100; `assetCount` is always whole. */
+  assets: { path: string; source: string; line: number }[];
+  assetCount: number;
+  plugins: IgnoredRow[];
+}
+
+export interface RuleLines {
+  ignore: string[];
+  attributes: string[];
+}
+
+type AddedRules = { text: string; created: boolean };
+
+/** What `copyRules` wrote, for its Undo. */
+export interface CopiedRules {
+  ignore: AddedRules;
+  attributes: AddedRules;
+}
+
+/** An Unreal project without Git. Files that are there stay as they are. */
+export interface Startable {
+  hasIgnore: boolean;
+  hasAttributes: boolean;
+}
+
 /** Files of one type that no rule sends to LFS. */
 export interface Unprotected {
   /** With its dot. */
