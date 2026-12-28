@@ -141,6 +141,14 @@ fn status_stage_commit_and_log_keep_unusual_names() {
     assert_eq!(l["commits"][0]["id"], c["id"]);
     assert_eq!(l["commits"][0]["summary"], "أضف البطل");
     assert_eq!(l["truncated"], true);
+    let all: u64 = repo
+        .git(&["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(l["total"], all);
+    assert_eq!(ok(&repo, &["log", "--skip", "1"])["total"], all);
+    assert_eq!(ok(&repo, &["log", "--skip", "99"])["total"], all);
 }
 
 /// A hint, no refusal: the commit is made, and nothing repeats the password.
@@ -523,6 +531,11 @@ fn log_finds_words_and_the_commits_of_one_file() {
         ["feat: a Door for the hero"]
     );
     assert!(found(&["--search", "nothing like it"]).is_empty());
+    let total = |args: &[&str]| ok(&repo, &[&["log"], args].concat())["total"].clone();
+    assert_eq!(total(&["--search", "nothing like it"]), 0);
+    assert_eq!(total(&["--path", "Gate.txt"]), 2);
+    // One file is not read to its first commit only to count.
+    assert_eq!(total(&["--path", "Gate.txt", "--limit", "1"]), Value::Null);
     assert_eq!(
         found(&["--path", "Gate.txt"]),
         ["rename it", "feat: a Door for the hero"]
@@ -773,6 +786,7 @@ fn no_remote_and_no_commits_have_their_own_codes() {
         (&Value::Null, &false.into())
     );
     assert_eq!(ok(&repo, &["log"])["commits"], Value::Array(Vec::new()));
+    assert_eq!(ok(&repo, &["log"])["total"], 0);
     fails(&repo, &["show"], 1, "no_commits");
     fails(&repo, &["branch", "create", "other"], 1, "no_commits");
 }

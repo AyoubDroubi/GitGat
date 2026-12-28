@@ -26,6 +26,20 @@ pub struct Outgoing {
 const LARGEST_POINTER: u64 = 1024;
 
 impl GitCli {
+    /// How many commits the checked-out one has behind it, itself included;
+    /// 0 before the first.
+    pub async fn count_commits(&self, cancel: &CancellationToken) -> Result<usize, GitError> {
+        if crate::head_oid(self.root())?.is_none() {
+            return Ok(0);
+        }
+        let spec = self.command().args(["rev-list", "--count", "HEAD", "--"]);
+        let out = self.run_ok(spec, "git rev-list", cancel).await?;
+        let count = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        count
+            .parse()
+            .map_err(|_| GitError::Parse(format!("unexpected count `{count}`")))
+    }
+
     /// Counts what `branch` has and no branch of `origin` had at the last
     /// fetch. Reads only this computer, never the server.
     pub async fn outgoing(

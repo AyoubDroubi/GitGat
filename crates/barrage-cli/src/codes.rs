@@ -119,12 +119,16 @@ impl Code {
             Code::Io => "Check that the file exists and can be read or written.",
             Code::Internal => "This is a bug in barrage. Check `barrage status` before you go on.",
             Code::Git(kind) => match kind {
-                Cancelled => "The operation was stopped before it finished.",
-                Timeout => "git did not finish in time. Try again.",
+                Cancelled => {
+                    "It was stopped before it finished. Run `barrage status` to see where things stand, then run it again if it is still wanted."
+                }
+                Timeout => "git did not finish in time. Run `barrage status`, then try again.",
                 Interrupted => {
                     "The operation stopped half way. Run `barrage status` to see where things stand. If git reports an `index.lock` and no git program is running, a person has to remove it."
                 }
-                Process => "git refused. Its message says why.",
+                Process => {
+                    "git refused, and its message says why. Change what it names; the same command again gives the same answer."
+                }
                 GitMissing => "Install Git 2.45 or newer and make sure `git` is on the PATH.",
                 GitTooOld => "Update Git.",
                 NotARepository => "Use --repo with a folder inside a Git working tree.",
@@ -209,8 +213,12 @@ impl Code {
                 AttributesUnreadable => {
                     "The local `info/attributes` file cannot be read, so protection is unknown."
                 }
-                Parse => "git answered in a way barrage does not understand. Nothing was assumed.",
-                Gix => "The repository data could not be read.",
+                Parse => {
+                    "git answered in a way barrage does not understand, and nothing was assumed. Run `barrage doctor` to see which Git is used."
+                }
+                Gix => {
+                    "The data of the repository could not be read. Run `barrage doctor`. If it finds nothing, a person runs `git fsck`."
+                }
             },
         }
     }

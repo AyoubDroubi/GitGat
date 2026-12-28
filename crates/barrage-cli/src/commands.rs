@@ -818,6 +818,8 @@ struct Log {
 }
 
 /// Which commits `log` lists.
+    /// `None` for one file whose list was cut: counting would read it whole.
+    total: Option<usize>,
 enum Only {
     All,
     Words(String),
@@ -840,10 +842,15 @@ async fn log(repo: &Repo<'_>, only: Only, skip: usize, body: bool, limit: usize)
         _ => None,
     };
     let cancel = repo.cancel.clone();
-    let (commits, truncated) = blocking(move || {
+    let (commits, total, truncated) = blocking(move || {
+        let mut total = counted;
         let mut found = match (of_file, only) {
             (Some(found), _) => found,
             (None, Only::Words(text)) => {
+    let counted = match &only {
+        Only::All => Some(repo.git.count_commits(repo.cancel).await?),
+        _ => None,
+    };
                 let tips: Vec<String> = barrage_git::head_oid(&root)?.into_iter().collect();
                 let all = barrage_git::search_history(&root, &tips, &text, 0, usize::MAX, &cancel)?;
                 all.commits.into_iter().skip(skip).take(wanted).collect()
@@ -851,26 +858,39 @@ async fn log(repo: &Repo<'_>, only: Only, skip: usize, body: bool, limit: usize)
             _ => barrage_git::history(&root, "HEAD", skip, wanted)?,
         };
         let truncated = found.len() > limit;
+                total = Some(all.commits.len());
         found.truncate(limit);
         let commits = found
             .into_iter()
             .map(|c| {
                 let text = body
+        if !truncated && (skip == 0 || !found.is_empty()) {
+            total = Some(skip + found.len());
+        }
                     .then(|| barrage_git::commit_body(&root, &c.id))
                     .transpose()?;
                 Ok(Commit::new(c, text))
             })
             .collect::<Result<Vec<_>, GitError>>()?;
-        Ok::<_, GitError>((commits, truncated))
+        Ok::<_, GitError>((commits, total, truncated))
     })
     .await??;
-    Ok(reply(Log { commits, truncated }, |l| {
+    let log = Log {
+        commits,
+        total,
+        truncated,
+    };
+    Ok(reply(log, |l| {
         let mut out: Vec<String> = l.commits.iter().map(Commit::text).collect();
         if out.is_empty() {
             out.push("No commits".to_owned());
         }
         if l.truncated {
-            out.push("More commits follow; use --limit or --skip".to_owned());
+            let all = l.total.map(|n| format!(" of {n}")).unwrap_or_default();
+            let shown = l.commits.len();
+            out.push(format!(
+                "{shown}{all} shown; use --limit or --skip for more"
+            ));
         }
         out.join("\n")
     }))
