@@ -184,6 +184,9 @@ async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
     repo.write(".gitattributes", RULE);
     repo.write("Content/Hero.uasset", b"asset");
     repo.write("Content/Door.uasset", b"another asset");
+    repo.write("Content/[a] b.uasset", b"with brackets");
+    repo.write("Top.uasset", b"at the top");
+    repo.write("Content/Top.uasset", b"deleted here");
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-m", "assets"]);
     repo.git(&["push"]);
@@ -197,13 +200,23 @@ async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
     };
     let hero = small("Content/Hero.uasset");
     small("Content/Door.uasset");
+    small("Content/[a] b.uasset");
+    small("Top.uasset");
+    let deleted = repo.work.path().join("Content/Top.uasset");
+    std::fs::remove_file(&deleted).unwrap();
     // A text about LFS is no asset.
     repo.write("notes.txt", hero.as_bytes());
     repo.git(&["add", "notes.txt"]);
     let local = repo.work.path().join(".git/lfs/objects");
     std::fs::remove_dir_all(&local).unwrap();
     let missing = cli.missing_assets(&cancel).await.unwrap();
-    assert_eq!(missing, ["Content/Door.uasset", "Content/Hero.uasset"]);
+    let all = [
+        "Content/Door.uasset",
+        "Content/Hero.uasset",
+        "Content/[a] b.uasset",
+        "Top.uasset",
+    ];
+    assert_eq!(missing, all);
 
     // The server lost one of the two.
     let oid = hero.lines().find_map(|l| l.strip_prefix("oid sha256:"));
@@ -214,4 +227,11 @@ async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
     assert_eq!(lacking, ["Content/Hero.uasset"]);
     let door = std::fs::read(repo.work.path().join("Content/Door.uasset")).unwrap();
     assert_eq!(door, b"another asset");
+    let read = |path: &str| std::fs::read(repo.work.path().join(path)).unwrap();
+    assert_eq!(read("Content/[a] b.uasset"), b"with brackets");
+    assert_eq!(read("Top.uasset"), b"at the top");
+    assert!(
+        !deleted.exists(),
+        "a file that the person deleted came back"
+    );
 }

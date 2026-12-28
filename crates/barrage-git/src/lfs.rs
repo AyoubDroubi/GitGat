@@ -48,6 +48,21 @@ fn calls_lfs(hook: &str) -> bool {
     })
 }
 
+/// So many paths fit into one command line, whatever their length.
+const AT_ONCE: usize = 100;
+
+/// The pattern of LFS for this one file. LFS knows no literal paths: without
+/// the slash, `a.uasset` would also be the one in every folder. Elsewhere than
+/// on Windows it would take the slash for the root of the disk.
+fn only(path: &str) -> String {
+    let path = path.replace(['[', ']'], "?");
+    if cfg!(windows) {
+        format!("/{path}")
+    } else {
+        path
+    }
+}
+
 impl GitCli {
     pub async fn lfs_ready(&self, cancel: &CancellationToken) -> Result<bool, GitError> {
         lfs_is_set_up(self.command(), cancel).await
@@ -261,15 +276,38 @@ impl GitCli {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, GitError> {
+        let missing = self.missing_assets(cancel).await?;
+        if missing.is_empty() {
+            return Ok(missing);
+        }
         let spec = self
             .network_command(QUIET_FETCH, cancel)
             .await?
-            .args(["lfs", "pull", "origin"])
+            .args(["lfs", "fetch", "origin"])
             .timeout(self.work_limit);
         let out = run(spec, cancel).await?;
         let is_lacking = is_not_on_the_server(&out.stderr);
         if !is_lacking {
-            out.ensure_success("git lfs pull")?;
+            out.ensure_success("git lfs fetch")?;
+        }
+        // `git lfs pull`, and a checkout of everything, would also bring back
+        // the files that the person deleted.
+        let deleted = self
+            .command()
+            .args(["--no-optional-locks", "ls-files", "--deleted", "-z"])
+            .timeout(self.read_limit);
+        let deleted = self.run_ok(deleted, "git ls-files", cancel).await?;
+        let all_at_once = deleted.stdout.is_empty() && !deleted.truncated;
+        let at_once = if all_at_once { missing.len() } else { AT_ONCE };
+        for some in missing.chunks(at_once) {
+            let mut spec = self.writing_command().args(["lfs", "checkout"]);
+            if !all_at_once {
+                spec = spec.arg("--").args(some.iter().map(|path| only(path)));
+            }
+            let out = run(spec.timeout(self.work_limit), cancel).await?;
+            if !is_lacking {
+                out.ensure_success("git lfs checkout")?;
+            }
         }
         self.missing_assets(cancel).await
     }
