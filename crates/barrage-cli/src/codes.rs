@@ -164,6 +164,9 @@ impl Code {
                 PathNotFound => {
                     "Paths start at the root of the repository. Copy them from `barrage status`."
                 }
+                PathTooLong => {
+                    "A person decides whether this repository may have long paths: `git config core.longpaths true`. Then run the same command again."
+                }
                 InvalidRefName => "Check the name. `barrage branches` lists the ones that exist.",
                 InvalidInput => {
                     "Paths start at the root of the repository, use `/` and never `..`."

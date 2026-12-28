@@ -594,6 +594,51 @@ async fn switch_reports_files_it_could_not_replace() {
     }
 }
 
+/// Git for Windows makes no path over 260 characters unless it is told to, and
+/// then nobody has a file open.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_path_that_is_too_long_is_named_as_the_reason() {
+    let cancel = CancellationToken::new();
+    let folder = vec!["x".repeat(60); 4].join("/");
+    let long = format!("{folder}/file.txt");
+    for changes_another_file in [true, false] {
+        let repo = TestRepo::new();
+        repo.write("a.txt", b"a\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-m", "base"]);
+        repo.git(&["branch", "long"]);
+        // Only in the index: the test itself cannot write such a file.
+        let id = repo.git(&["rev-parse", "HEAD:a.txt"]);
+        let entry = format!("100644,{},{long}", id.trim());
+        repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        if changes_another_file {
+            repo.write("a.txt", b"b\n");
+            repo.git(&["update-index", "a.txt"]);
+        }
+        let tree = repo.git(&["write-tree"]);
+        let commit = repo.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", "long"]);
+        repo.git(&["update-ref", "refs/heads/long", commit.trim()]);
+        repo.git(&["reset", "-q", "--hard"]);
+
+        let cli = repo.cli().await;
+        let err = cli.switch("long", &cancel).await.unwrap_err();
+        let expected = if changes_another_file {
+            "partly_updated"
+        } else {
+            "path_too_long"
+        };
+        assert_eq!(err.kind().as_str(), expected, "{err}");
+        let text = err.user_message();
+        assert!(text.contains("core.longpaths"), "{text}");
+        assert!(!text.contains("another program"), "{text}");
+
+        repo.git(&["reset", "-q", "--hard"]);
+        repo.git(&["config", "core.longpaths", "true"]);
+        cli.switch("long", &cancel).await.unwrap();
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn pull_reports_files_it_could_not_replace_and_what_it_left() {

@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AffectedFile, FileState, GitCli, GitError, GitErrorKind,
     cli::QUIET_FETCH,
+    kind::{ALLOW_LONG_PATHS, is_too_long},
     unfinished::{ABSENT, Versions},
 };
 
@@ -132,6 +133,7 @@ impl GitCli {
 
         let out = run(spec, cancel).await?;
         let blocked = blocked_files(&out.stderr);
+        let too_long = is_too_long(&out.stderr);
         let result = out.ensure_success(&what);
         if result.is_ok() && blocked.is_empty() {
             record.running = None;
@@ -195,7 +197,9 @@ impl GitCli {
                 "the {operation} to `{branch}` stopped half way: the branch before is still checked out, but the folder is partly updated."
             ),
         };
-        let reason = if blocked.is_empty() {
+        let reason = if too_long {
+            format!(" {ALLOW_LONG_PATHS}")
+        } else if blocked.is_empty() {
             result
                 .err()
                 .map(GitError::from)
@@ -213,12 +217,14 @@ impl GitCli {
             "{state}{reason}{} Committing them would undo or repeat somebody's work.",
             name_left_over(&files)
         );
-        let kind = if blocked.is_empty() {
+        // Nobody has a file open whose path is too long.
+        let in_use = if too_long { Vec::new() } else { blocked };
+        let kind = if in_use.is_empty() {
             GitErrorKind::PartlyUpdated
         } else {
             GitErrorKind::FilesInUse
         };
-        for path in blocked {
+        for path in in_use {
             if !files.iter().any(|f| f.path == path) {
                 files.push(AffectedFile {
                     path,

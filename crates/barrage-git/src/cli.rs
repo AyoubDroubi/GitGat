@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AffectedFile, FileState, GitError, GitErrorKind,
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
+    kind::is_too_long,
     porcelain::{Status, parse_status},
     selection::{Selection, renamed_from},
     update::{Update, blocked_files, left_by_earlier, name_files},
@@ -809,7 +810,7 @@ impl GitCli {
             .await
             .map_err(|error| match &error {
                 GitError::Process(ProcessError::Failed { stderr, .. })
-                    if !blocked_files(stderr).is_empty() =>
+                    if !is_too_long(stderr) && !blocked_files(stderr).is_empty() =>
                 {
                     GitError::specific(
                         GitErrorKind::FilesInUse,

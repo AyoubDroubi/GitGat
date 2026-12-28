@@ -43,6 +43,8 @@ kinds! {
     IdentityUnknown => "identity_unknown",
     IndexLocked => "index_locked",
     PathNotFound => "path_not_found",
+    /// Windows stops at 260 characters unless git is told otherwise.
+    PathTooLong => "path_too_long",
     /// An untracked folder is a repository of its own.
     NestedRepository => "nested_repository",
     /// Files belong in Git LFS, but git has no filter for it.
@@ -77,6 +79,18 @@ kinds! {
     Gix => "gix",
 }
 
+/// The way out when a path is too long.
+pub(crate) const ALLOW_LONG_PATHS: &str = "A path is too long for Windows, which stops at 260 characters. Allow long paths in this repository with `git config core.longpaths true`, then try again.";
+
+/// Whether git says that this is why it stopped. A warning alone may stand
+/// beside another failure.
+pub(crate) fn is_too_long(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        (line.starts_with("fatal: ") || line.starts_with("error: "))
+            && line.trim_end().ends_with(": Filename too long")
+    })
+}
+
 /// Classifies the text of a failed git command (always English: the runner
 /// forces `LC_ALL=C`). An unknown text is `Process`, never a guess.
 fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
@@ -89,6 +103,9 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
     );
     if has(&["index.lock': file exists"]) {
         return IndexLocked;
+    }
+    if is_too_long(stderr) {
+        return PathTooLong;
     }
     match what {
         "git push" if has(&["[rejected]"]) && has(&["non-fast-forward", "fetch first"]) => {
@@ -213,6 +230,7 @@ impl GitError {
                 "Your branch and the remote have both changed. Fast-forward isn't possible."
                     .to_owned()
             }
+            GitErrorKind::PathTooLong => ALLOW_LONG_PATHS.to_owned(),
             _ => self.to_string(),
         }
     }
@@ -321,6 +339,16 @@ mod tests {
                 "git add",
                 "error: unable to access 'x': Permission denied",
                 Process,
+            ),
+            (
+                "git switch",
+                "fatal: cannot create directory at 'x/y': Filename too long\r\n",
+                PathTooLong,
+            ),
+            (
+                "git switch",
+                "warning: could not open directory 'x/': Filename too long\nfatal: invalid reference: x",
+                BranchNotFound,
             ),
             ("git status", "something new", Process),
         ];
