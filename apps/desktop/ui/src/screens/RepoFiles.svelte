@@ -8,6 +8,7 @@
   import NoRepository from "../lib/components/NoRepository.svelte";
   import { friendlyMessage } from "../lib/messages";
   import { route } from "../lib/route.svelte";
+  import { changes } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
   import type { IgnoreReason, LicenceId, RepoFileId, RepoFilesView, RepoFileView, RulePreview } from "../lib/types";
@@ -77,6 +78,15 @@
     });
   });
 
+  $effect(() =>
+    changes.onExternalChange(() => {
+      // Own work reads the files itself when it is done.
+      if (!view || busy) return;
+      void load();
+      if (reason) void answer(reason.path);
+    }),
+  );
+
   async function load() {
     const mine = ++loads;
     failed = null;
@@ -84,7 +94,9 @@
       const next = await api.repoFiles();
       if (mine === loads) view = next;
     } catch (e) {
-      if (mine === loads && !api.isRefused(e)) failed = text(e);
+      if (mine !== loads || api.isRefused(e)) return;
+      if (view) toasts.error(e, { background: true });
+      else failed = text(e);
     }
   }
 
@@ -201,10 +213,15 @@
     forgetWhy();
     const mine = whySeq;
     const wanted = path.trim().replaceAll("\\", "/");
-    if (!wanted) return;
+    if (wanted) await answer(wanted);
+  }
+
+  /** The answer before stays on screen until the new one is there. */
+  async function answer(wanted: string) {
+    const mine = ++whySeq;
     try {
-      const answer = await api.whyIgnored(wanted);
-      if (mine === whySeq) reason = { path: wanted, answer };
+      const next = await api.whyIgnored(wanted);
+      if (mine === whySeq) reason = { path: wanted, answer: next };
     } catch (err) {
       if (mine === whySeq) whyError = text(err);
     }

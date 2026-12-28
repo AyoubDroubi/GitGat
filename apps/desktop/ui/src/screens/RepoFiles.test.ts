@@ -1,6 +1,8 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
-import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, resetMock } from "../lib/mock";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as api from "../lib/api";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
+import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
 import RepoFiles from "./RepoFiles.svelte";
@@ -222,3 +224,40 @@ describe("Repository files", () => {
     await waitFor(() => expect(view.getByText(".gitignore")).toBeTruthy());
   });
 });
+
+  describe("when another program changes the files", () => {
+    beforeEach(() => changes.startWatching());
+    afterEach(() => changes.stopWatching());
+
+    it("reads them again, and asks again why a file is ignored", async () => {
+      const view = await screen();
+      const field = view.getByLabelText("File or folder");
+      await fireEvent.input(field, { target: { value: "Game/Saved/new.sav" } });
+      await fireEvent.submit(field.closest("form") as HTMLFormElement);
+      await waitFor(() => expect(view.getByText(/No rule hides it/)).toBeTruthy());
+      await api.createRepoFile("gitignore", "/Game/Saved/\n");
+      mockEmitRepoChanged();
+      await waitFor(() => expect(row(view, ".gitignore").getByText(/^Found/)).toBeTruthy());
+      await waitFor(() => expect(view.getByText(/Ignored by line 1 of/)).toBeTruthy());
+    });
+
+    it("keeps the list when they could not be read", async () => {
+      const view = await screen();
+      mockCalls.length = 0;
+      failMock("repo_files", { kind: "process", message: "the folder could not be read" });
+      mockEmitRepoChanged();
+      await waitFor(() => expect(sent("repo_files")).toHaveLength(1));
+      await waitFor(() => expect(toasts.items.some((i) => i.message.includes("could not be read"))).toBe(true));
+      expect(row(view, "README.md").getByText("Found.")).toBeTruthy();
+      expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("asks for nothing after the screen was closed", async () => {
+      const view = await screen();
+      view.unmount();
+      mockCalls.length = 0;
+      mockEmitRepoChanged();
+      await waitFor(() => expect(sent("get_status")).toHaveLength(1));
+      expect(sent("repo_files")).toEqual([]);
+    });
+  });
