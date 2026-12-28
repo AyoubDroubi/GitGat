@@ -27,6 +27,14 @@ export function copyPath(path: string, full = false): void {
   void copyText(full && root ? fullPath(root, path) : path, full ? "Full path copied" : "Path copied");
 }
 
+/** Copies where several files are, one in each line. */
+export function copyPaths(paths: string[], full = false): void {
+  const root = repo.summary?.root;
+  if (full && !root) return;
+  const lines = paths.map((p) => (full && root ? fullPath(root, p) : p));
+  void copyText(lines.join("\n"), `${paths.length} ${full ? "full paths" : "paths"} copied`);
+}
+
 /** What every file has in its menu; an asset has one more. */
 export function pathItems(path: string): MenuItem[] {
   const unreal = unrealPath(path);

@@ -19,6 +19,7 @@
     side,
     checked,
     selected,
+    many = false,
     lock = null,
     disabledReason = null,
     renamedFrom = null,
@@ -32,14 +33,17 @@
     side: Side;
     checked: boolean;
     selected: boolean;
+    /** Several files are selected: then Space is about all of them. */
+    many?: boolean;
     lock?: RowLock | null;
     /** Set when staging is blocked; becomes the checkbox label. */
     disabledReason?: string | null;
     renamedFrom?: string | null;
     /** A warning about the file, shown before its folder. */
     mark?: string | null;
-    ontoggle: () => void;
-    onselect: () => void;
+    /** `bySpace`: the key, not the box or a double click. */
+    ontoggle: (bySpace?: boolean) => void;
+    onselect: (e: MouseEvent) => void;
   } = $props();
 
   const parts = $derived(splitPath(path));
@@ -71,7 +75,7 @@
     if (e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
       // Held down it would go on to files that nobody looked at.
-      if (!disabledReason && !e.repeat) ontoggle();
+      if ((!disabledReason || (many && selected)) && !e.repeat) ontoggle(true);
     }
   }
 
@@ -98,9 +102,10 @@
     type="button"
     class="main"
     data-row-button
-    aria-current={selected ? "true" : undefined}
+    aria-current={selected && !many ? "true" : undefined}
+    aria-pressed={many ? selected : undefined}
     onclick={onselect}
-    ondblclick={() => !disabledReason && ontoggle()}
+    ondblclick={(e) => !disabledReason && !e.ctrlKey && !e.shiftKey && ontoggle()}
     {onkeydown}
     {onkeyup}
   >

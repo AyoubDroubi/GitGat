@@ -14,7 +14,7 @@
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
   import LfsNotice from "../lib/components/LfsNotice.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
-  import { copyKey, copyPath, pathItems } from "../lib/copy";
+  import { copyKey, copyPath, copyPaths, pathItems } from "../lib/copy";
   import { splitPath } from "../lib/format";
   import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
@@ -115,8 +115,33 @@
   );
   const selectedLeftOver = $derived(changes.selected ? changes.leftOver.get(changes.selected.path) : undefined);
 
+  const several = $derived(new Set(changes.several.map((e) => e.path)));
   const isSelected = (side: Side, path: string) =>
-    changes.selected?.side === side && changes.selected.path === path;
+    changes.selected?.side === side && (several.size > 0 ? several.has(path) : changes.selected.path === path);
+
+  /** Not staged together with others: a lock, or a conflict that needs a question of its own. */
+  const staysOut = (e: ChangeEntry) => changes.selected?.side === "unstaged" && (e.conflicted || blocked(e, "unstaged") !== null);
+  const severalToToggle = $derived(changes.several.filter((e) => !staysOut(e)).length);
+  /** Of the selected files, those whose edits can be replaced by the last commit. */
+  const severalToDiscard = $derived(
+    changes.selected?.side === "unstaged"
+      ? changes.several.filter((e) => !e.conflicted && e.unstaged !== "?" && !changes.leftOver.has(e.path)).map((e) => e.path)
+      : [],
+  );
+  const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
+
+  async function toggleSeveral() {
+    await changes.toggleSeveral(staysOut);
+    await tick();
+    const active = document.activeElement;
+    if (active === null || active === document.body || listEl?.contains(active)) await focusSelected(changes.selected);
+  }
+
+  function selectRow(e: MouseEvent, sel: Selection) {
+    if (e.shiftKey) changes.extendTo(sel);
+    else if (e.ctrlKey || e.metaKey) changes.toggleMark(sel);
+    else changes.select(sel);
+  }
 
   async function focusSelected(sel: Selection | null) {
     if (!sel) return;
@@ -192,11 +217,41 @@
     ];
   }
 
+  function menuOfSeveral(path: string): MenuEntry[] {
+    const why = changes.gitLocked
+      ? "git is locked by index.lock"
+      : changes.busy
+        ? "Another action is still running"
+        : undefined;
+    const paths = changes.several.map((e) => e.path);
+    const verb = changes.selected?.side === "staged" ? "Unstage" : "Stage";
+    return [
+      {
+        label: severalToToggle > 0 ? `${verb} ${files(severalToToggle)}` : verb,
+        keys: "Space",
+        why: why ?? (severalToToggle === 0 ? "Locked or with a conflict" : undefined),
+        run: () => void toggleSeveral(),
+      },
+      severalToDiscard.length > 0 && {
+        label: `Discard changes to ${files(severalToDiscard.length)}…`,
+        danger: true,
+        why,
+        run: () => void askDiscard(severalToDiscard),
+      },
+      "line",
+      explorerItem(path),
+      "line",
+      { label: `Copy ${paths.length} paths`, keys: "Ctrl+C", run: () => copyPaths(paths) },
+      { label: `Copy ${paths.length} full paths`, keys: "Ctrl+Shift+C", run: () => copyPaths(paths, true) },
+    ];
+  }
+
   $effect(() => {
     if (!listEl) return;
     return menuOn(listEl, "[data-row=file]", (element) => {
       const row = rowOf(element);
       if (!row) return null;
+      if (row.side === changes.selected?.side && several.has(row.entry.path)) return { items: menuOfSeveral(row.entry.path) };
       changes.select({ path: row.entry.path, side: row.side });
       return { items: menuOf(row) };
     });
@@ -209,7 +264,20 @@
     const copied = copy && rowOf(e.target);
     if (copied) {
       e.preventDefault();
-      copyPath(copied.entry.path, copy === "full");
+      if (several.has(copied.entry.path)) copyPaths([...several], copy === "full");
+      else copyPath(copied.entry.path, copy === "full");
+      return;
+    }
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && letterOf(e) === "a") {
+      e.preventDefault();
+      const here = rowOf(e.target);
+      if (here && !isSelected(here.side, here.entry.path)) changes.select({ path: here.entry.path, side: here.side });
+      changes.selectSection();
+      return;
+    }
+    if (e.key === "Escape" && several.size > 0) {
+      e.preventDefault();
+      changes.select(changes.selected);
       return;
     }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -227,6 +295,10 @@
     } else return;
     e.preventDefault();
     const rows = changes.rows();
+    if (e.shiftKey) {
+      void focusSelected(changes.extend(Math.max(-rows.length, Math.min(rows.length, delta))));
+      return;
+    }
     const next =
       delta === -Infinity ? changes.move(-rows.length) : delta === Infinity ? changes.move(rows.length) : changes.move(delta);
     void focusSelected(next);
@@ -480,13 +552,18 @@
                       side={item.side}
                       checked={item.side === "staged"}
                       selected={isSelected(item.side, item.entry.path)}
+                      many={several.size > 0}
                       lock={lockOf(item.entry)}
                       renamedFrom={item.entry.renamedFrom}
                       mark={markOf(item.entry.path)}
                       disabledReason={blocked(item.entry, item.side)}
-                      onselect={() => changes.select({ path: item.entry.path, side: item.side })}
-                      ontoggle={() => {
+                      onselect={(e) => selectRow(e, { path: item.entry.path, side: item.side })}
+                      ontoggle={(bySpace) => {
                         const sel = { path: item.entry.path, side: item.side };
+                        if (bySpace && several.size > 0 && isSelected(item.side, item.entry.path)) {
+                          void toggleSeveral();
+                          return;
+                        }
                         if (item.side === "unstaged" && item.entry.conflicted) {
                           changes.select(sel);
                           void askResolve(item.entry);
@@ -581,7 +658,37 @@
       {/snippet}
 
       <section class="diff-pane" aria-label="Diff">
-        {#if changes.selected}
+        {#if changes.several.length > 0}
+          <div class="several">
+            <h2>{changes.several.length} files selected</h2>
+            <p>
+              {#if changes.selected?.side === "unstaged" && severalToToggle < changes.several.length}
+                {files(changes.several.length - severalToToggle)} with a lock or a conflict can't be staged with the others.
+              {:else}
+                Select one file to see its changes.
+              {/if}
+            </p>
+            <div>
+              <button
+                type="button"
+                class="action"
+                disabled={changes.busy || changes.gitLocked || severalToToggle === 0}
+                title={changes.gitLocked ? LOCKED : undefined}
+                onclick={() => void toggleSeveral()}
+                >{changes.selected?.side === "staged" ? "Unstage" : "Stage"} {files(severalToToggle)}</button
+              >
+              {#if severalToDiscard.length > 0}
+                <button
+                  type="button"
+                  class="action danger"
+                  disabled={changes.busy || changes.gitLocked}
+                  title={changes.gitLocked ? LOCKED : undefined}
+                  onclick={() => void askDiscard(severalToDiscard)}>Discard {files(severalToDiscard.length)}…</button
+                >
+              {/if}
+            </div>
+          </div>
+        {:else if changes.selected}
           <DiffView
             bind:this={diffView}
             bind:mode={diffMode}
@@ -752,6 +859,33 @@
 {/if}
 
 <style>
+  .several {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 100%;
+    padding: 16px;
+    text-align: center;
+  }
+  .several h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--fs-lg);
+    color: var(--fg-0);
+  }
+  .several p {
+    margin: 0 0 10px;
+    color: var(--fg-2);
+  }
+  .several div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+
   .recent-list {
     margin-top: 20px;
     width: min(420px, 100%);

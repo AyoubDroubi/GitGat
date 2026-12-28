@@ -33,6 +33,10 @@ class ChangesStore {
   error = $state<string | null>(null);
   filter = $state("");
   selected = $state<Selection | null>(null);
+  /** Paths marked together with `selected`, in its section. */
+  private marked = $state<string[]>([]);
+  /** Where a selection with Shift starts. */
+  private anchor: string | null = null;
   diff = $state<FileDiff | null>(null);
   diffLoading = $state(false);
   /** The current diff was requested with `full: true`. */
@@ -57,6 +61,13 @@ class ChangesStore {
   );
   /** Staged files that look as if they hold a password, without those the person said are fine. */
   suspects = $derived(this.suspected.filter((s) => !this.fine.includes(this.contentOf(s.path))));
+
+  /** The files selected together, in the order shown; empty while it is only one. */
+  several = $derived.by<ChangeEntry[]>(() => {
+    if (!this.selected || this.marked.length < 2) return [];
+    const found = this[this.selected.side].filter((e) => this.marked.includes(e.path));
+    return found.length > 1 ? found : [];
+  });
 
   /** Total staged entries, ignoring the filter (what a commit takes). */
   stagedTotal = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null).length);
@@ -138,6 +149,8 @@ class ChangesStore {
     this.queued = null;
     this.diffSeq++;
     this.selected = null;
+    this.marked = [];
+    this.anchor = null;
     this.leaving = null;
     this.diff = null;
     this.diffFull = false;
@@ -287,8 +300,54 @@ class ChangesStore {
   }
 
   select(sel: Selection | null): void {
-    const same = sel && this.selected && sel.path === this.selected.path && sel.side === this.selected.side;
+    this.anchor = sel?.path ?? null;
+    this.lead(sel, sel ? [sel.path] : []);
+  }
+
+  /** Adds a file to the selected ones, or takes it away. */
+  toggleMark(sel: Selection): void {
+    if (this.selected?.side !== sel.side) return this.select(sel);
+    const before = this.several.length > 0 ? this.several.map((e) => e.path) : [this.selected.path];
+    this.anchor = sel.path;
+    if (!before.includes(sel.path)) return this.lead(sel, [...before, sel.path]);
+    const left = before.filter((p) => p !== sel.path);
+    if (left.length > 0) this.lead({ path: left.at(-1)!, side: sel.side }, left);
+  }
+
+  /** Selects everything from where the selection started to `sel`. */
+  extendTo(sel: Selection): void {
+    const paths = this[sel.side].map((e) => e.path);
+    const from = this.selected?.side === sel.side ? paths.indexOf(this.anchor ?? this.selected.path) : -1;
+    const to = paths.indexOf(sel.path);
+    if (from < 0 || to < 0) return this.select(sel);
+    this.lead(sel, paths.slice(Math.min(from, to), Math.max(from, to) + 1));
+  }
+
+  /** Like `move`, but takes along what lies between, and stays in the section. */
+  extend(delta: number): Selection | null {
+    const sel = this.selected;
+    if (!sel) return this.move(delta);
+    const paths = this[sel.side].map((e) => e.path);
+    const at = paths.indexOf(sel.path);
+    if (at < 0) return this.move(delta);
+    this.extendTo({ path: paths[Math.min(paths.length - 1, Math.max(0, at + delta))], side: sel.side });
+    return this.selected;
+  }
+
+  /** Every file of the section with the selected one. */
+  selectSection(): void {
+    if (this.selected) this.lead(this.selected, this[this.selected.side].map((e) => e.path));
+  }
+
+  private lead(sel: Selection | null, marked: string[]): void {
+    const same =
+      sel &&
+      this.selected &&
+      sel.path === this.selected.path &&
+      sel.side === this.selected.side &&
+      (this.several.length > 0) === (marked.length > 1);
     this.selected = sel;
+    this.marked = marked;
     if (!same) {
       this.diff = null;
       this.diffFull = false;
@@ -320,6 +379,13 @@ class ChangesStore {
       return;
     }
     const e = this.entry(sel);
+    // Several files are named, not shown.
+    if (this.several.length > 0) {
+      this.diff = null;
+      this.diffWanted = null;
+      this.diffLoading = false;
+      return;
+    }
     // git describes a conflict in a form of its own, which is no diff of two versions.
     if (e?.conflicted) {
       this.diff = null;
@@ -433,6 +499,21 @@ class ChangesStore {
     if (this.leaving === leaving) this.leaving = null;
   }
 
+  /** Stages or unstages all the selected files, without `leftOut`. The mark goes on as in `toggle`. */
+  async toggleSeveral(leftOut: (e: ChangeEntry) => boolean): Promise<void> {
+    const from = this.selected;
+    const entries = this.several.filter((e) => !leftOut(e));
+    if (!from || entries.length === 0) return;
+    const leaving = { from, paths: this[from.side].map((e) => e.path) };
+    this.leaving = leaving;
+    await (from.side === "staged" ? this.unstage(entries.map((e) => e.path)) : this.stageAll(entries));
+    if (this.leaving === leaving) {
+      this.leaving = null;
+      // One that stayed behind is still selected, but by itself.
+      if (this.selected && this.several.length > 0) this.select(this.selected);
+    }
+  }
+
   /** The row below the one that left, or the one above it, or the first of the other section. */
   private neighbour(): Selection | null {
     const { from, paths } = this.leaving!;
@@ -506,6 +587,7 @@ class ChangesStore {
       if (this.entry(sel)) return;
       if (this.leaving && keyOf(this.leaving.from) === keyOf(sel)) {
         this.selected = this.neighbour();
+        this.markOnly();
         this.diff = null;
         this.diffFull = false;
         this.diffLoading = this.selected !== null;
@@ -514,6 +596,7 @@ class ChangesStore {
       const other: Selection = { path: sel.path, side: sel.side === "staged" ? "unstaged" : "staged" };
       if (this.entry(other)) {
         this.selected = other;
+        this.markOnly();
         return;
       }
     }
@@ -522,7 +605,13 @@ class ChangesStore {
     this.selected = first
       ? { path: first.path, side: this.unstaged[0] ? "unstaged" : "staged" }
       : null;
+    this.markOnly();
     this.diffFull = false;
+  }
+
+  private markOnly(): void {
+    this.marked = this.selected ? [this.selected.path] : [];
+    this.anchor = this.selected?.path ?? null;
   }
 }
 
