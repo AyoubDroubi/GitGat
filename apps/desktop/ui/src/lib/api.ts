@@ -209,8 +209,8 @@ export const abortMerge = () => callRepo<DiscardResult>("abort_merge");
 export const commit = (message: string, withLeftOver = false) => callRepo<string>("commit", { message, withLeftOver });
 /** Restores left-over files; resolves with those it kept (edited since, staged, new or unknown). */
 export const restoreLeftOver = (paths: string[]) => callRepo<string[]>("restore_left_over", { paths });
-export const fileDiff = (path: string, staged: boolean, full = false) =>
-  callRepo<FileDiff>("file_diff", { path, staged, full });
+export const fileDiff = (path: string, staged: boolean, full = false, ignoreSpaces = false) =>
+  callRepo<FileDiff>("file_diff", { path, staged, full, ignoreSpaces });
 
 // ---- branches and sync -----------------------------------------------------
 
@@ -267,8 +267,8 @@ export const fileHistory = (path: string, skip: number, limit: number) =>
   callRepo<FoundCommit[]>("file_history", { path, skip, limit });
 /** The message of commit `id` after its first line; empty when there is none. */
 export const commitDescription = (id: string) => callRepo<string>("commit_description", { id });
-export const commitFileDiff = (id: string, path: string, full = false) =>
-  callRepo<FileDiff>("commit_file_diff", { id, path, full });
+export const commitFileDiff = (id: string, path: string, full = false, ignoreSpaces = false) =>
+  callRepo<FileDiff>("commit_file_diff", { id, path, full, ignoreSpaces });
 
 // ---- assets ----------------------------------------------------------------
 
@@ -348,6 +348,8 @@ export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =
   callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const ignoredFiles = () => callRepo<IgnoredFiles>("ignored_files");
+/** At most 20 paths that begin with `typed`; folders end in `/`. */
+export const pathsLike = (typed: string) => callRepo<string[]>("paths_like", { typed });
 export const freshCopy = () => callRepo<FreshCopy>("fresh_copy");
 export const rulesToCopy = (other: string) => callRepo<RuleLines>("rules_to_copy", { other });
 export const copyRules = (ignore: string[], attributes: string[]) => callRepo<CopiedRules>("copy_rules", { ignore, attributes });

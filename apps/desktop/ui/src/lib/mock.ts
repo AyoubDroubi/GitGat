@@ -6,11 +6,10 @@
 import { mockAssets, mockAssetsPage, withNewFiles } from "./mock-assets";
 import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
-import type { MockAsset, MockAssetList,
+import type { MockAsset, MockAssetList } from "./mock-assets";
+import type {
   FoundCommit,
   SearchPage,
-} from "./mock-assets";
-import type {
   DiscardResult,
   PullResult,
   CombineView,
@@ -756,12 +755,20 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const gone = state.recents.filter((r) => r.path.toLowerCase() === path);
     state.recents = state.recents.filter((r) => !gone.includes(r));
     forgotten.push(...gone);
-    return gone.map((r) => ({ path: r.path, lastOpened: r.lastOpened, summary: "", description: "" })) satisfies RemovedRecent[];
+    return gone.map((r) => {
+      const { summary = "", description = "" } = state.messages.get(r.path) ?? {};
+      state.messages.delete(r.path);
+      return { path: r.path, lastOpened: r.lastOpened, summary, description };
+    }) satisfies RemovedRecent[];
   },
 
   put_back_recent(args) {
-    const paths = (args.removed as RemovedRecent[]).map((r) => r.path);
-    const back = forgotten.filter((r) => paths.includes(r.path));
+    const removed = args.removed as RemovedRecent[];
+    const paths = removed.map((r) => r.path);
+    for (const { path, summary, description } of removed) if (summary || description) state.messages.set(path, { summary, description });
+    const isListed = (path: string) => state.recents.some((r) => r.path === path);
+    const back = forgotten.filter((r) => paths.includes(r.path) && !isListed(r.path));
+    forgotten = forgotten.filter((r) => !paths.includes(r.path));
     state.recents = [...state.recents, ...back].sort((a, b) => b.lastOpened - a.lastOpened);
     return null;
   },
@@ -1655,6 +1662,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return [args.leaveOut && ".gitignore", args.protect && ".gitattributes"].filter(Boolean);
   },
 
+  paths_like(args) {
+    repoOrFail();
+    const typed = str(args, "typed").toLowerCase();
+    return ["Content/", "Content/Maps/", "Content/Maps/L_HeroLevel.umap", "Saved/"].filter(
+      (p) => p.toLowerCase().startsWith(typed) && !p.slice(typed.length).replace(/\/$/, "").includes("/") && p.length > typed.length,
+    );
+  },
+
   fresh_copy() {
     repoOrFail();
     return {
@@ -1852,7 +1867,7 @@ const NO_FAULTS: RuleCheck = { rules: 1, faults: [], idle: [] };
 let ruleCheck = NO_FAULTS;
 let noIgnore: number | null = null;
 const optimised = new WeakSet<object>();
-const forgotten: RecentEntry[] = [];
+let forgotten: RecentEntry[] = [];
 let merging: Merging | null = null;
 let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null = null;
 let lfsSetUp = false;

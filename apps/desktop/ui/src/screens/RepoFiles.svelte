@@ -295,6 +295,15 @@
     }
   }
 
+  /** Paths that begin with what was typed. */
+  let paths = $state.raw<string[]>([]);
+  async function suggest() {
+    const typed = asked;
+    // A rule is no path.
+    const next = /[*?![\]#]/.test(typed) || typed === "" ? [] : await api.pathsLike(typed).catch(() => []);
+    if (typed === asked) paths = next;
+  }
+
   function forgetWhy() {
     askSeq++;
     reason = tried = askError = null;
@@ -484,7 +493,13 @@
             <h2>Try a file or a rule</h2>
             <label for="try">File, folder or rule</label>
             <div class="line">
-              <input id="try" class="mono" dir="ltr" spellcheck="false" autocomplete="off" bind:value={asked} oninput={forgetWhy} />
+              <input id="try" class="mono" dir="ltr" spellcheck="false" autocomplete="off" list="try-paths" bind:value={asked} oninput={() => {
+                forgetWhy();
+                void suggest();
+              }} />
+              <datalist id="try-paths">
+                {#each paths as p (p)}<option value={p}></option>{/each}
+              </datalist>
               <button type="submit">Try</button>
             </div>
             <div class="answer" aria-live="polite">
