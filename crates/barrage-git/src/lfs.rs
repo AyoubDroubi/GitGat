@@ -112,18 +112,9 @@ impl GitCli {
         if !self.lfs_ready(cancel).await? {
             return Ok(());
         }
-        let rules = self
-            .command()
-            .args(["grep", "-q", "-E", "-e", RULE])
-            .arg(format!("refs/heads/{branch}"))
-            .args(["--", ":(top,glob)**/.gitattributes"])
-            .timeout(self.read_limit);
-        let found = run(rules, cancel).await?;
-        // Anything but this is a failure, and says nothing about the rules.
-        if found.code == 1 {
+        if !self.may_hold_large_files(branch, cancel).await? {
             return Ok(());
         }
-        found.ensure_success("git grep")?;
         let spec = self
             .network_command(QUIET_PUSH, cancel)
             .await?
@@ -132,6 +123,45 @@ impl GitCli {
             .timeout(self.work_limit);
         self.run_ok(spec, "git lfs push", cancel).await?;
         Ok(())
+    }
+
+    /// Whether a commit of `branch` that the server lacks may hold a file of
+    /// LFS. Yes when in doubt: then LFS looks for itself, which only takes time.
+    async fn may_hold_large_files(
+        &self,
+        branch: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        const RULES: &str = ":(top,glob)**/.gitattributes";
+        let tip = format!("refs/heads/{branch}");
+        let now = self
+            .command()
+            .args(["grep", "-q", "-E", "-e", RULE])
+            .arg(&tip)
+            .args(["--", RULES])
+            .timeout(self.read_limit);
+        let found = run(now, cancel).await?;
+        // Anything but this is a failure, and says nothing about the rules.
+        if found.code != 1 {
+            found.ensure_success("git grep")?;
+            return Ok(true);
+        }
+        // Rules of this computer only.
+        let own = self.common_dir().join("info/attributes");
+        if std::fs::read(own)
+            .is_ok_and(|text| String::from_utf8_lossy(&text).contains("filter=lfs"))
+        {
+            return Ok(true);
+        }
+        // The branch may have had rules before.
+        let before = self
+            .command()
+            .args(["rev-list", "-1", "--full-history"])
+            .arg(&tip)
+            .args(["--not", "--remotes=origin", "--", RULES])
+            .timeout(self.read_limit);
+        let changed = self.run_ok(before, "git rev-list", cancel).await?;
+        Ok(!changed.stdout.is_empty())
     }
 
     /// Refuses files that belong in LFS while git would store them itself.

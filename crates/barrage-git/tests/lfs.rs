@@ -142,3 +142,28 @@ async fn a_push_takes_the_large_files_along_beside_an_own_hook() {
     cli.push("main", false, &cancel).await.unwrap();
     assert_eq!(on_the_server(&repo), 2);
 }
+
+/// The rules are not in the last commit any more, but the files are in one
+/// that goes to the server with it.
+#[tokio::test]
+async fn a_push_takes_the_large_files_of_earlier_commits_and_of_own_rules() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    repo.git(&["lfs", "install", "--local", "--skip-repo"]);
+    repo.write(".git/hooks/pre-push", b"#!/bin/sh\nexit 0\n");
+    repo.write(".gitattributes", RULE);
+    repo.write("Hero.uasset", b"asset");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "asset"]);
+    repo.git(&["rm", "-q", "Hero.uasset", ".gitattributes"]);
+    repo.git(&["commit", "-q", "-m", "without"]);
+    cli.push("main", false, &cancel).await.unwrap();
+    assert_eq!(on_the_server(&repo), 1);
+
+    repo.write(".git/info/attributes", RULE);
+    repo.write("Other.uasset", b"another asset");
+    repo.git(&["add", "Other.uasset"]);
+    repo.git(&["commit", "-q", "-m", "own rules"]);
+    cli.push("main", false, &cancel).await.unwrap();
+    assert_eq!(on_the_server(&repo), 2);
+}
