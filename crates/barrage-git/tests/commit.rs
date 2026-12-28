@@ -205,10 +205,15 @@ async fn more_than_two_thousand_files_are_truncated() {
     let repo = TestRepo::new();
     let cli = repo.cli().await;
     let cancel = CancellationToken::new();
-    for i in 0..2005 {
+    // 45 files on the disk, and 45 copies of their folder in the index only.
+    for i in 0..45 {
         repo.write(&format!("many/f{i:04}.txt"), b"x\n");
     }
     repo.git(&["add", "--", "many"]);
+    let tree = repo.git(&["write-tree", "--prefix=many/"]);
+    for i in 0..45 {
+        repo.git(&["read-tree", &format!("--prefix=copy{i:02}/"), tree.trim()]);
+    }
     repo.git(&["commit", "-q", "-m", "many"]);
     let files = cli.commit_files(&head(&repo), &cancel).await.unwrap();
     assert_eq!(files.files.len(), 2000);

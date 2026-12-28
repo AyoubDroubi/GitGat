@@ -57,14 +57,18 @@ async fn stage_and_unstage_deleted_tracked_file() {
 }
 
 #[tokio::test]
-async fn stage_three_thousand_files_in_one_call() {
+async fn stage_more_paths_than_a_command_line_holds() {
     let repo = TestRepo::new();
+    // Windows allows 32,767 characters.
+    const FILES: usize = 700;
     let mut paths = Vec::new();
-    for i in 0..3000 {
+    for i in 0..FILES {
         let rel = format!("bulk/a_rather_long_directory_name_to_inflate_argv/file_{i:05}.txt");
         repo.write(&rel, b"x");
         paths.push(rp(&rel));
     }
+    let length: usize = paths.iter().map(|p| p.as_str().len() + 1).sum();
+    assert!(length > 32_767, "{length}");
     let (cli, cancel) = open(&repo).await;
     cli.stage(&paths, &cancel).await.unwrap();
     let staged = cli
@@ -74,7 +78,7 @@ async fn stage_three_thousand_files_in_one_call() {
         .iter()
         .filter(|c| c.staged == Some(ChangeKind::Added))
         .count();
-    assert_eq!(staged, 3000);
+    assert_eq!(staged, FILES);
     cli.unstage(&paths, &cancel).await.unwrap();
     let staged = cli
         .status(&cancel)
