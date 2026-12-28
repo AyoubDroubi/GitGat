@@ -221,7 +221,7 @@ async fn open_changes_in_a_file_that_comes_stop_it() {
         let plan = look(&cli).await;
         assert_eq!(plan.in_the_way.len(), 1);
         assert_eq!(plan.in_the_way[0].path, "base.txt");
-        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test");
+        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test B");
         let before = picture(&repo);
         let result = cli
             .combine(&plan.ours, &plan.theirs, &CancellationToken::new())
@@ -282,7 +282,7 @@ async fn open_changes_are_named_too_when_only_the_server_has_commits() {
         assert!(plan.both.is_empty());
         assert_eq!(plan.in_the_way.len(), 1);
         assert_eq!(plan.in_the_way[0].path, file);
-        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test");
+        assert_eq!(plan.in_the_way[0].author_name, "Barrage Test B");
         let before = picture(&repo);
         let result = cli.combine(&plan.ours, &plan.theirs, &cancel).await;
         assert_eq!(code(result), "invalid_input");
