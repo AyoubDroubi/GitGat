@@ -23,6 +23,7 @@ import type {
   CommitWarning,
   Unprotected,
   IgnoredFiles,
+  RuleCheck,
   RemovedRecent,
   Repair,
   CommitFiles,
@@ -480,6 +481,7 @@ export function resetMock(): void {
   warned = [];
   unprotectedTypes = [];
   ignoredList = NOTHING_IGNORED;
+  ruleCheck = NO_FAULTS;
   noIgnore = null;
   notArrived = notOnServer = [];
   merging = null;
@@ -1640,6 +1642,26 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  check_rules() {
+    repoOrFail();
+    return ruleCheck;
+  },
+
+  remove_rule(args) {
+    const f = repoFilesOf(repoOrFail());
+    const before = f.texts.gitignore ?? "";
+    const lines = before.split("\n");
+    if (lines[(args.line as number) - 1] !== args.rule) fail("file_changed", ".gitignore was changed in the meantime, so Gate left it as it is.");
+    lines.splice((args.line as number) - 1, 1);
+    f.texts.gitignore = lines.join("\n");
+    return { before, after: f.texts.gitignore };
+  },
+
+  undo_remove_rule(args) {
+    repoFilesOf(repoOrFail()).texts.gitignore = str(args, "before");
+    return null;
+  },
+
   ignored_files() {
     repoOrFail();
     return ignoredList;
@@ -1779,6 +1801,8 @@ let warned: CommitWarning[] = [];
 let unprotectedTypes: Unprotected[] = [];
 const NOTHING_IGNORED: IgnoredFiles = { rows: [], rowCount: 0, files: 0, assets: 0 };
 let ignoredList = NOTHING_IGNORED;
+const NO_FAULTS: RuleCheck = { rules: 1, faults: [], idle: [] };
+let ruleCheck = NO_FAULTS;
 let noIgnore: number | null = null;
 const optimised = new WeakSet<object>();
 const forgotten: RecentEntry[] = [];
@@ -1801,6 +1825,10 @@ export function mockMissingAssets(missing: string[], lacking: string[] = []): vo
 }
 
 /** What `staged_warnings` says while the files are staged. */
+export function mockRuleCheck(check: RuleCheck): void {
+  ruleCheck = check;
+}
+
 export function mockIgnored(list: IgnoredFiles): void {
   ignoredList = list;
 }

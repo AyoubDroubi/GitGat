@@ -3,6 +3,7 @@
   import * as api from "../lib/api";
   import AddRulesDialog from "../lib/components/AddRulesDialog.svelte";
   import { ignored } from "../lib/stores/ignored.svelte";
+  import RuleCheckDialog from "../lib/components/RuleCheckDialog.svelte";
   import ProtectDialog from "../lib/components/ProtectDialog.svelte";
   import CreateFileDialog from "../lib/components/CreateFileDialog.svelte";
   import EmptyFoldersDialog from "../lib/components/EmptyFoldersDialog.svelte";
@@ -49,6 +50,7 @@
   let hiddenAssets = $state(0);
   /** Types that no rule protects, and those that the dialog offers. */
   let open = $state.raw<Unprotected[]>([]);
+  let ruleCheck: { open(): Promise<void> } | undefined = $state();
   let protecting = $state.raw<Unprotected[] | null>(null);
   let busy = $state(false);
   let stopDialog: HTMLDialogElement | undefined = $state();
@@ -221,6 +223,7 @@
     if (!done) return "";
     if (done.what === "created") return `Created ${done.file.name}.`;
     if (done.what === "kept") return `${done.folders.length === 1 ? "1 empty folder has" : `${done.folders.length} empty folders have`} a .gitkeep now.`;
+    if (done.what === "removed") return `Removed line ${done.line} from .gitignore.`;
     if (done.what === "protected") return `Written for ${count(done.count, "type")}. Protection starts for your team when this is merged.`;
     if (done.what === "added") return `Added ${count(done.count, "rule")} to .gitignore.`;
     return done.how.kind === "renamed" ? `Renamed ${done.how.from} to ${done.file.name}.` : `Saved ${done.file.name} as UTF-8.`;
@@ -244,7 +247,7 @@
   }
 
   async function showInChanges() {
-    const path = !done || done.what === "added" ? ".gitignore" : done.what === "protected" ? ".gitattributes" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
+    const path = !done || done.what === "added" || done.what === "removed" ? ".gitignore" : done.what === "protected" ? ".gitattributes" : done.what === "kept" ? `${done.folders[0]}/.gitkeep` : done.file.name;
     const here = repo.here();
     changes.filter = "";
     route.go("changes");
@@ -393,6 +396,7 @@
           {/if}
           {#if f.id === "gitignore" && f.state === "found"}
             <button type="button" disabled={busy} onclick={showIgnored}>Show ignored files</button>
+            <button type="button" disabled={busy} onclick={() => void ruleCheck?.open()}>Check rules…</button>
           {/if}
           {#if f.id === "gitattributes" && (f.state === "found" || f.state === "missing") && open.length > 0}
             <button type="button" disabled={busy} onclick={() => (protecting = open)}>Protect file types…</button>
@@ -535,6 +539,14 @@
   onkept={(folders) => {
     keeping = false;
     repoFiles.done = folders.length > 0 ? { what: "kept", folders } : null;
+  }}
+/>
+<RuleCheckDialog
+  bind:this={ruleCheck}
+  onremoved={(line, removed) => {
+    repoFiles.done = { what: "removed", line, removed };
+    forgetWhy();
+    void load();
   }}
 />
 <ProtectDialog types={protecting} onclose={() => (protecting = null)} ondone={onProtected} />

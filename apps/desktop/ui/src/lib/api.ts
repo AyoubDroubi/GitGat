@@ -55,6 +55,8 @@ import type {
   Protected,
   Unprotected,
   IgnoredFiles,
+  RemovedRule,
+  RuleCheck,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -338,6 +340,9 @@ export const undoIgnore = (added: string, created: boolean, onlyHere: boolean) =
   callRepo<null>("undo_ignore", { added, created, onlyHere });
 /** Takes `addRules` back, only while the file still ends with `added`. */
 export const ignoredFiles = () => callRepo<IgnoredFiles>("ignored_files");
+export const checkRules = () => callRepo<RuleCheck>("check_rules");
+export const removeRule = (line: number, rule: string) => callRepo<RemovedRule>("remove_rule", { line, rule });
+export const undoRemoveRule = (removed: RemovedRule) => callRepo<null>("undo_remove_rule", { ...removed });
 export const unprotected = () => callRepo<Unprotected[]>("unprotected");
 /** Writes the rules that keep files with these endings in LFS. */
 export const protect = (endings: string[]) => callRepo<Protected>("protect", { endings });
