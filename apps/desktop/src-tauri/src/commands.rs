@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use barrage_git::{CommitFiles, DiffLine, FileDiff, Kept, KeptCommit, Replaced, Side, Versions};
+use barrage_git::{
+    CommitFiles, DiffLine, FileDiff, Ignored, Kept, KeptCommit, Replaced, RuleCheck, Side,
+    Unprotected, Versions,
+};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
@@ -227,9 +230,6 @@ pub async fn take_version(
 }
 
 #[tauri::command]
-pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<DiscardView, ApiError> {
-    changes::abort_merge(&state, repo).await
-#[tauri::command]
 pub async fn put_old_version(
     state: State<'_, AppState>,
     repo: u64,
@@ -249,6 +249,9 @@ pub async fn unresolve(
     changes::unresolve(&state, repo, &path).await
 }
 
+#[tauri::command]
+pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<DiscardView, ApiError> {
+    changes::abort_merge(&state, repo).await
 }
 
 #[tauri::command]
@@ -833,6 +836,63 @@ pub async fn add_rules(
 }
 
 #[tauri::command]
+pub async fn ignored_files(state: State<'_, AppState>, repo: u64) -> Result<Ignored, ApiError> {
+    files::ignored(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn check_rules(state: State<'_, AppState>, repo: u64) -> Result<RuleCheck, ApiError> {
+    files::check_rules(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn remove_rule(
+    state: State<'_, AppState>,
+    repo: u64,
+    line: usize,
+    rule: String,
+) -> Result<files::RemovedRuleView, ApiError> {
+    files::remove_rule(&state, repo, line, rule).await
+}
+
+#[tauri::command]
+pub async fn undo_remove_rule(
+    state: State<'_, AppState>,
+    repo: u64,
+    before: String,
+    after: String,
+) -> Result<(), ApiError> {
+    files::undo_remove_rule(&state, repo, before, after).await
+}
+
+#[tauri::command]
+pub async fn unprotected(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<Unprotected>, ApiError> {
+    files::unprotected(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn protect(
+    state: State<'_, AppState>,
+    repo: u64,
+    endings: Vec<String>,
+) -> Result<files::ProtectedView, ApiError> {
+    files::protect(&state, repo, endings).await
+}
+
+#[tauri::command]
+pub async fn undo_protect(
+    state: State<'_, AppState>,
+    repo: u64,
+    added: String,
+    created: bool,
+) -> Result<(), ApiError> {
+    files::undo_protect(&state, repo, added, created).await
+}
+
+#[tauri::command]
 pub async fn undo_add_rules(
     state: State<'_, AppState>,
     repo: u64,
@@ -941,6 +1001,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 102);
+        assert_eq!(seen, 111);
     }
 }

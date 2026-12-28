@@ -2,6 +2,7 @@
 //! ignored files out of Git without touching them on the disk.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     io::Write,
     path::{Path, PathBuf},
@@ -9,6 +10,7 @@ use std::{
 
 use barrage_core::RepoPath;
 use barrage_process::run;
+use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -174,6 +176,31 @@ impl GitCli {
         Ok(kept)
     }
 
+    /// What the rules hide on this computer. Read-only.
+    pub async fn ignored_files(&self, cancel: &CancellationToken) -> Result<Ignored, GitError> {
+        let files = self.all_ignored(cancel).await?;
+        if files.is_empty() {
+            return Ok(Ignored::default());
+        }
+        let whole = [
+            "--others",
+            "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
+        ];
+        let folders = self.matched(&whole.map(OsStr::new), cancel).await?;
+        Ok(gather(&files, folders))
+    }
+
+    /// Every file that a rule hides, also those in a hidden folder.
+    pub(crate) async fn all_ignored(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        self.matched(&["--others", "--exclude-standard"].map(OsStr::new), cancel)
+            .await
+    }
+
     /// Files that Git holds although a rule ignores them. Read-only.
     pub async fn tracked_but_ignored(
         &self,
@@ -252,6 +279,62 @@ impl GitCli {
         self.run_with_paths(&["rm", "--cached", "--quiet"], paths, cancel)
             .await
     }
+}
+
+/// More rows than a person reads; the numbers beside them are always whole.
+const MOST_ROWS: usize = 500;
+
+/// A folder that is ignored as a whole, with `/` at its end, or one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnoredRow {
+    pub path: String,
+    /// One of its files. A folder can be hidden by rules for what is in it, so
+    /// only a file says which rule it is.
+    pub example: String,
+    pub files: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ignored {
+    /// Sorted by path, at most [`MOST_ROWS`].
+    pub rows: Vec<IgnoredRow>,
+    pub row_count: usize,
+    pub files: usize,
+    /// Assets of Unreal in a `Content` folder: almost always a mistake.
+    pub assets: usize,
+}
+
+fn gather(files: &[String], folders: Vec<String>) -> Ignored {
+    let folders: BTreeSet<String> = folders.into_iter().filter(|f| f.ends_with('/')).collect();
+    let mut rows: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for file in files {
+        let folder = file
+            .match_indices('/')
+            .map(|(at, _)| &file[..=at])
+            .find(|folder| folders.contains(*folder));
+        rows.entry(folder.unwrap_or(file)).or_insert((0, file)).0 += 1;
+    }
+    Ignored {
+        row_count: rows.len(),
+        files: files.len(),
+        assets: files.iter().filter(|f| is_content_asset(f)).count(),
+        rows: rows
+            .into_iter()
+            .take(MOST_ROWS)
+            .map(|(path, (files, example))| IgnoredRow {
+                path: path.to_owned(),
+                example: example.to_owned(),
+                files,
+            })
+            .collect(),
+    }
+}
+
+fn is_content_asset(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    (lower.ends_with(".uasset") || lower.ends_with(".umap"))
+        && (lower.starts_with("content/") || lower.contains("/content/"))
 }
 
 /// The empty file that keeps a folder in Git.

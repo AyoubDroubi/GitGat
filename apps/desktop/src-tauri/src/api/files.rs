@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{
+    Ignored,
     OperationSlot::Worktree,
-    Warning,
+    RuleCheck, Unprotected, Warning, protection_rules,
     standard::{
         self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, Repair, StandardFile,
         UnrealChoice, WriteError,
@@ -179,7 +180,9 @@ fn not_written(name: &str, e: &WriteError) -> ApiError {
             "file_changed",
             format!("{name} was changed in the meantime, so Gate left it as it is."),
         ),
-        WriteError::Utf16 | WriteError::NotAFile => ("invalid_input", format!("{name}: {e}")),
+        WriteError::Utf16 | WriteError::NotText | WriteError::NotAFile => {
+            ("invalid_input", format!("{name}: {e}"))
+        }
         WriteError::Io(e) => ("io", format!("{name} could not be written: {e}")),
     };
     ApiError::new(kind, message)
@@ -318,6 +321,74 @@ pub async fn undo_add_rules(state: &AppState, repo: u64, added: String) -> Resul
         .as_ref()
         .map_or_else(|e| e.kind.clone(), |()| "ok".into());
     journal(state, &repo, "undo_add_rules", ".gitignore".into(), outcome).await;
+    result
+}
+
+/// The types of files that no rule protects. Read-only.
+pub async fn unprotected(state: &AppState, repo: u64) -> Result<Vec<Unprotected>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.unprotected(&repo.cancel).await?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProtectedView {
+    /// These two go back to [`undo_protect`].
+    pub added: String,
+    pub created: bool,
+}
+
+/// Writes the rules for these types to the end of the `.gitattributes`, and
+/// makes the file when there is none. Stages nothing.
+pub async fn protect(
+    state: &AppState,
+    repo: u64,
+    endings: Vec<String>,
+) -> Result<ProtectedView, ApiError> {
+    let rules = protection_rules(&endings)
+        .filter(|rules| !rules.is_empty())
+        .ok_or_else(|| ApiError::invalid_input("there is no rule for this type of file"))?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let name = StandardFile::GitAttributes.name();
+    let file = repo.root.join(name);
+    let result = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &rules))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(name, &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "protect", name.into(), outcome).await;
+    result.map(|added| ProtectedView {
+        added: added.text,
+        created: added.created,
+    })
+}
+
+/// Takes [`protect`] back, only while the file still ends with `added`.
+pub async fn undo_protect(
+    state: &AppState,
+    repo: u64,
+    added: String,
+    created: bool,
+) -> Result<(), ApiError> {
+    if added.is_empty() {
+        return Err(ApiError::invalid_input("nothing was added"));
+    }
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let name = StandardFile::GitAttributes.name();
+    let file = repo.root.join(name);
+    let added = AddedRules {
+        text: added,
+        created,
+    };
+    let result = tokio::task::spawn_blocking(move || standard::undo_ignore_in(&file, &added))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(name, &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    journal(state, &repo, "undo_protect", name.into(), outcome).await;
     result
 }
 
@@ -795,6 +866,70 @@ impl From<barrage_git::IgnoreRule> for RuleView {
             pattern: rule.pattern,
         }
     }
+}
+
+/// What the rules hide on this computer. Read-only.
+pub async fn ignored(state: &AppState, repo: u64) -> Result<Ignored, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.ignored_files(&repo.cancel).await?)
+}
+
+/// Which lines of the `.gitignore` do not do what they seem to. Read-only.
+pub async fn check_rules(state: &AppState, repo: u64) -> Result<RuleCheck, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.check_rules(&repo.cancel).await?)
+}
+
+/// Both texts go back to [`undo_remove_rule`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovedRuleView {
+    pub before: String,
+    pub after: String,
+}
+
+/// Takes one line out of the `.gitignore`, only while it still says `rule`.
+pub async fn remove_rule(
+    state: &AppState,
+    repo: u64,
+    line: usize,
+    rule: String,
+) -> Result<RemovedRuleView, ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::remove_rule(&root, line, &rule))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(".gitignore", &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "remove_rule", ".gitignore".into(), outcome).await;
+    result.map(|removed| RemovedRuleView {
+        before: removed.before,
+        after: removed.after,
+    })
+}
+
+/// Takes [`remove_rule`] back, only while nobody wrote since.
+pub async fn undo_remove_rule(
+    state: &AppState,
+    repo: u64,
+    before: String,
+    after: String,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let removed = standard::RemovedRule { before, after };
+    let result = tokio::task::spawn_blocking(move || standard::undo_remove_rule(&root, &removed))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(".gitignore", &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    let name = ".gitignore".to_owned();
+    journal(state, &repo, "undo_remove_rule", name, outcome).await;
+    result
 }
 
 /// Which rule decides about a file or folder. Read-only.

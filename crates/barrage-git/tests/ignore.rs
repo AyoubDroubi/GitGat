@@ -343,3 +343,36 @@ async fn finds_the_folders_that_git_does_not_keep() {
     found.sort();
     assert_eq!(found, ["Content/Audio/Voice", "Content/Boss", "New/Empty"]);
 }
+
+#[tokio::test]
+async fn ignored_files_are_counted_by_folder_and_assets_stand_out() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    assert_eq!(cli.ignored_files(&cancel).await.unwrap().files, 0);
+
+    repo.write(".gitignore", b"Saved/\n*.log\n");
+    repo.write("Saved/a.sav", b"1");
+    repo.write("Saved/Logs/b.log", b"1");
+    repo.write("Docs/مذكرة.log", b"1");
+    repo.write("Docs/kept.md", b"1");
+    repo.write("Content/Saved/BP_Door.uasset", b"1");
+    let found = cli.ignored_files(&cancel).await.unwrap();
+    let rows: Vec<(&str, usize)> = found
+        .rows
+        .iter()
+        .map(|r| (r.path.as_str(), r.files))
+        .collect();
+    assert_eq!(
+        (found.files, found.row_count, found.assets),
+        (4, 3, 1),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&("Saved/", 2)), "{rows:?}");
+    assert!(rows.contains(&("Docs/مذكرة.log", 1)), "{rows:?}");
+    // The folder with only ignored files can be named itself or by its parent.
+    assert!(
+        rows.iter()
+            .any(|(p, n)| p.starts_with("Content/") && *n == 1),
+        "{rows:?}"
+    );
+}

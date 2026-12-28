@@ -460,3 +460,32 @@ async fn the_rules_of_this_computer_are_listed_without_comments() {
     let view = listed(&state, id).await;
     assert_eq!(view["ownRules"], json!(["*.user", "/notes/"]));
 }
+
+#[tokio::test]
+async fn types_are_protected_with_a_file_that_undo_removes_again() {
+    let (repo, state, id) = opened().await;
+    repo.write("Content/A.uasset", b"asset");
+    let open = files::unprotected(&state, id).await.unwrap();
+    assert_eq!((open[0].ending.as_str(), open[0].files), (".uasset", 1));
+    assert_eq!(
+        files::protect(&state, id, vec![".ini".into()])
+            .await
+            .unwrap_err()
+            .kind,
+        "invalid_input"
+    );
+    let done = files::protect(&state, id, vec![".uasset".into()])
+        .await
+        .unwrap();
+    assert!(done.created);
+    assert!(files::unprotected(&state, id).await.unwrap().is_empty());
+    assert!(
+        files::can_undo(&state, id, "gitattributes", &done.added, true)
+            .await
+            .unwrap()
+    );
+    files::undo_protect(&state, id, done.added, done.created)
+        .await
+        .unwrap();
+    assert!(!repo.work.path().join(".gitattributes").exists());
+}

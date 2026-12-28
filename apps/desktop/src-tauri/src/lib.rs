@@ -151,6 +151,13 @@ pub fn run() {
             commands::licence_text,
             commands::add_rules,
             commands::undo_add_rules,
+            commands::unprotected,
+            commands::check_rules,
+            commands::remove_rule,
+            commands::undo_remove_rule,
+            commands::ignored_files,
+            commands::protect,
+            commands::undo_protect,
             commands::ignore,
             commands::ignore_folders,
             commands::undo_ignore,
@@ -164,15 +171,6 @@ pub fn run() {
         .expect("error while running Barrage Gate");
 }
 
-/// Lets the page write down what was typed last. It closes also when the page
-/// does not answer.
-fn close_soon(window: Window) {
-    let place = place::of(&window);
-    let _ = window.hide();
-    let _ = window.emit(WINDOW_CLOSING, ());
-    std::thread::spawn(move || {
-        if let (Some((place, screens)), Some(state)) = (place, window.try_state::<AppState>()) {
-            let store = state.store();
 /// Git ends together with the window. Escape and the corner keep it open.
 fn ask_to_close(window: &Window, what: &str) {
     let closing = window.clone();
@@ -195,6 +193,15 @@ fn ask_to_close(window: &Window, what: &str) {
         });
 }
 
+/// Lets the page write down what was typed last. It closes also when the page
+/// does not answer.
+fn close_soon(window: Window) {
+    let place = place::of(&window);
+    let _ = window.hide();
+    let _ = window.emit(WINDOW_CLOSING, ());
+    std::thread::spawn(move || {
+        if let (Some((place, screens)), Some(state)) = (place, window.try_state::<AppState>()) {
+            let store = state.store();
             place::keep(
                 &store.lock().unwrap_or_else(|p| p.into_inner()),
                 place,

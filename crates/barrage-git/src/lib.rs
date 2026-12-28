@@ -27,8 +27,10 @@ mod old_version;
 mod operation;
 mod outgoing;
 mod porcelain;
+mod protect;
 mod pull_choice;
 mod restaged;
+mod rule_check;
 mod search;
 mod secrets;
 mod selection;
@@ -55,7 +57,7 @@ pub use history::{
     CommitSummary, commit_body, commit_summaries, commit_summary, find_commit, head_oid, history,
     history_from,
 };
-pub use ignore::{IgnoreReason, IgnoreRule, KEEP, RulePreview};
+pub use ignore::{IgnoreReason, IgnoreRule, Ignored, IgnoredRow, KEEP, RulePreview};
 pub use kind::GitErrorKind;
 pub use lfs::lfs_is_set_up;
 pub use lines::LineAction;
@@ -63,7 +65,9 @@ pub use merging::{Merging, Running, Side, Version, Versions};
 pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use outgoing::Outgoing;
 pub use porcelain::parse_porcelain_v2_z;
+pub use protect::{Unprotected, protection_rules};
 pub use restaged::Replaced;
+pub use rule_check::{RuleCheck, RuleFault};
 pub use search::{FileCommit, Search, search_history};
 pub use secrets::{Secret, Suspect};
 pub use take_back::{RevertPlan, Undone};

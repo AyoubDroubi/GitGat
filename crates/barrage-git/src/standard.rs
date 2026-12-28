@@ -505,6 +505,8 @@ pub enum WriteError {
     Changed,
     #[error("the file is saved as UTF-16, which Git cannot read")]
     Utf16,
+    #[error("it holds signs that are not UTF-8, so Gate leaves it as it is")]
+    NotText,
     #[error("it is a folder or a link, not a file")]
     NotAFile,
     #[error(transparent)]
@@ -818,6 +820,37 @@ pub fn undo_add_rules(root: &Path, added: &str) -> Result<(), WriteError> {
         .strip_suffix(added.as_bytes())
         .ok_or(WriteError::Changed)?;
     replace(root, file, &now, before)
+}
+
+/// What [`remove_rule`] changed: the whole text before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedRule {
+    pub before: String,
+    pub after: String,
+}
+
+/// Takes line `line` out of the `.gitignore`, only while it still says `rule`.
+pub fn remove_rule(root: &Path, line: usize, rule: &str) -> Result<RemovedRule, WriteError> {
+    let file = StandardFile::GitIgnore;
+    let bytes = read_plain(&root.join(file.name()))?;
+    let before = String::from_utf8(bytes).map_err(|_| WriteError::NotText)?;
+    let lines: Vec<&str> = before.split_inclusive('\n').collect();
+    let at = line.checked_sub(1).filter(|at| *at < lines.len());
+    let at = at.ok_or(WriteError::Changed)?;
+    let said = lines[at].trim_start_matches('\u{feff}');
+    if said.trim_end_matches(['\n', '\r', ' ']) != rule.trim_end_matches(' ') {
+        return Err(WriteError::Changed);
+    }
+    let mark = &lines[at][..lines[at].len() - said.len()];
+    let after = [&lines[..at], &[mark], &lines[at + 1..]].concat().concat();
+    replace(root, file, before.as_bytes(), after.as_bytes())?;
+    Ok(RemovedRule { before, after })
+}
+
+/// Puts the text from before [`remove_rule`] back, only while nobody wrote since.
+pub fn undo_remove_rule(root: &Path, removed: &RemovedRule) -> Result<(), WriteError> {
+    let (now, before) = (removed.after.as_bytes(), removed.before.as_bytes());
+    replace(root, StandardFile::GitIgnore, now, before)
 }
 
 /// The rules in a file, without its comments. Empty when there is none.
@@ -1179,6 +1212,21 @@ mod tests {
         undo_add_rules(dir.path(), &added).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"first\nmine");
         let refused = undo_add_rules(dir.path(), &added);
+        assert!(matches!(refused, Err(WriteError::Changed)));
+    }
+
+    #[test]
+    fn a_line_is_taken_out_and_put_back_unless_the_file_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".gitignore");
+        fs::write(&path, "/a/\r\n# مهم\r\n/a/  \r\n/b/").unwrap();
+        let wrong = remove_rule(dir.path(), 2, "/a/");
+        assert!(matches!(wrong, Err(WriteError::Changed)));
+        let removed = remove_rule(dir.path(), 3, "/a/").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "/a/\r\n# مهم\r\n/b/");
+        undo_remove_rule(dir.path(), &removed).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), removed.before);
+        let refused = undo_remove_rule(dir.path(), &removed);
         assert!(matches!(refused, Err(WriteError::Changed)));
     }
 
