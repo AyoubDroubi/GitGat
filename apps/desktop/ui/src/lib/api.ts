@@ -37,6 +37,8 @@ import type {
   ToolVersions,
   TypedMessage,
   MergeVersions,
+  Kept,
+  KeptCommit,
   RevertView,
 } from "./types";
 
@@ -153,6 +155,12 @@ export const revert = (id: string, head: string) => callRepo<string>("revert", {
 export const canUndoCommit = (id: string) => callRepo<boolean>("can_undo_commit", { id });
 /** Takes the last commit back while no server has it. Resolves with its message. */
 export const undoCommit = (id: string) => callRepo<string>("undo_commit", { id });
+export const kept = () => callRepo<Kept[]>("kept");
+export const keptCommits = () => callRepo<KeptCommit[]>("kept_commits");
+/** Brings it back as a branch, and resolves with the name of that. */
+export const getCommitBack = (id: string) => callRepo<string>("get_commit_back", { id });
+/** `undoDiscard` also in place of newer versions, which are kept in turn. */
+export const undoDiscardOver = (id: string) => callRepo<{ id: string; files: number } | null>("undo_discard_over", { id });
 /** The two versions of a file with a conflict. */
 export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
 /** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */

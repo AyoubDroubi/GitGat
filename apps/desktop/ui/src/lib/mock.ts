@@ -37,6 +37,8 @@ import type {
   TypedMessage,
   MergeVersions,
   Merging,
+  Kept,
+  KeptCommit,
   RevertView,
 } from "./types";
 import { licenceOf, gameFiles, previewOf, suggest, toolsFiles, viewOf, why, type MockFiles } from "./mock-files";
@@ -861,6 +863,27 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     r.entries = [...entries, ...r.entries.filter((e) => !entries.some((x) => x.path === e.path))];
     return message;
+  },
+
+  kept() {
+    repoOrFail();
+    return [...thrownAway]
+      .map(([id, files]) => ({ id, time: Date.now(), files: files.map((e) => e.path) }))
+      .reverse() satisfies Kept[];
+  },
+
+  kept_commits() {
+    repoOrFail();
+    return [] satisfies KeptCommit[];
+  },
+
+  get_commit_back() {
+    return fail("invalid_input", "this is not kept");
+  },
+
+  undo_discard_over(args) {
+    handlers.undo_discard({ id: args.id });
+    return null;
   },
 
   merge_versions(args) {

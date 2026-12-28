@@ -300,6 +300,24 @@ export interface CombineView {
   inTheWay: CombineView["both"];
 }
 
+/** A discard that is still kept (`kept`). */
+export interface Kept {
+  id: string;
+  /** Milliseconds since 1970. */
+  time: number;
+  files: string[];
+}
+
+/** A deleted branch, or a commit that was taken back (`kept_commits`). */
+export interface KeptCommit {
+  id: string;
+  time: number;
+  /** null: a commit that was taken back. */
+  branch: string | null;
+  commit: string;
+  summary: string;
+}
+
 /** What a revert will do (`revert_preview`). Nothing has changed yet. */
 export interface RevertView {
   summary: string;
