@@ -3,7 +3,28 @@
 use barrage_core::{ChangeKind, RepoPath};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Discarded, GitCli, GitError, Side, update::name_files};
+use crate::{Discarded, GitCli, GitError, Kept, Side, update::name_files};
+
+/// The files of `mine` that are still kept, so not in the folder. When that
+/// could not be read, all of `paths`: better one name too many than a file that
+/// nobody looks for.
+fn still_kept(
+    all: Result<Vec<Kept>, GitError>,
+    mine: &[Discarded],
+    paths: &[RepoPath],
+) -> Vec<String> {
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    match all {
+        Ok(all) => all
+            .into_iter()
+            .filter(|k| mine.iter().any(|d| d.id == k.id))
+            .flat_map(|k| k.files)
+            .collect(),
+        Err(_) => paths.iter().map(|p| p.as_str().to_owned()).collect(),
+    }
+}
 
 impl GitCli {
     /// Pulls although `paths` hold open changes. With [`Side::Theirs`] the
@@ -30,15 +51,7 @@ impl GitCli {
             // lie there already: that is left, and named.
             let _ = self.bring_back(&discard.id, result.is_ok()).await;
         }
-        let is_mine = |id: &str| kept.iter().any(|d| d.id == id);
-        let not_back = match self.kept().await {
-            Ok(all) => all
-                .into_iter()
-                .filter(|k| is_mine(&k.id))
-                .flat_map(|k| k.files)
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let not_back = still_kept(self.kept().await, &kept, paths);
         (result, not_back)
     }
 
@@ -86,5 +99,31 @@ impl GitCli {
         kept.extend(away);
         done?;
         self.pull(cancel).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_named_when_nobody_knows_whether_they_are_back() {
+        let paths = [RepoPath::parse("a.uasset").unwrap()];
+        let mine = [Discarded {
+            id: "1".into(),
+            files: 1,
+        }];
+        let kept = |id: &str, file: &str| Kept {
+            id: id.into(),
+            time: 0,
+            files: vec![file.into()],
+        };
+        let unread = || Err(GitError::Parse("unreadable".into()));
+        assert_eq!(still_kept(unread(), &mine, &paths), ["a.uasset"]);
+        // Nothing was put away, so nothing can be missing.
+        assert!(still_kept(unread(), &[], &paths).is_empty());
+        let all = vec![kept("1", "a.uasset"), kept("2", "older.uasset")];
+        assert_eq!(still_kept(Ok(all), &mine, &paths), ["a.uasset"]);
+        assert!(still_kept(Ok(Vec::new()), &mine, &paths).is_empty());
     }
 }
