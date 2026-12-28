@@ -17,7 +17,13 @@ const OPENED = new Set(
     .split(/\s+/),
 );
 
-const isOpened = (path: string) => OPENED.has(/\.([^./]+)$/.exec(path)?.[1].toLowerCase() ?? "");
+/** Text without a kind that says so. */
+const OPENED_NAMES = new Set(`.editorconfig .gitattributes .gitignore codeowners license`.split(" "));
+
+function isOpened(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  return OPENED_NAMES.has(name) || OPENED.has(/\.([^.]+)$/.exec(name)?.[1] ?? "");
+}
 
 /** Runs what leaves Gate, and says why when it could not. */
 async function leave(call: () => Promise<unknown>): Promise<void> {

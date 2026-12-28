@@ -78,6 +78,15 @@ const OPENED: [&str; 58] = [
     "yml",
 ];
 
+/// Text files whose whole name says what they are.
+const OPENED_NAMES: [&str; 5] = [
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "codeowners",
+    "license",
+];
+
 fn gone() -> ApiError {
     ApiError::new("file_gone", "The file isn't there any more.")
 }
@@ -124,6 +133,9 @@ fn is_opened(name: &str, programs: &str) -> bool {
     // spaces at the end.
     if name.contains(':') || name.ends_with(['.', ' ']) {
         return false;
+    }
+    if OPENED_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return true;
     }
     let Some((_, kind)) = name.rsplit_once('.') else {
         return false;
@@ -264,12 +276,16 @@ mod tests {
         let ui = include_str!("../../../ui/src/lib/outside.ts");
         let list = ui.split('`').nth(3).unwrap();
         assert_eq!(list.split_whitespace().collect::<Vec<_>>(), OPENED);
+        let names = ui.split('`').nth(5).unwrap();
+        assert_eq!(names.split_whitespace().collect::<Vec<_>>(), OPENED_NAMES);
     }
 
     #[test]
     fn a_program_does_not_pass_as_a_text_file() {
         assert!(is_opened("notes.txt", PROGRAMS));
         assert!(is_opened("Shot.PNG", PROGRAMS));
+        assert!(is_opened(".gitignore", PROGRAMS));
+        assert!(is_opened("License", PROGRAMS));
         for name in [
             "a.txt.exe",
             "a.exe:b.txt",
@@ -278,6 +294,9 @@ mod tests {
             "a.exe .",
             "txt",
             "Makefile",
+            "LICENSE.exe",
+            "LICENSE:run",
+            "a.gitignore",
             "",
         ] {
             assert!(!is_opened(name, PROGRAMS), "{name}");
