@@ -68,7 +68,12 @@ export class Draft {
 class Drafts {
   private byRoot = new Map<string, Draft>();
 
-  constructor() {
+  private listens = false;
+
+  /** With the first draft, not while the modules still load: the mock imports this one. */
+  private listen(): void {
+    if (this.listens) return;
+    this.listens = true;
     // Not on `pagehide`: a call from there does not arrive any more.
     void api.onClosing(() => {
       for (const draft of this.byRoot.values()) draft.flush();
@@ -76,6 +81,7 @@ class Drafts {
   }
 
   of(root: string): Draft {
+    this.listen();
     let draft = this.byRoot.get(root);
     if (!draft) {
       draft = new Draft(root);
