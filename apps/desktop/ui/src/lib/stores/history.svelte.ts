@@ -44,6 +44,7 @@ class HistoryStore {
   fileDiff = $state.raw<FileDiff | null>(null);
   fileDiffLoading = $state(false);
   fileDiffFull = $state(false);
+  fileDiffFailed = $state(false);
 
   /** Id of the commit that `find` looks for. */
   looking = $state<string | null>(null);
@@ -337,6 +338,7 @@ class HistoryStore {
     if (!id || !path) return;
     const seq = ++this.diffSeq;
     this.fileDiffLoading = true;
+    this.fileDiffFailed = false;
     try {
       const diff = await api.commitFileDiff(id, path, full);
       if (seq !== this.diffSeq) return;
@@ -345,6 +347,7 @@ class HistoryStore {
     } catch (e) {
       if (seq !== this.diffSeq || isRefused(e)) return;
       this.fileDiff = null;
+      this.fileDiffFailed = true;
       toasts.error(e);
     } finally {
       if (seq === this.diffSeq) this.fileDiffLoading = false;

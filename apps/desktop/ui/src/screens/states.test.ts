@@ -3,15 +3,17 @@ import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Toast from "../lib/components/Toast.svelte";
 import TopBar from "../lib/components/TopBar.svelte";
-import { MOCK_ROOT, mockCalls, mockClean, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
+import { failMock, MOCK_ROOT, mockCalls, mockClean, mockEditFile, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { branches } from "../lib/stores/branches.svelte";
 import { changes } from "../lib/stores/changes.svelte";
+import { history } from "../lib/stores/history.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
 import Branches from "./Branches.svelte";
 import Changes from "./Changes.svelte";
+import History from "./History.svelte";
 
 async function openIn(which: MockGitCase | null) {
   resetMock();
@@ -299,5 +301,39 @@ describe("long errors", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a diff that could not be read", () => {
+  const FAILED = "The changes of this file could not be read.";
+
+  it("is said in Changes, with a way to try again", async () => {
+    await openIn(null);
+    const { container, getByRole, queryByText, findByText } = render(Changes);
+    // Opening the screen reads the status and the diff again: let that end first.
+    await changes.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    const other = changes.rows().find((r) => r.path !== changes.selected?.path)!;
+    failMock("file_diff", { kind: "io", message: "The file is in use." });
+    changes.select(other);
+    await findByText(FAILED);
+    expect(queryByText("Select a file to see its changes.")).toBeNull();
+    await fireEvent.click(getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(changes.diff).not.toBeNull());
+    expect(container.textContent).not.toContain(FAILED);
+  });
+
+  it("is said for the file of a commit too", async () => {
+    await openIn(null);
+    const { container, getByRole, findByText } = render(History);
+    await history.refresh();
+    history.select(0);
+    await waitFor(() => expect(history.files?.files.length).toBeGreaterThan(0));
+    failMock("commit_file_diff", { kind: "io", message: "Broken" });
+    await history.selectFile(history.files!.files[0].path);
+    await findByText(FAILED);
+    await fireEvent.click(getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(history.fileDiff).not.toBeNull());
+    expect(container.textContent).not.toContain(FAILED);
   });
 });

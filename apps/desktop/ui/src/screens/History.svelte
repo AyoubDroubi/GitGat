@@ -268,6 +268,8 @@
               loading={history.fileDiffLoading}
               fullLoading={history.fileDiffLoading && !history.fileDiffFull}
               onshowfull={() => void history.showFullFileDiff()}
+              failed={history.fileDiffFailed}
+              onretry={() => history.selectedFile && void history.selectFile(history.selectedFile)}
             >
               {#snippet actions()}
                 <button type="button" class="close" onclick={closeDiff}>Close</button>

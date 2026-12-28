@@ -37,6 +37,8 @@ class ChangesStore {
   diffLoading = $state(false);
   /** The current diff was requested with `full: true`. */
   diffFull = $state(false);
+  /** The last read of the selected file's diff failed. */
+  diffFailed = $state(false);
   /** Stage/unstage/discard in flight. */
   busy = $state(false);
   committing = $state(false);
@@ -310,6 +312,7 @@ class ChangesStore {
   async loadDiff(full: boolean, background = false): Promise<void> {
     const sel = this.selected;
     const seq = ++this.diffSeq;
+    if (!background) this.diffFailed = false;
     if (!sel) {
       this.diff = null;
       this.diffWanted = null;
@@ -332,10 +335,12 @@ class ChangesStore {
       const diff = await api.fileDiff(sel.path, sel.side === "staged", full);
       if (seq !== this.diffSeq) return;
       this.diff = diff;
+      this.diffFailed = false;
       this.diffFull = full;
     } catch (e) {
       if (seq !== this.diffSeq || api.isRefused(e)) return;
       this.diff = null;
+      this.diffFailed = true;
       this.diffWanted = null;
       toasts.error(e, { background });
     } finally {

@@ -590,6 +590,8 @@
             loading={changes.diffLoading}
             fullLoading={changes.diffLoading && changes.diffFull === false}
             onshowfull={() => void changes.showFullDiff()}
+            failed={changes.diffFailed}
+            onretry={() => void changes.loadDiff(false)}
             instead={selectedEntry?.conflicted ? conflict : undefined}
           >
             {#snippet actions()}

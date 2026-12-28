@@ -67,6 +67,8 @@
     fullLoading = false,
     mode = $bindable("unified"),
     onshowfull,
+    failed = false,
+    onretry,
     actions,
     notice,
     instead,
@@ -78,6 +80,9 @@
     fullLoading?: boolean;
     mode?: DiffMode;
     onshowfull?: () => void;
+    /** Nothing is shown because the diff could not be read. */
+    failed?: boolean;
+    onretry?: () => void;
     /** Buttons at the right of the header (Stage file, Discard). */
     actions?: Snippet;
     /** Card shown above the diff (e.g. a teammate's lock). */
@@ -139,6 +144,11 @@
 
   {#if instead}
     {@render instead()}
+  {:else if !diff && failed && !loading}
+    <div class="truncated" role="status">
+      <span>The changes of this file could not be read.</span>
+      <button type="button" onclick={() => onretry?.()}>Try again</button>
+    </div>
   {:else if !diff}
     <p class="placeholder">{loading ? "Loading diff…" : "Select a file to see its changes."}</p>
   {:else if binary}
