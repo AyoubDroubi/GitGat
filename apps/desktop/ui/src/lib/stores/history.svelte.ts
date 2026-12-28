@@ -62,7 +62,9 @@ class HistoryStore {
   private filesPromise: Promise<void> = Promise.resolve();
   private diffSeq = 0;
 
-  selected = $derived(this.selectedIndex >= 0 ? (this.rows[this.selectedIndex] ?? null) : null);
+  /** A commit of a search, shown in place of the selected one. */
+  private picked = $state.raw<HistoryRow | null>(null);
+  selected = $derived(this.picked ?? (this.selectedIndex >= 0 ? (this.rows[this.selectedIndex] ?? null) : null));
   /** Widest lane count among the loaded rows. */
   lanes = $derived(this.rows.reduce((m, r) => Math.max(m, r.graph.width, r.graph.column + 1), 1));
 
@@ -82,6 +84,7 @@ class HistoryStore {
     this.loaded = false;
     this.error = null;
     this.selectedIndex = -1;
+    this.picked = null;
     this.looking = null;
     this.scrollTop = 0;
     this.clearFiles();
@@ -145,6 +148,14 @@ class HistoryStore {
     if (index < 0 || index >= this.rows.length) return;
     this.looking = null;
     this.selectedIndex = index;
+    this.syncFiles();
+  }
+
+  /** Shows a commit that need not be among `rows`; null goes back to the selected one. */
+  pick(row: HistoryRow | null): void {
+    if (this.picked === row) return;
+    this.looking = null;
+    this.picked = row;
     this.syncFiles();
   }
 

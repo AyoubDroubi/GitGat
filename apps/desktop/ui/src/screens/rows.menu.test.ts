@@ -45,7 +45,7 @@ describe("the menu of a changed file", () => {
     const path = "Config/DefaultEngine.ini";
     await fireEvent.contextMenu(row(container, `unstaged:${path}`));
     expect(changes.selected).toEqual({ path, side: "unstaged" });
-    expect(labels()).toEqual(["Stage", "Discard changes…", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
+    expect(labels()).toEqual(["Stage", "Discard changes…", "—", "Open", "Show in Explorer", "File history", "—", "Copy path", "Copy full path"]);
     await pick("Discard changes…");
     await waitFor(() => expect(container.ownerDocument.querySelector("dialog[open]")).toBeTruthy());
     expect(mockCalls.filter((c) => c.command === "discard_paths")).toHaveLength(0);
@@ -56,7 +56,7 @@ describe("the menu of a changed file", () => {
     await pick("Stage");
     await waitFor(() => expect(getByText("Staged · 3")).toBeTruthy());
     await fireEvent.contextMenu(row(container, `staged:${path}`));
-    expect(labels()).toEqual(["Unstage", "—", "Open", "Show in Explorer", "—", "Copy path", "Copy full path"]);
+    expect(labels()).toEqual(["Unstage", "—", "Open", "Show in Explorer", "File history", "—", "Copy path", "Copy full path"]);
   });
 
   it("offers no Discard for a new file, and says why a locked one can't be staged", async () => {
@@ -115,7 +115,7 @@ describe("the menu of an asset", () => {
       return found!;
     });
     await fireEvent.contextMenu(plain);
-    expect(labels()).toEqual(["Show in Explorer", "—", "Copy path", "Copy full path", "Copy Unreal path"]);
+    expect(labels()).toEqual(["Show in Explorer", "File history", "—", "Copy path", "Copy full path", "Copy Unreal path"]);
     await pick("Copy Unreal path");
     expect(writeText.mock.lastCall![0]).toBe(
       `/Game/${plain.dataset.path!.replace(/^Content\//, "").replace(/\.[^.]+$/, "")}`,

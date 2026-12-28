@@ -29,6 +29,7 @@
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
+  import { historyItem } from "../lib/stores/finder.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { view } from "../lib/view.svelte";
   import type { AffectedFile, ChangeEntry, DiffLine, IgnoreTarget, Side } from "../lib/types";
@@ -225,7 +226,8 @@
   function menuOf({ side, entry }: { side: Side; entry: ChangeEntry }): MenuEntry[] {
     const { path } = entry;
     const isGone = entry.unstaged === "D" || (entry.staged === "D" && entry.unstaged === null);
-    const place: MenuEntry[] = [!isGone && openItem(path), explorerItem(path), "line", ...pathItems(path)];
+    const isFresh = entry.unstaged === "?" || entry.staged === "A";
+    const place: MenuEntry[] = [!isGone && openItem(path), explorerItem(path), !isFresh && historyItem(path), "line", ...pathItems(path)];
     const why = changes.gitLocked
       ? "git is locked by index.lock"
       : changes.busy

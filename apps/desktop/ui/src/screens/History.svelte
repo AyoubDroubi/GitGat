@@ -2,6 +2,8 @@
   import { tick, untrack } from "svelte";
   import CommitDetails from "../lib/components/CommitDetails.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
+  import FoundList from "../lib/components/FoundList.svelte";
+  import Icon from "../lib/components/Icon.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
@@ -12,9 +14,11 @@
   import VirtualList from "../lib/components/VirtualList.svelte";
   import { commitDescription } from "../lib/api";
   import { copyKey, copyText } from "../lib/copy";
-  import { exactTime, historyDate } from "../lib/format";
+  import { exactTime, historyDate, splitPath } from "../lib/format";
   import { laneX, ROW_HEIGHT } from "../lib/graph";
+  import { letterOf } from "../lib/keys";
   import { menuOn } from "../lib/menu";
+  import { finder } from "../lib/stores/finder.svelte";
   import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
@@ -32,6 +36,8 @@
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
   let revertDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
+  let found: { focusRow(i: number): Promise<void> } | undefined = $state();
+  let searchInput: HTMLInputElement | undefined = $state();
   let visible = $state.raw({ first: 0, last: 1 });
 
   /** The one row that Tab reaches: the selected one, or the first in view. */
@@ -45,8 +51,15 @@
   const graphWidth = $derived(
     Math.max(64, Math.min(laneX(MAX_LANES - 1) + 20, laneX(history.lanes - 1) + 20)),
   );
+  const many = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "commit" : "commits"}`;
   const countLabel = $derived(
-    history.loaded
+    finder.path !== null
+      ? finder.running && finder.rows.length === 0
+        ? ""
+        : `${many(finder.rows.length)}${finder.hasMore ? " or more" : ""}`
+      : finder.active
+        ? `${finder.rows.length.toLocaleString("en-US")} found in ${many(finder.looked)}${finder.running ? " so far" : finder.stopped ? ", not searched to the end" : ""}`
+        : history.loaded
       ? `All branches · ${history.rows.length.toLocaleString("en-US")}${history.hasMore ? "+" : ""} commits`
       : "All branches",
   );
@@ -146,6 +159,8 @@
   }
 
   async function goToParent(id: string) {
+    finder.close();
+    await tick();
     const found = await history.find(id);
     if (found === "missing") toasts.info(`${id.slice(0, 7)} is not among the commits read so far. Scroll down to read more.`);
     if (found !== "found") return;
@@ -164,14 +179,41 @@
   function onPanesKeydown(e: KeyboardEvent) {
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (history.selectedFile) closeDiff();
-    else if (e.target instanceof HTMLElement && e.target.closest(".details")) void focusRow(history.selectedIndex);
+    else if (e.target instanceof HTMLElement && e.target.closest(".details")) {
+      if (finder.active) void found?.focusRow(finder.index);
+      else void focusRow(history.selectedIndex);
+    } else if (finder.active) leaveFinder();
     else return;
     e.preventDefault();
+  }
+
+  function leaveFinder() {
+    finder.close();
+    searchInput?.focus();
+  }
+
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && finder.active) leaveFinder();
+    else if (e.key === "ArrowDown" && finder.active) {
+      finder.select(0);
+      void found?.focusRow(0);
+    } else return;
+    e.preventDefault();
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || !["k", "f"].includes(letterOf(e))) return;
+    if (!searchInput || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
   }
 
   const rowLabel = (r: HistoryRow) =>
     [r.summary, ...r.refs.map((x) => x.name), r.authorName, historyDate(r.time), r.shortId].join(", ");
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} />
 
 <RevertDialog bind:this={revertDialog} />
 
@@ -180,17 +222,51 @@
 {:else}
   <div class="screen">
     <TopBar title="History">
-      <span class="count">{countLabel}</span>
+      <span class="count" role="status">{countLabel}</span>
+      {#if finder.running && finder.path === null && finder.looked > 0}
+        <button type="button" class="link" onclick={() => finder.stop()}>Cancel</button>
+      {/if}
+      <label class="find">
+        <Icon name="search" size={14} />
+        <input
+          bind:this={searchInput}
+          value={finder.text}
+          oninput={(e) => finder.search(e.currentTarget.value)}
+          onkeydown={onSearchKeydown}
+          aria-label="Search the history"
+          placeholder="Message, author or commit ID"
+          dir="auto"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        {#if finder.text}
+          <button type="button" class="clear" aria-label="Clear the search" title="Clear the search (Esc)" onclick={leaveFinder}>
+            <Icon name="close" size={12} />
+          </button>
+        {:else}<kbd>Ctrl K</kbd>{/if}
+      </label>
     </TopBar>
 
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="panes" onkeydown={onPanesKeydown}>
       <section class="commits" aria-label="Commits">
-        <div class="columns" aria-hidden="true">
-          <span style:width="{graphWidth}px">Graph</span><span>Message</span><span class="author-head">Author</span><span>Date</span><span class="hash">Commit</span>
+        {#if finder.path !== null}
+          <div class="of-file">
+            <strong title={finder.path}>History of <bdi dir="ltr">{splitPath(finder.path).name}</bdi></strong>
+            <button type="button" class="btn" onclick={leaveFinder}>All commits</button>
+          </div>
+        {/if}
+        <div class={["columns", finder.active && "flat"]} aria-hidden="true">
+          {#if !finder.active}<span style:width="{graphWidth}px">Graph</span>{/if}<span>Message</span><span class="author-head">Author</span><span>Date</span><span class="hash">Commit</span>
         </div>
 
-        {#if history.error && !history.loaded}
+        {#if finder.active}
+          <FoundList
+            bind:this={found}
+            onenter={() => details?.focus()}
+            onrevert={(row) => void revertDialog?.ask({ ...row, refs: [], graph: { column: 0, parentColumns: [], width: 1 } })}
+          />
+        {:else if history.error && !history.loaded}
           <div class="fill" role="alert">
             <EmptyState
               icon="alert"
@@ -388,6 +464,90 @@
     color: var(--fg-2);
     border-bottom: 1px solid var(--line);
     flex: none;
+  }
+  .columns.flat {
+    grid-template-columns: minmax(0, 1fr) 110px 84px 60px;
+  }
+  @container (max-width: 640px) {
+    .columns.flat {
+      grid-template-columns: minmax(0, 1fr) 90px 80px;
+    }
+  }
+  @container (max-width: 520px) {
+    .columns.flat {
+      grid-template-columns: minmax(0, 1fr) 80px;
+    }
+  }
+  .of-file {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .of-file strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--volt-text);
+    font: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
+  .find {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 280px;
+    min-width: 110px;
+    margin-inline-start: auto;
+    padding: 7px 10px;
+    background: var(--bg-2);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-2);
+  }
+  .find:focus-within {
+    outline: 2px solid var(--volt-text);
+    outline-offset: 2px;
+  }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    outline: none;
+    color: var(--fg-0);
+  }
+  .find input::placeholder,
+  .find kbd {
+    color: var(--fg-2);
+  }
+  .find kbd {
+    font-family: var(--font-ui);
+    font-size: var(--fs-xs);
+  }
+  .find .clear {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin: -4px -6px -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg-2);
   }
   .fill {
     flex: 1;

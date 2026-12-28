@@ -265,6 +265,26 @@ export interface HistoryRow {
   graph: GraphView;
 }
 
+/** A commit of a search, or of the history of one file. */
+export interface FoundCommit {
+  id: string;
+  shortId: string;
+  parents: string[];
+  summary: string;
+  authorName: string;
+  /** Committer time, unix seconds. */
+  time: number;
+  /** The name of the file in this commit, in the history of one file. */
+  path: string | null;
+}
+
+export interface SearchPage {
+  commits: FoundCommit[];
+  /** Commits looked at, those of the parts before included. */
+  looked: number;
+  done: boolean;
+}
+
 /** One file a commit changed (`commit_files`). */
 export interface CommitFile {
   path: string;

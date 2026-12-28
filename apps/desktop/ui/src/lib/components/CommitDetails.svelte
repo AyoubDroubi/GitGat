@@ -4,6 +4,7 @@
   import { exactTime, splitPath } from "../format";
   import { menuOn } from "../menu";
   import { explorerItem } from "../outside";
+  import { historyItem } from "../stores/finder.svelte";
   import type { CommitFile, CommitFiles, HistoryRow } from "../types";
   import Icon from "./Icon.svelte";
   import RefChip from "./RefChip.svelte";
@@ -66,7 +67,7 @@
     return menuOn(fileListEl, "[data-file]", (row) => {
       const path = files?.files[Number(row.dataset.file)]?.path;
       // Not Open: that would show the file of today, not of this commit.
-      return path ? { items: [explorerItem(path), "line", ...pathItems(path)] } : null;
+      return path ? { items: [historyItem(path), explorerItem(path), "line", ...pathItems(path)] } : null;
     });
   });
 

@@ -46,6 +46,8 @@ import type {
   KeptCommit,
   MergedBranch,
   RevertView,
+  FoundCommit,
+  SearchPage,
 } from "./types";
 
 /** Every rejected call throws this. `message` is safe to show. */
@@ -229,6 +231,11 @@ export const historyPage = (skip: number, limit: number) =>
   callRepo<HistoryPage>("history_page", { skip, limit });
 /** Files commit `id` changed against its first parent. */
 export const commitFiles = (id: string) => callRepo<CommitFiles>("commit_files", { id });
+/** Commits with every word of `text` in message or author, after the first `skip`. */
+export const searchHistory = (text: string, skip: number) => callRepo<SearchPage>("search_history", { text, skip });
+/** Commits of the present branch that changed a file, also under its earlier names. */
+export const fileHistory = (path: string, skip: number, limit: number) =>
+  callRepo<FoundCommit[]>("file_history", { path, skip, limit });
 /** The message of commit `id` after its first line; empty when there is none. */
 export const commitDescription = (id: string) => callRepo<string>("commit_description", { id });
 export const commitFileDiff = (id: string, path: string, full = false) =>

@@ -6,7 +6,10 @@
 import { mockAssets, mockAssetsPage, withNewFiles } from "./mock-assets";
 import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
-import type { MockAsset, MockAssetList } from "./mock-assets";
+import type { MockAsset, MockAssetList,
+  FoundCommit,
+  SearchPage,
+} from "./mock-assets";
 import type {
   CombineView,
   AssetQuery,
@@ -282,6 +285,11 @@ const FILE_POOL = [
   "Source/Shafaq/HeroDoor.h",
   "Content/Blueprints/BP_HeroDoor.uasset",
 ];
+
+function foundCommit(c: HistoryRow, path: string | null): FoundCommit {
+  const { id, shortId, parents, summary, authorName, time } = c;
+  return { id, shortId, parents: [...parents], summary, authorName, time, path };
+}
 
 /** Files of a fixture commit: stored, the artboard's merge, or generated. */
 function filesOf(r: MockRepo, id: string): CommitFile[] {
@@ -1023,6 +1031,26 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const id = str(args, "id");
     if (!/^[0-9a-f]{40}$/i.test(id)) fail("invalid_input", `\`${id}\` is not a commit id`);
     return { files: clone(filesOf(r, id)), truncated: false } satisfies CommitFiles;
+  },
+
+  search_history(args) {
+    const r = repoOrFail();
+    const words = str(args, "text").toLowerCase().split(/\s+/).filter(Boolean);
+    const found = r.history.filter((c) =>
+      words.every((w) => `${c.summary} ${c.authorName}`.toLowerCase().includes(w) || c.id.startsWith(w)),
+    );
+    return { commits: found.map((c) => foundCommit(c, null)), looked: r.history.length, done: true } satisfies SearchPage;
+  },
+
+  file_history(args) {
+    const r = repoOrFail();
+    const path = str(args, "path");
+    checkPaths([path]);
+    const skip = Number(args.skip ?? 0);
+    return r.history
+      .filter((c) => filesOf(r, c.id).some((f) => f.path === path))
+      .slice(skip, skip + Number(args.limit ?? 100))
+      .map((c) => foundCommit(c, path));
   },
 
   commit_description(args) {

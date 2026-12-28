@@ -12,7 +12,7 @@
         { keys: ["F5"], does: "Read the changes again" },
         { keys: ["Ctrl B"], does: "The list of branches" },
         { keys: ["Ctrl O"], does: "Open a folder" },
-        { keys: ["Ctrl K", "Ctrl F"], does: "The filter, in Changes and Assets" },
+        { keys: ["Ctrl K", "Ctrl F"], does: "The filter, in Changes and Assets; the search, in History" },
         { keys: ["Esc"], does: "Close what is open" },
       ],
     },

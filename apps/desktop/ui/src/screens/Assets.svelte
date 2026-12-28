@@ -15,6 +15,7 @@
   import { route } from "../lib/route.svelte";
   import { assets } from "../lib/stores/assets.svelte";
   import { changes } from "../lib/stores/changes.svelte";
+  import { historyItem } from "../lib/stores/finder.svelte";
   import { locks } from "../lib/stores/locks.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import type { AssetRow, LocalChange, LockFilter, MockLock } from "../lib/types";
@@ -135,6 +136,7 @@
       path && change ? { label: "Show in Changes", run: () => showInChanges(path, change) } : null,
       "line",
       path ? explorerItem(path) : null,
+      path ? historyItem(path) : null,
       "line",
       ...(path ? pathItems(path) : []),
     ];
