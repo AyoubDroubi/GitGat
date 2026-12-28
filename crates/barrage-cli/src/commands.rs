@@ -9,8 +9,8 @@ use std::{
 use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
     AffectedFile, Branch, CommitFile, CommitSummary, DiffKind, FileDiff, FileState, GitCli,
-    GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Suspect,
-    Unfinished, standard::UnrealChoice,
+    GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Side,
+    Suspect, Unfinished, standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use chrono::DateTime;
@@ -53,7 +53,20 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
                 None => diff(&repo, &path, staged, list.limit).await,
             }
         }
-        Command::Log { skip, body, list } => log(&open(&[]).await?, skip, body, list.count()).await,
+        Command::Log {
+            skip,
+            body,
+            search,
+            path,
+            list,
+        } => {
+            let only = match (search, path) {
+                (Some(text), _) => Only::Words(text),
+                (None, Some(path)) => Only::File(path),
+                (None, None) => Only::All,
+            };
+            log(&open(&[]).await?, only, skip, body, list.count()).await
+        }
         Command::Show { commit, list } => show(&open(&[]).await?, &commit, list.count()).await,
         Command::Branches { remote, list } => {
             branches(&open(&[]).await?, remote, list.count()).await
@@ -88,6 +101,9 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
             message,
             with_left_over,
         } => commit(&open(&[Worktree]).await?, message, with_left_over).await,
+        Command::UndoCommit => undo_commit(&open(&[Worktree]).await?).await,
+        Command::Revert { commit } => revert(&open(&[Worktree]).await?, &commit).await,
+        Command::Resolve { path, side } => resolve(&open(&[Worktree]).await?, &path, &side).await,
         Command::Switch { branch } => switch(&open(&[Worktree]).await?, &branch).await,
         Command::Branch(BranchCommand::Create { name, from }) => {
             create_branch(&open(&[Worktree]).await?, name, &from).await
@@ -762,11 +778,39 @@ struct Log {
     truncated: bool,
 }
 
-async fn log(repo: &Repo<'_>, skip: usize, body: bool, limit: usize) -> Answer {
+/// Which commits `log` lists.
+enum Only {
+    All,
+    Words(String),
+    File(String),
+}
+
+async fn log(repo: &Repo<'_>, only: Only, skip: usize, body: bool, limit: usize) -> Answer {
     let root = repo.git.root().to_path_buf();
     // One more than asked for tells whether there are more.
+    let wanted = limit.saturating_add(1);
+    let of_file = match &only {
+        Only::File(path) => {
+            let path = parse_path(path)?;
+            let found = repo
+                .git
+                .file_history(&path, skip, wanted, repo.cancel)
+                .await?;
+            Some(found.into_iter().map(|f| f.commit).collect::<Vec<_>>())
+        }
+        _ => None,
+    };
+    let cancel = repo.cancel.clone();
     let (commits, truncated) = blocking(move || {
-        let mut found = barrage_git::history(&root, "HEAD", skip, limit.saturating_add(1))?;
+        let mut found = match (of_file, only) {
+            (Some(found), _) => found,
+            (None, Only::Words(text)) => {
+                let tips: Vec<String> = barrage_git::head_oid(&root)?.into_iter().collect();
+                let all = barrage_git::search_history(&root, &tips, &text, 0, usize::MAX, &cancel)?;
+                all.commits.into_iter().skip(skip).take(wanted).collect()
+            }
+            _ => barrage_git::history(&root, "HEAD", skip, wanted)?,
+        };
         let truncated = found.len() > limit;
         found.truncate(limit);
         let commits = found
@@ -1181,6 +1225,89 @@ async fn commit(repo: &Repo<'_>, message: Message, with_left_over: bool) -> Answ
                 "Do not push it if that is so: once pushed, it must be replaced, not only deleted.",
             );
             out
+        },
+    ))
+}
+
+#[derive(Serialize)]
+struct TakenBack {
+    /// The commit that is no longer there.
+    id: String,
+    /// Its whole message, for the next try.
+    message: String,
+}
+
+async fn undo_commit(repo: &Repo<'_>) -> Answer {
+    let id = find_commit(repo, "HEAD").await?.id;
+    let message = repo.git.undo_commit(&id, repo.cancel).await?.message;
+    Ok(reply(TakenBack { id, message }, |t| {
+        format!(
+            "Took back {}. Its files are staged.\nIts message was: {}",
+            short(&t.id),
+            clean(t.message.lines().next().unwrap_or_default())
+        )
+    }))
+}
+
+#[derive(Serialize)]
+struct Reverted {
+    /// The new commit.
+    id: String,
+    /// The one it undoes.
+    reverts: String,
+    files: Vec<String>,
+}
+
+async fn revert(repo: &Repo<'_>, name: &str) -> Answer {
+    let reverts = find_commit(repo, name).await?.id;
+    let plan = repo.git.revert_plan(&reverts, repo.cancel).await?;
+    let id = repo.git.revert(&reverts, &plan.head, repo.cancel).await?;
+    Ok(reply(
+        Reverted {
+            id,
+            reverts,
+            files: plan.files,
+        },
+        |r| {
+            let mut out = format!("{} undoes {}", short(&r.id), short(&r.reverts));
+            for path in &r.files {
+                let _ = write!(out, "\n{}", clean(path));
+            }
+            out
+        },
+    ))
+}
+
+#[derive(Serialize)]
+struct Resolved {
+    path: String,
+    /// `mine` or `theirs`.
+    used: String,
+    /// Files that still have a conflict.
+    left: usize,
+}
+
+async fn resolve(repo: &Repo<'_>, path: &str, side: &str) -> Answer {
+    let path = parse_path(path)?;
+    let which = if side == "mine" {
+        Side::Mine
+    } else {
+        Side::Theirs
+    };
+    repo.git.take_version(&path, which, repo.cancel).await.0?;
+    let changes = repo.git.status(repo.cancel).await?;
+    Ok(reply(
+        Resolved {
+            path: path.as_str().to_owned(),
+            used: side.to_owned(),
+            left: changes.iter().filter(|c| c.conflicted).count(),
+        },
+        |r| {
+            let path = clean(&r.path);
+            match r.left {
+                0 => format!("{path} is solved. `barrage commit` finishes the merge."),
+                n => format!("{path} is solved. Files with a conflict: {n}"),
+            }
         },
     ))
 }

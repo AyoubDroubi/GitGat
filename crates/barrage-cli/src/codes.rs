@@ -35,8 +35,13 @@ impl Code {
     pub fn all() -> impl Iterator<Item = Code> {
         GitErrorKind::ALL
             .iter()
-            // Only `discard` fails this way, and there is no `discard` here.
-            .filter(|k| **k != GitErrorKind::UntrackedDiscard)
+            // Only what the window alone can do fails this way.
+            .filter(|k| {
+                !matches!(
+                    k,
+                    GitErrorKind::UntrackedDiscard | GitErrorKind::DiffChanged
+                )
+            })
             .map(|k| Code::Git(*k))
             .chain([
                 Code::Usage,
@@ -154,7 +159,7 @@ impl Code {
                 NoUpstream => "Run `barrage push --set-upstream` first.",
                 UntrackedDiscard => "Untracked files are never deleted.",
                 Conflicts => {
-                    "Some files have conflicts. A person has to resolve them, then each file is staged by name."
+                    "Two people changed the same file. A person decides which version stays: `barrage resolve <path> --use mine` or `--use theirs` takes one whole. A file put right by hand is staged by name."
                 }
                 NothingToCommit => "Stage something first with `barrage stage`.",
                 IdentityUnknown => "Set `user.name` and `user.email` in the Git configuration.",
@@ -167,6 +172,7 @@ impl Code {
                 CommitNotFound => {
                     "Use an id from `barrage log`, whole or its first characters, or the name of a branch."
                 }
+                DiffChanged => "The file changed meanwhile. Read its changes again.",
                 PathTooLong => {
                     "A person decides whether this repository may have long paths: `git config core.longpaths true`. Then run the same command again."
                 }

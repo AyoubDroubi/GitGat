@@ -495,6 +495,90 @@ fn staging_everything_does_not_declare_conflicts_resolved() {
 }
 
 #[test]
+fn log_finds_words_and_the_commits_of_one_file() {
+    let repo = with_rules();
+    repo.write("Door.txt", b"1\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "feat: a Door for the hero"]);
+    repo.git(&["mv", "Door.txt", "Gate.txt"]);
+    repo.git(&["commit", "-qm", "rename it"]);
+    let found = |args: &[&str]| -> Vec<String> {
+        let l = ok(&repo, &[&["log"], args].concat());
+        let commits = l["commits"].as_array().unwrap();
+        let summary = |c: &Value| c["summary"].as_str().unwrap().to_owned();
+        commits.iter().map(summary).collect()
+    };
+    assert_eq!(
+        found(&["--search", "HERO door"]),
+        ["feat: a Door for the hero"]
+    );
+    assert!(found(&["--search", "nothing like it"]).is_empty());
+    assert_eq!(
+        found(&["--path", "Gate.txt"]),
+        ["rename it", "feat: a Door for the hero"]
+    );
+    assert_eq!(
+        found(&["--path", "Gate.txt", "--limit", "1"]),
+        ["rename it"]
+    );
+    fails(&repo, &["log", "--path", "a", "--search", "b"], 2, "usage");
+}
+
+#[test]
+fn a_commit_is_taken_back_until_it_is_pushed_and_reverted_after_it() {
+    let repo = with_rules();
+    repo.write("a.txt", b"one\n");
+    ok(&repo, &["stage", "a.txt"]);
+    let first = ok(&repo, &["commit", "-m", "add a\n\nwhy"]);
+    let back = ok(&repo, &["undo-commit"]);
+    assert_eq!(back["id"], first["id"]);
+    assert!(back["message"].as_str().unwrap().contains("why"));
+    assert_eq!(ok(&repo, &["status"])["files"][0]["staged"], "A");
+    let id = ok(&repo, &["commit", "-m", "add a"])["id"].clone();
+    repo.git(&["push", "-q", "origin", "main"]);
+    fails(&repo, &["undo-commit"], 2, "invalid_input");
+    let undone = ok(&repo, &["revert", id.as_str().unwrap()]);
+    assert_eq!(undone["reverts"], id);
+    assert_eq!(strings(&undone["files"]), ["a.txt"]);
+    assert!(!repo.work.path().join("a.txt").exists());
+    assert_eq!(ok(&repo, &["status"])["total"], 0);
+}
+
+#[test]
+fn a_conflict_is_solved_with_one_version() {
+    let repo = TestRepo::new();
+    repo.git(&["checkout", "-q", "-b", "a"]);
+    repo.write("README.md", b"a\n");
+    repo.git(&["commit", "-qam", "a"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("README.md", b"b\n");
+    repo.git(&["commit", "-qam", "b"]);
+    let merge = Command::new("git")
+        .args(["merge", "a"])
+        .current_dir(repo.work.path())
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    fails(&repo, &["resolve", "README.md"], 2, "usage");
+    let solved = ok(&repo, &["resolve", "README.md", "--use", "theirs"]);
+    assert_eq!(
+        (&solved["used"], &solved["left"]),
+        (&"theirs".into(), &0.into())
+    );
+    assert_eq!(
+        std::fs::read(repo.work.path().join("README.md")).unwrap(),
+        b"a\n"
+    );
+    ok(&repo, &["commit", "-m", "merge"]);
+    fails(
+        &repo,
+        &["resolve", "README.md", "--use", "mine"],
+        2,
+        "invalid_input",
+    );
+}
+
+#[test]
 fn unstaging_a_rename_takes_back_both_halves() {
     let repo = TestRepo::new();
     repo.git(&["mv", "README.md", "READ.md"]);

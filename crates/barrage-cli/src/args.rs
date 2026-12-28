@@ -66,6 +66,12 @@ pub enum Command {
         /// Give the whole message of each commit, not only its first line
         #[arg(long)]
         body: bool,
+        /// Only commits with each of these words in message or author, ignoring case
+        #[arg(long, value_name = "TEXT")]
+        search: Option<String>,
+        /// Only commits that changed this file, also under its earlier names
+        #[arg(long, value_name = "PATH", conflicts_with = "search")]
+        path: Option<String>,
         #[command(flatten)]
         list: Limit<50>,
     },
@@ -114,6 +120,21 @@ pub enum Command {
         /// Commit files that a stopped switch or pull left, too. Refused without it
         #[arg(long)]
         with_left_over: bool,
+    },
+    /// Take back the last commit, while no server has it. Its files stay staged
+    UndoCommit,
+    /// Undo an older commit with a new one. The old one stays, nothing is pushed
+    Revert {
+        /// Id from `log`, whole or its first characters
+        commit: String,
+    },
+    /// Solve a conflict in one file with one of the two versions, whole
+    Resolve {
+        /// Path from the root of the repository, as `status` prints it
+        path: String,
+        /// Which version stays. A person decides that
+        #[arg(long = "use", value_name = "SIDE", value_parser = ["mine", "theirs"])]
+        side: String,
     },
     /// Switch to another branch. Refused while tracked files have changes
     Switch {
@@ -294,8 +315,8 @@ impl Access {
         Some(match name {
             "status" | "assets" | "diff" | "log" | "show" | "branches" | "rules" | "describe"
             | "files list" | "why" | "try-rule" => Access::ReadOnly,
-            "stage" | "unstage" | "commit" | "switch" | "branch create" | "branch delete"
-            | "files create" | "skill" => Access::Local,
+            "stage" | "unstage" | "commit" | "undo-commit" | "revert" | "resolve" | "switch"
+            | "branch create" | "branch delete" | "files create" | "skill" => Access::Local,
             "fetch" | "pull" | "push" | "doctor" => Access::Network,
             _ => return None,
         })
