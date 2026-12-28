@@ -78,7 +78,8 @@
       const lines = added.split(/\r?\n/).filter(Boolean).length;
       if (here.isOpen()) onadded(lines, added);
     } catch (err) {
-      if (here.isOpen()) error = friendlyMessage(api.toApiError(err));
+      // In a closed dialog nobody would see it.
+      if (here.isOpen() && rules) error = friendlyMessage(api.toApiError(err));
       else here.failed(err);
     } finally {
       writing = false;
@@ -115,7 +116,7 @@
       </ul>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
-        <button type="button" bind:this={cancel} onclick={onclose}>Cancel</button>
+        <button type="button" bind:this={cancel} onclick={onclose}>{writing ? "Close" : "Cancel"}</button>
         <button type="submit" class="go" disabled={writing || inOrder.length === 0}>
           {writing ? "Adding…" : inOrder.length === 1 ? "Add 1 rule" : `Add ${inOrder.length} rules`}
         </button>

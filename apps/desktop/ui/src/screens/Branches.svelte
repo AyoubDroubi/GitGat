@@ -14,6 +14,7 @@
   import { historyDate, relativeTime, shortId } from "../lib/format";
   import { menuOn, type MenuEntry } from "../lib/menu";
   import { route } from "../lib/route.svelte";
+  import { toasts } from "../lib/stores/toast.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { branches } from "../lib/stores/branches.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -192,7 +193,7 @@
   function activate(item: Item) {
     if (switchBlocked) return;
     if (item.t === "local") {
-      if (!item.branch.isHead) void branches.switchTo(item.branch.name);
+      if (!item.branch.isHead) void switchTo(item.branch.name);
     } else if (item.t === "remote") void branches.checkout(item.branch.name);
   }
 
@@ -233,6 +234,10 @@
     }
     if (renameTaken !== renaming) {
       const problem = await branches.rename(renaming, renameTaken);
+      if (problem && !renameDialog?.open) {
+        toasts.error({ kind: "git", message: `${renaming} was not renamed. ${problem}` });
+        return;
+      }
       if (problem) {
         renameError = problem;
         renameInput?.focus();
@@ -300,6 +305,11 @@
     const here = repo.here();
     const problem = await branches.create(name, newStart || undefined);
     creating = false;
+    // Cancel or Escape meanwhile: the branch is there or not, but nobody waits for the switch.
+    if (!newDialog?.open) {
+      if (problem) toasts.error({ kind: "git", message: `${name} was not created. ${problem}` });
+      return;
+    }
     if (problem) {
       newError = problem;
       newInput?.focus();
@@ -307,7 +317,16 @@
     }
     closeModal(newDialog);
     // "" says that it did not work, and that a message says why.
-    if (problem === null && newSwitch && here.isOpen()) await branches.switchTo(name);
+    if (problem === null && newSwitch && here.isOpen()) await switchTo(name);
+  }
+
+  /** Why it was refused stands on this screen: said elsewhere when the person has left it. */
+  async function switchTo(name: string) {
+    const here = repo.here();
+    if (await branches.switchTo(name)) return;
+    if (here.isOpen() && branches.blocked && route.current !== "branches") {
+      toasts.info(`Can't switch to ${name} yet. Branches says why.`);
+    }
   }
 </script>
 
@@ -364,7 +383,7 @@
                     switching={branches.switching === item.branch.name}
                     onselect={() => (selected = item.branch.name)}
                     onactivate={() => activate(item)}
-                    onswitch={() => void branches.switchTo(item.branch.name)}
+                    onswitch={() => void switchTo(item.branch.name)}
                     onpush={(setUpstream) => void sync.run("push", item.branch.name, setUpstream)}
                     ondelete={() => void askDelete(item.branch.name)}
                   />
@@ -478,7 +497,7 @@
       </label>
       <label class="check"><input type="checkbox" bind:checked={newSwitch} /> Switch to it</label>
       <div class="dialog-actions">
-        <button type="button" class="btn" onclick={() => closeModal(newDialog)}>Cancel</button>
+        <button type="button" class="btn" onclick={() => closeModal(newDialog)}>{creating ? "Close" : "Cancel"}</button>
         <button type="submit" class="btn primary" disabled={creating}>Create branch</button>
       </div>
     </form>

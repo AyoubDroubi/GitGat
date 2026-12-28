@@ -507,10 +507,10 @@ class ChangesStore {
   }
 
   /** The replaced versions may exist nowhere else. */
-  private offerStaged(files: Replaced[]): void {
+  private offerStaged(files: Replaced[], what = "Replaced the staged version of"): void {
     if (files.length === 0) return;
     const count = files.length === 1 ? "1 file" : `${files.length.toLocaleString("en")} files`;
-    toasts.undoBriefly(`Replaced the staged version of ${count}.`, () => {
+    toasts.undoBriefly(`${what} ${count}.`, () => {
       void this.mutate(async () => {
         const left = await api.undoStage(files);
         if (left.length === 1) toasts.info("Left 1 file as it is: another version is staged by now.");
@@ -554,7 +554,7 @@ class ChangesStore {
   }
 
   unstage(paths: string[]): Promise<void> {
-    return this.mutate(() => api.unstagePaths(paths));
+    return this.mutate(async () => this.offerStaged(await api.unstagePaths(paths), "Unstaged a version that differs from the folder, in"));
   }
 
   discard(paths: string[]): Promise<void> {

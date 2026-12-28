@@ -658,7 +658,13 @@
           </div>
         {:else if changes.total === 0}
           <div class="clean">
-            <EmptyState icon="changes" title="No changes" body="The working tree matches the last commit." />
+            <EmptyState
+              icon="changes"
+              title="No changes"
+              body={repo.head || repo.summary?.detachedAt
+                ? "The working tree matches the last commit."
+                : "There is nothing to commit."}
+            />
           </div>
         {:else if changes.staged.length + changes.unstaged.length === 0}
           <div class="clean">

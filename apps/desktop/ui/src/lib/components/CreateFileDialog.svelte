@@ -237,7 +237,7 @@
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" bind:this={cancel} onclick={close}>Cancel</button>
+      <button type="button" bind:this={cancel} onclick={close}>{writing ? "Close" : "Cancel"}</button>
       <button type="button" class="go" disabled={writing || text === ""} onclick={() => void create()}>
         {writing ? "Creating…" : "Create file"}
       </button>

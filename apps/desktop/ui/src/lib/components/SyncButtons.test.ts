@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, failMock, holdMock, mockCalls, resetMock } from "../mock";
+import { MOCK_ROOT, answerMock, failMock, holdMock, mockCalls, resetMock } from "../mock";
 import { repo } from "../stores/repo.svelte";
 import { sync } from "../stores/sync.svelte";
 import { toasts } from "../stores/toast.svelte";
@@ -49,6 +49,14 @@ describe("SyncButtons", () => {
       branch: "feature/hero-level",
       setUpstream: false,
     });
+  });
+
+  it("does not call a size a limit when some of it is not known", async () => {
+    const { getByRole } = render(SyncButtons);
+    answerMock("push_size")({ commits: 2, files: 3, bytes: 2048, unmeasured: 1 });
+    const push = getByRole("button", { name: "Push 2" });
+    await fireEvent.pointerEnter(push);
+    await waitFor(() => expect(push.title).toBe("Sends 2 commits with 3 files, 2.0 KB and 1 file of unknown size"));
   });
 
   it("says how much a push sends once the mouse or the focus is on it", async () => {
@@ -145,6 +153,20 @@ describe("SyncButtons without an upstream", () => {
     repo.head = { ...repo.head!, gone: true };
     const { getByRole } = render(SyncButtons);
     expect((getByRole("button", { name: "Pull" }) as HTMLButtonElement).title).toContain("gone");
+  });
+
+  it("a stopped fetch refreshes: some branches may have come", async () => {
+    failMock("fetch", { kind: "cancelled", message: "cancelled" });
+    mockCalls.length = 0;
+    await sync.run("fetch");
+    await waitFor(() => expect(mockCalls.map((c) => c.command)).toContain("get_status"));
+  });
+
+  it("a stopped push is not called undone: the server may have it", async () => {
+    failMock("push", { kind: "cancelled", message: "cancelled" });
+    toasts.clear();
+    await sync.run("push");
+    expect(toasts.items.map((t) => t.message)).toContain("Push stopped. The server may have it already: fetch to see.");
   });
 
   it("a failed fetch does not refresh status or history", async () => {

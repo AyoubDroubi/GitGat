@@ -45,6 +45,14 @@ describe("staging a file again", () => {
     );
   });
 
+  it("does so for Unstage, when the folder holds another version", async () => {
+    answerMock("unstage_paths")([{ ...replaced[0], now: id("d") }]);
+    await changes.unstage([FILE]);
+    expect(offers()).toEqual(["Unstaged a version that differs from the folder, in 1 file."]);
+    press(offers()[0]);
+    await waitFor(() => expect(mockCalls.filter((c) => c.command === "undo_stage")).toHaveLength(1));
+  });
+
   it("leaves the Undo of a discard where it is", async () => {
     await changes.discard([changes.unstaged.find((e) => e.unstaged === "M" && !e.conflicted)!.path]);
     answerMock("stage_paths")(replaced);

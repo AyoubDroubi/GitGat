@@ -161,6 +161,32 @@ describe("Branches screen", () => {
     await waitFor(() => expect(rowOf(container, "fix/stairs-collision")).toBeNull());
   });
 
+  it("closing New branch while it is created leaves the branch, and does not switch to it", async () => {
+    const { container, getByRole } = await shown();
+    await fireEvent.click(getByRole("button", { name: "New branch" }));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#new-branch")!;
+    await fireEvent.input(within(dialog).getByLabelText("Branch name"), { target: { value: "feature/lighting" } });
+    const release = holdMock("create_branch");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    release();
+    await waitFor(() => expect(rowOf(container, "feature/lighting")).not.toBeNull());
+    await waitFor(() => expect(branches.busy).toBe(false));
+    expect(mockCalls.filter((c) => c.command === "switch_branch")).toEqual([]);
+  });
+
+  it("says elsewhere that a branch was not created once its dialog is closed", async () => {
+    const { container, getByRole } = await shown();
+    await fireEvent.click(getByRole("button", { name: "New branch" }));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog#new-branch")!;
+    await fireEvent.input(within(dialog).getByLabelText("Branch name"), { target: { value: "main" } });
+    const release = holdMock("create_branch");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Create branch" }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    release();
+    await waitFor(() => expect(toasts.items.some((t) => /main was not created/.test(t.message))).toBe(true));
+  });
+
   it("New branch shows the backend's message inline", async () => {
     const { container, getByRole } = await shown();
     await fireEvent.click(getByRole("button", { name: "New branch" }));
@@ -271,7 +297,7 @@ describe("Branches with a gone upstream", () => {
     const gone = rowOf(container, "fix/stairs-collision");
     expect(gone.textContent).toContain("upstream gone");
     const buttons = within(gone).getAllByRole("button").filter((b) => !b.hasAttribute("data-row-button"));
-    const del = buttons.find((b) => b.textContent?.trim() === "Delete")!;
+    const del = buttons.find((b) => b.textContent?.trim() === "Delete…")!;
     expect(del.classList.contains("primary-soft")).toBe(true);
     expect(buttons.some((b) => b.textContent?.trim() === "Publish")).toBe(true);
   });

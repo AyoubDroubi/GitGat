@@ -233,6 +233,8 @@ export interface PushSize {
   commits: number;
   files: number;
   bytes: number;
+  /** Versions whose size is not known here: `bytes` lacks them. */
+  unmeasured: number;
 }
 
 /** A remote-tracking branch (`list_remote_branches`). */

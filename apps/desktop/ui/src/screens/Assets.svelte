@@ -349,14 +349,31 @@
                 placeholder="Name or folder"
                 oninput={(e) => assets.filter({ search: e.currentTarget.value })}
                 onkeydown={(e) => {
-                  if (e.key === "Escape" && assets.filters.search) assets.filter({ search: "" });
-                  else if (e.key === "ArrowDown") {
+                  if (e.key === "Escape") {
+                    if (assets.filters.search) assets.filter({ search: "" });
+                    else void focusRow(stop);
+                  } else if (e.key === "ArrowDown") {
                     e.preventDefault();
                     void focusRow(stop);
                   }
                 }}
               />
-              <kbd>Ctrl K</kbd>
+              {#if assets.filters.search}
+                <button
+                  type="button"
+                  class="clear"
+                  aria-label="Clear the search"
+                  title="Clear the search (Esc)"
+                  onclick={() => {
+                    assets.filter({ search: "" });
+                    filterInput?.focus();
+                  }}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              {:else}
+                <kbd>Ctrl K</kbd>
+              {/if}
             </label>
             <button
               type="button"
@@ -822,6 +839,23 @@
     outline: none;
     color: var(--fg-0);
     padding: 0;
+  }
+  .search .clear {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin: -4px -6px -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg-2);
+  }
+  .search .clear:hover {
+    background: var(--hover-soft);
+    color: var(--fg-0);
   }
   .search input::placeholder {
     color: var(--fg-2);

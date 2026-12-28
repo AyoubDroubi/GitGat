@@ -158,7 +158,8 @@ export const stagePaths = (paths: string[]) => callRepo<Replaced[]>("stage_paths
 export const undoStage = (files: Replaced[]) => callRepo<string[]>("undo_stage", { files });
 /** Stages `paths` except files with conflicts and nested repositories; resolves with those. */
 export const stageAll = (paths: string[]) => callRepo<LeftOut>("stage_all", { paths });
-export const unstagePaths = (paths: string[]) => callRepo<null>("unstage_paths", { paths });
+/** Answers with the staged versions that the folder does not hold, for `undoStage`. */
+export const unstagePaths = (paths: string[]) => callRepo<Replaced[]>("unstage_paths", { paths });
 export const discardPaths = (paths: string[]) => callRepo<DiscardResult>("discard_paths", { paths });
 /** Lines as the diff showed them. Refused when one of them is not there any more. */
 export const changeLines = (path: string, to: LinesTo, lines: DiffLine[]) =>

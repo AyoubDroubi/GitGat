@@ -221,7 +221,7 @@ describe("Repository files", () => {
     const release = holdMock("create_repo_file");
     failMock("create_repo_file", { kind: "process", message: "the disk is full" });
     await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
-    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await fireEvent.click(dialog.getByRole("button", { name: "Close" }));
     release();
     await waitFor(() => expect(toasts.items.map((t) => t.message).join()).toContain("the disk is full"));
     const again = await openAgain(view);
@@ -429,6 +429,7 @@ describe("Repository files", () => {
     };
     await ask("Game/Saved/new.sav");
     await fireEvent.click(await view.findByRole("button", { name: "Open .gitignore" }));
+    await waitFor(() => expect(sent("open_file")).not.toEqual([]));
     expect(sent("open_file").at(-1)!.args).toEqual({ path: ".gitignore" });
 
     answerMock("preview_rules")({ hidden: { total: 37, paths: ["a.tmp", "b.tmp"] }, tracked: { total: 0, paths: [] } });
@@ -438,6 +439,8 @@ describe("Repository files", () => {
     await fireEvent.click(view.getByRole("button", { name: "Add to .gitignore…" }));
     const rules = within(view.container.querySelector("dialog.rules") as HTMLElement);
     expect(rules.getByRole("checkbox", { name: /\*\.tmp/ })).toBeTruthy();
+    // The dialog has counted: the next answer is for the field.
+    await rules.findByText(/^Hides /);
 
     answerMock("why_ignored")({ tracked: false, rule: null });
     answerMock("preview_rules")({ hidden: { total: 3, paths: ["Drafts/a", "Drafts/b"] }, tracked: { total: 0, paths: [] } });

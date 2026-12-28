@@ -848,7 +848,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       else e.unstaged = e.unstaged ?? e.staged;
       e.staged = null;
     }
-    return null;
+    return [];
   },
 
   discard_paths(args) {
@@ -1349,7 +1349,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   push_size(args) {
     const b = repoOrFail().branches.find((x) => x.name === str(args, "branch"));
-    return { commits: b?.ahead ?? 0, files: 14, bytes: 2_469_606_195 };
+    return { commits: b?.ahead ?? 0, files: 14, bytes: 2_469_606_195, unmeasured: 0 };
   },
 
   push(args) {

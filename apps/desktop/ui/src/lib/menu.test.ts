@@ -174,12 +174,15 @@ describe("a list with menus", () => {
 
   it("leaves text fields to Windows, and shows nothing on empty space", () => {
     expect(rightClick(document.querySelector("input")!).defaultPrevented).toBe(false);
-    // A tick box holds no text: the menu of its row comes.
+    expect(rightClick(list()).defaultPrevented).toBe(true);
+    expect(boxes()).toHaveLength(0);
+  });
+
+  it("belongs to the row also on its tick box, which holds no text", () => {
     off();
     off = menuOn(document.getElementById("tick")!, "[data-path]", make);
     expect(rightClick(document.querySelector("[type=checkbox]")!).defaultPrevented).toBe(true);
-    expect(rightClick(list()).defaultPrevented).toBe(true);
-    expect(boxes()).toHaveLength(0);
+    expect(boxes()).toHaveLength(1);
   });
 
   it("stops when its list is gone", () => {

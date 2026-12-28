@@ -48,7 +48,7 @@ describe("A repository file that Git can't read", () => {
     const view = render(RepoFiles);
     await fireEvent.click(await view.findByRole("button", { name: "Save .gitignore as UTF-8" }));
     await view.findByText(/Saved \.gitignore as UTF-8\./);
-    expect(view.queryByRole("button", { name: "Save .gitignore as UTF-8" })).toBeNull();
+    await waitFor(() => expect(view.queryByRole("button", { name: "Save .gitignore as UTF-8" })).toBeNull());
     await fireEvent.click(view.getByRole("button", { name: "Undo" }));
     await view.findByRole("button", { name: "Save .gitignore as UTF-8" });
     await fireEvent.click(view.getByRole("button", { name: "Rename .gitattributes.txt to .gitattributes" }));
@@ -82,7 +82,8 @@ describe("Empty folders and the rules of this computer", () => {
     expect(view.queryByText(/only on this computer/)).toBeNull();
     view.unmount();
     const { repoFiles } = await import("../lib/api");
-    answerMock("repo_files")({ ...(await repoFiles()), ownRules: ["*.user", "/notes/"] });
+    const now = await repoFiles();
+    answerMock("repo_files")({ ...now, ownRules: ["*.user", "/notes/"] });
     const again = render(RepoFiles);
     await again.findByText("2 rules only on this computer");
     expect(again.getByText("/notes/")).toBeTruthy();

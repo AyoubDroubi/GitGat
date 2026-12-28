@@ -38,6 +38,39 @@ describe("Repositories screen", () => {
   });
 });
 
+describe("Repositories by keyboard", () => {
+  beforeEach(async () => {
+    resetMock();
+    repo.close();
+    await repo.loadRecents();
+  });
+  const rowOf = () => (document.activeElement?.closest("[data-recent]") as HTMLElement | null)?.dataset.recent;
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+
+  it("the arrows, Home and End go through the list, also to a missing folder", async () => {
+    const { getByRole } = render(Repositories);
+    getByRole("button", { name: /^ShafaqGame/ }).focus();
+    await press("End");
+    expect(rowOf()).toBe(String(repo.recents.length - 1));
+    await press("ArrowDown");
+    expect(rowOf()).toBe(String(repo.recents.length - 1));
+    await press("Home");
+    expect(rowOf()).toBe("0");
+    await press("ArrowDown");
+    expect(rowOf()).toBe("1");
+    await press("ArrowUp");
+    expect(rowOf()).toBe("0");
+  });
+
+  it("Delete takes the row out, and the keyboard goes on with the next one", async () => {
+    const { getByRole } = render(Repositories);
+    getByRole("button", { name: /^ShafaqGame/ }).focus();
+    await press("Delete");
+    await waitFor(() => expect(repo.recents.map((r) => r.name)).not.toContain("ShafaqGame"));
+    await waitFor(() => expect(rowOf()).toBe("0"));
+  });
+});
+
 describe("Repositories remove", () => {
   beforeEach(async () => {
     resetMock();

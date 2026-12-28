@@ -59,7 +59,7 @@ describe("assets that did not arrive", () => {
     await fireEvent.click(notice.getByRole("button", { name: "Download" }));
     expect(await sync.run("pull")).toBe(false);
     await fireEvent.click(notice.getByRole("button", { name: "Cancel" }));
-    expect(sent("cancel_network")).toHaveLength(1);
+    await waitFor(() => expect(sent("cancel_network")).toHaveLength(1));
     release();
     await waitFor(() => expect(sync.downloading).toBe(false));
   });

@@ -177,6 +177,16 @@ describe("Assets screen", () => {
     await waitFor(() => expect(search.value).toBe(""));
   });
 
+  it("the search is emptied with its button, which keeps the keyboard in the field", async () => {
+    await openAt(MOCK_ROOT);
+    const { search, findByRole, queryByRole } = await shown();
+    expect(queryByRole("button", { name: "Clear the search" })).toBeNull();
+    await fireEvent.input(search, { target: { value: "hero" } });
+    await fireEvent.click(await findByRole("button", { name: "Clear the search" }));
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+  });
+
   it("says when no file matches the filters", async () => {
     await openAt(MOCK_ROOT);
     const { search, findByText } = await shown();

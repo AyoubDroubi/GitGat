@@ -59,7 +59,10 @@
   const sends = $derived(
     size && size.commits > 0
       ? `Sends ${plural(size.commits, "commit")}` +
-          (size.files > 0 ? ` with ${plural(size.files, "file")}, up to ${formatBytes(size.bytes)}` : "")
+          (size.files > 0 ? ` with ${plural(size.files, "file")}, ` +
+            (size.unmeasured > 0
+              ? `${formatBytes(size.bytes)} and ${plural(size.unmeasured, "file")} of unknown size`
+              : `up to ${formatBytes(size.bytes)}`) : "")
       : undefined,
   );
 
