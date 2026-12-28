@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use barrage_git::{
     CommitFiles, DiffLine, FileDiff, Ignored, Kept, KeptCommit, Replaced, RuleCheck, Side,
-    Unprotected, Versions,
+    Startable, Unprotected, Versions,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -35,6 +35,20 @@ use crate::{
 /// Event emitted when a repository changed on disk. The payload
 /// is its `RepoSummary::generation`: another one may be open by then.
 pub const REPO_CHANGED: &str = "repo-changed";
+
+#[tauri::command]
+pub async fn startable(path: String) -> Result<Option<Startable>, ApiError> {
+    repo::startable(&path).await
+}
+
+#[tauri::command]
+pub async fn start_repo(
+    path: String,
+    leave_out: bool,
+    protect: bool,
+) -> Result<Vec<&'static str>, ApiError> {
+    repo::start(&path, leave_out, protect).await
+}
 
 #[tauri::command]
 pub async fn open_repo(
@@ -980,7 +994,9 @@ mod tests {
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 11] = [
+        const NONE: [&str; 13] = [
+            "startable",
+            "start_repo",
             "open_repo",
             "start_warning",
             "recent_repos",
@@ -1001,6 +1017,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 111);
+        assert_eq!(seen, 113);
     }
 }

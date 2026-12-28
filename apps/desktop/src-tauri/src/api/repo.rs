@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use barrage_git::GitCli;
+use barrage_git::{GitCli, Startable};
 use barrage_store::{RecentRepo, Store, StoreError, TypedMessage};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -139,6 +139,22 @@ async fn read_head(git: &GitCli, cancel: &CancellationToken) -> Result<HeadView,
 pub async fn head(state: &AppState, repo: u64) -> Result<HeadView, ApiError> {
     let repo = state.repo(repo).await?;
     read_head(&repo.git, &repo.cancel).await
+}
+
+/// Whether `path` is an Unreal project in which a repository can start. Read-only.
+pub async fn startable(path: &str) -> Result<Option<Startable>, ApiError> {
+    let cancel = CancellationToken::new();
+    Ok(barrage_git::startable(&PathBuf::from(path), &cancel).await?)
+}
+
+/// Starts a repository there. Commits nothing. Returns the files it wrote.
+pub async fn start(
+    path: &str,
+    leave_out: bool,
+    protect: bool,
+) -> Result<Vec<&'static str>, ApiError> {
+    let cancel = CancellationToken::new();
+    Ok(barrage_git::start(&PathBuf::from(path), leave_out, protect, &cancel).await?)
 }
 
 /// Opens the repository containing `path` and makes it the open one.
