@@ -51,6 +51,36 @@ describe("SyncButtons", () => {
     });
   });
 
+  it("says how much a push sends once the mouse or the focus is on it", async () => {
+    const { getByRole } = render(SyncButtons);
+    const push = getByRole("button", { name: "Push 2" });
+    const asked = () => mockCalls.filter((c) => c.command === "push_size");
+    expect(asked()).toEqual([]);
+    await fireEvent.pointerEnter(push);
+    await waitFor(() => expect(push.title).toBe("Sends 2 commits with 14 files, up to 2.3 GB"));
+    expect(asked()[0].args).toEqual({ branch: "feature/hero-level" });
+    // Pull and Fetch have nothing to measure, and the answer stays while nothing changed.
+    await fireEvent.pointerEnter(getByRole("button", { name: "Fetch" }));
+    await fireEvent.focus(push);
+    expect(asked()).toHaveLength(1);
+
+    await sync.run("push");
+    await waitFor(() => expect(getByRole("button", { name: "Push" }).title).toBe("Nothing to push"));
+    await fireEvent.pointerEnter(getByRole("button", { name: "Push" }));
+    expect(asked()).toHaveLength(1);
+  });
+
+  it("says nothing when the size can't be told", async () => {
+    failMock("push_size", { kind: "process", message: "no" });
+    const { getByRole } = render(SyncButtons);
+    const push = getByRole("button", { name: "Push 2" });
+    await fireEvent.focus(push);
+    await waitFor(() => expect(mockCalls.some((c) => c.command === "push_size")).toBe(true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(push.title).toBe("");
+    expect(toasts.items).toEqual([]);
+  });
+
   it("refreshes status, branches and history after a sync", async () => {
     render(SyncButtons);
     mockCalls.length = 0;

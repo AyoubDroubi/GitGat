@@ -1051,6 +1051,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  push_size(args) {
+    const b = repoOrFail().branches.find((x) => x.name === str(args, "branch"));
+    return { commits: b?.ahead ?? 0, files: 14, bytes: 2_469_606_195 };
+  },
+
   push(args) {
     const r = repoOrFail();
     const name = str(args, "branch");

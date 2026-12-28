@@ -178,6 +178,13 @@ export interface BranchView {
   tipSummary: string | null;
 }
 
+/** What a push would send at most (`push_size`). */
+export interface PushSize {
+  commits: number;
+  files: number;
+  bytes: number;
+}
+
 /** A remote-tracking branch (`list_remote_branches`). */
 export interface RemoteBranchView {
   /** `origin/feature/x`. */

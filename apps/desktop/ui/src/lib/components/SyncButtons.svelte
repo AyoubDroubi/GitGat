@@ -1,8 +1,11 @@
 <script lang="ts">
+  import * as api from "../api";
+  import { formatBytes } from "../format";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
   import { RUNNING_LABEL, sync } from "../stores/sync.svelte";
   import type { SyncOp } from "../stores/sync.svelte";
+  import type { PushSize } from "../types";
 
   const head = $derived(repo.head);
   const pushLabel = $derived(
@@ -47,6 +50,32 @@
   const hint = $derived(
     repo.summary && !repo.summary.remote ? "This repository had no remote named origin when it was opened" : undefined,
   );
+
+  /** What the measured push belongs to: another branch, commit or fetch makes it old. */
+  const pushKey = $derived(head && repo.summary ? `${repo.summary.generation}:${head.name}:${head.upstream}:${head.ahead}` : null);
+  let measured = $state<{ key: string; size: PushSize | null } | null>(null);
+  const size = $derived(measured && measured.key === pushKey ? measured.size : null);
+  const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const sends = $derived(
+    size && size.commits > 0
+      ? `Sends ${plural(size.commits, "commit")}` +
+          (size.files > 0 ? ` with ${plural(size.files, "file")}, up to ${formatBytes(size.bytes)}` : "")
+      : undefined,
+  );
+
+  /** Not before somebody looks at the button: a large push takes a moment to count. */
+  async function measure() {
+    const key = pushKey;
+    if (!key || !head || blocked("push") !== null || measured?.key === key) return;
+    measured = { key, size: null };
+    try {
+      const found = await api.pushSize(head.name);
+      if (measured?.key === key) measured = { key, size: found };
+    } catch {
+      // Only a hint. The next look asks again.
+      if (measured?.key === key) measured = null;
+    }
+  }
 </script>
 
 <div class="sync" role="group" aria-label="Sync with origin">
@@ -56,7 +85,9 @@
       class={["btn", op === "push" && "primary-soft", sync.running === op && "active"]}
       disabled={!repo.summary || blocked(op) !== null}
       aria-busy={sync.running === op ? "true" : undefined}
-      title={blocked(op) ?? hint}
+      title={blocked(op) ?? hint ?? (op === "push" ? sends : undefined)}
+      onpointerenter={op === "push" ? measure : undefined}
+      onfocus={op === "push" ? measure : undefined}
       onclick={() => void sync.run(op)}
     >
       {#if sync.running === op}<span class="spinner" aria-hidden="true"></span>{/if}

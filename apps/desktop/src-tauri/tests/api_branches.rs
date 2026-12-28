@@ -74,6 +74,21 @@ async fn list_reports_head_upstream_and_counts() {
 }
 
 #[tokio::test]
+async fn a_push_is_measured_without_changing_anything() {
+    let (repo, state) = opened().await;
+    repo.write("a.txt", b"four");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "text"]);
+    let size = branches::push_size(&state, state.current_generation(), "main")
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(size).unwrap(),
+        serde_json::json!({ "commits": 1, "files": 1, "bytes": 4 })
+    );
+}
+
+#[tokio::test]
 async fn list_remote_reports_remote_branches_with_their_tip() {
     let (repo, state) = opened().await;
     let other = repo.clone_second();

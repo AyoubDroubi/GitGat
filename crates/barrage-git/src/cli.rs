@@ -74,7 +74,7 @@ fn holds_broken_pointer(path: &std::path::Path) -> bool {
 }
 
 /// The size of the asset that a whole pointer stands for.
-fn size_in_pointer(text: &[u8]) -> Option<u64> {
+pub(crate) fn size_in_pointer(text: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(text).ok()?;
     text.as_bytes()
         .starts_with(POINTER_VERSION)
@@ -831,7 +831,7 @@ impl GitCli {
 
     /// Rejects names git would parse as options or that are not valid branch
     /// names (`git check-ref-format --branch`, which also expands `@{-1}`).
-    async fn validate_branch_name(
+    pub(crate) async fn validate_branch_name(
         &self,
         name: &str,
         cancel: &CancellationToken,

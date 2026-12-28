@@ -27,6 +27,7 @@ import type {
   LeftOut,
   LockRules,
   RecentEntry,
+  PushSize,
   RemoteBranchView,
   RepoSummary,
   SettingKey,
@@ -161,6 +162,8 @@ export const pull = () => callRepo<null>("pull");
 export const combinePreview = () => callRepo<CombineView>("combine_preview");
 /** Joins the two commits of a preview. Pushes nothing. */
 export const combine = (ours: string, theirs: string) => callRepo<null>("combine", { ours, theirs });
+/** How much a push would send, as of the last fetch. Asks no server. */
+export const pushSize = (branch: string) => callRepo<PushSize>("push_size", { branch });
 export const push = (branch: string, setUpstream = false) =>
   callRepo<null>("push", { branch, setUpstream });
 export const cancelNetwork = () => callRepo<null>("cancel_network");

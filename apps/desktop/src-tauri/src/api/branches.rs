@@ -301,6 +301,26 @@ pub async fn push(
     Ok(result?)
 }
 
+/// How much a push would send at most, as of the last fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSize {
+    pub commits: usize,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Measures a push of `branch`. Reads this computer only and waits for nothing.
+pub async fn push_size(state: &AppState, repo: u64, branch: &str) -> Result<PushSize, ApiError> {
+    let repo = state.repo(repo).await?;
+    let new = repo.git.outgoing(branch, &repo.cancel).await?;
+    Ok(PushSize {
+        commits: new.commits,
+        files: new.files,
+        bytes: new.bytes,
+    })
+}
+
 /// Cancels the running fetch/pull/push, if any. Harmless when none runs.
 pub async fn cancel_network(state: &AppState, repo: u64) -> Result<(), ApiError> {
     state.cancel_network(repo).await

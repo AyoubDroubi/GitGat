@@ -66,6 +66,7 @@ pub fn run() {
             commands::combine_preview,
             commands::combine,
             commands::push,
+            commands::push_size,
             commands::cancel_network,
             commands::detect_default_branch,
             commands::history_page,

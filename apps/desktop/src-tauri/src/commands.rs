@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
-        branches::{self, BranchView, CombineView, RemoteBranchView},
+        branches::{self, BranchView, CombineView, PushSize, RemoteBranchView},
         changes::{self, LeftOut, StatusView},
         files::{self, PreviewView, ReasonView, RepoFilesView, SuggestOptions, SuspectView},
         history::{self, HistoryPage},
@@ -214,6 +214,15 @@ pub async fn push(
     set_upstream: Option<bool>,
 ) -> Result<(), ApiError> {
     branches::push(&state, repo, &branch, set_upstream.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn push_size(
+    state: State<'_, AppState>,
+    repo: u64,
+    branch: String,
+) -> Result<PushSize, ApiError> {
+    branches::push_size(&state, repo, &branch).await
 }
 
 #[tauri::command]
@@ -500,6 +509,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 55);
+        assert_eq!(seen, 56);
     }
 }
