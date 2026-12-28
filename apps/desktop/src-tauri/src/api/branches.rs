@@ -335,19 +335,40 @@ pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {
     Ok(result?)
 }
 
-/// [`pull`] past open changes in `paths`: `side` says which version stays.
+/// How a pull past open changes ended.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullView {
+    /// Files whose version of the person is not back in the folder, but kept.
+    pub not_back: Vec<String>,
+    /// Set when the pull itself failed.
+    pub failed: Option<ApiError>,
+}
+
+/// [`pull`] past open changes in `paths`: `side` says which version stays. An
+/// error means that everything is as it was.
 pub async fn pull_choosing(
     state: &AppState,
     repo: u64,
     paths: &[String],
     side: Side,
-) -> Result<(), ApiError> {
+) -> Result<PullView, ApiError> {
     let paths = parse_paths(paths)?;
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
     let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
-    let result = repo.git.pull_choosing(&paths, side, &repo.cancel).await;
+    let (result, not_back) = repo.git.pull_choosing(&paths, side, &repo.cancel).await;
     record(state, &repo, "pull", "chosen", &result).await;
-    Ok(result?)
+    if not_back.is_empty() {
+        result?;
+        return Ok(PullView {
+            not_back,
+            failed: None,
+        });
+    }
+    Ok(PullView {
+        not_back,
+        failed: result.err().map(ApiError::from),
+    })
 }
 
 /// What a combine will do, for the person to look at first.

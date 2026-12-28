@@ -5,17 +5,15 @@
 
 use std::collections::BTreeMap;
 
-use barrage_git::{
-    CommitFiles, DiffLine, Discarded, FileDiff, Kept, KeptCommit, Replaced, Side, Versions,
-};
+use barrage_git::{CommitFiles, DiffLine, FileDiff, Kept, KeptCommit, Replaced, Side, Versions};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{
-            self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PushSize,
-            RemoteBranchView, RevertView,
+            self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PullView,
+            PushSize, RemoteBranchView, RevertView,
         },
         changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
         files::{
@@ -205,7 +203,7 @@ pub async fn undo_discard_over(
     state: State<'_, AppState>,
     repo: u64,
     id: String,
-) -> Result<Option<Discarded>, ApiError> {
+) -> Result<DiscardView, ApiError> {
     changes::undo_discard_over(&state, repo, id).await
 }
 
@@ -224,12 +222,12 @@ pub async fn take_version(
     repo: u64,
     path: String,
     side: Side,
-) -> Result<(), ApiError> {
+) -> Result<DiscardView, ApiError> {
     changes::take_version(&state, repo, &path, side).await
 }
 
 #[tauri::command]
-pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<DiscardView, ApiError> {
     changes::abort_merge(&state, repo).await
 }
 
@@ -440,7 +438,7 @@ pub async fn pull_choosing(
     repo: u64,
     paths: Vec<String>,
     side: Side,
-) -> Result<(), ApiError> {
+) -> Result<PullView, ApiError> {
     branches::pull_choosing(&state, repo, &paths, side).await
 }
 

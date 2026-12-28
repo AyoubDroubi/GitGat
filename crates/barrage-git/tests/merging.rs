@@ -142,7 +142,7 @@ async fn aborting_puts_everything_back() {
     repo.write("not staged", b"own\n");
     let (result, _) = cli.take_version(&rp(MAP), Side::Theirs, &cancel).await;
     result.unwrap();
-    cli.abort_merge(&cancel).await.unwrap();
+    cli.abort_merge(&cancel).await.0.unwrap();
     assert_eq!(read(&repo, MAP).unwrap(), "mine\n");
     assert_eq!(read(&repo, "new"), None);
     assert_eq!(read(&repo, "not staged").unwrap(), "own\n");
@@ -150,7 +150,7 @@ async fn aborting_puts_everything_back() {
         repo.git(&["status", "--porcelain"]).trim(),
         "?? \"not staged\""
     );
-    assert!(cli.abort_merge(&cancel).await.is_err());
+    assert!(cli.abort_merge(&cancel).await.0.is_err());
 }
 
 #[tokio::test]
@@ -160,12 +160,12 @@ async fn aborting_never_deletes_a_file_that_was_staged_meanwhile() {
     let cancel = CancellationToken::new();
     repo.write("own", b"own work\n");
     repo.git(&["add", "own"]);
-    let err = cli.abort_merge(&cancel).await.unwrap_err();
+    let err = cli.abort_merge(&cancel).await.0.unwrap_err();
     assert_eq!(err.kind().as_str(), "would_overwrite", "{err}");
     assert!(err.to_string().contains("own"), "{err}");
     assert_eq!(read(&repo, "own").unwrap(), "own work\n");
     repo.git(&["rm", "-q", "--cached", "own"]);
-    cli.abort_merge(&cancel).await.unwrap();
+    cli.abort_merge(&cancel).await.0.unwrap();
     assert_eq!(read(&repo, "own").unwrap(), "own work\n");
 }
 
@@ -187,5 +187,54 @@ async fn in_a_rebase_there_is_nothing_to_choose() {
     assert_eq!(merging.what, Running::Rebase);
     let (result, kept) = cli.take_version(&rp(MAP), Side::Mine, &cancel).await;
     assert!(result.is_err() && kept.is_none());
-    assert!(cli.abort_merge(&cancel).await.is_err());
+    assert!(cli.abort_merge(&cancel).await.0.is_err());
+}
+
+/// `mine` differs between the two sides, but the merge does not touch it.
+#[tokio::test]
+async fn aborting_keeps_a_staged_edit_in_a_file_that_only_this_branch_changed() {
+    let repo = TestRepo::new();
+    for path in ["both", "mine"] {
+        repo.write(path, b"base\n");
+    }
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "base"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("both", b"side\n");
+    repo.git(&["commit", "-qam", "side"]);
+    repo.git(&["checkout", "-q", "main"]);
+    for path in ["both", "mine"] {
+        repo.write(path, b"main\n");
+    }
+    repo.git(&["commit", "-qam", "main"]);
+    // The merge stops, so the command fails.
+    let merge = std::process::Command::new("git")
+        .args(["merge", "-q", "side"])
+        .current_dir(repo.work.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home().join("gitconfig"))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    repo.write("mine", b"my edit\n");
+    repo.git(&["add", "mine"]);
+
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let err = cli.abort_merge(&cancel).await.0.unwrap_err();
+    assert_eq!(err.kind().as_str(), "would_overwrite", "{err}");
+    assert!(err.to_string().contains("mine"), "{err}");
+    assert_eq!(read(&repo, "mine").unwrap(), "my edit\n");
+}
+
+#[tokio::test]
+async fn aborting_keeps_what_was_written_into_a_conflict() {
+    let repo = stopped();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    repo.write(MAP, b"joined by hand\n");
+    let (result, kept) = cli.abort_merge(&cancel).await;
+    result.unwrap();
+    assert_eq!(read(&repo, MAP).unwrap(), "mine\n");
+    let left = cli.undo_discard(&kept.unwrap().id).await.unwrap();
+    assert!(left.is_empty());
+    assert_eq!(read(&repo, MAP).unwrap(), "joined by hand\n");
 }

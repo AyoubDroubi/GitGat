@@ -217,8 +217,67 @@ async fn an_older_version_can_replace_a_newer_one() {
     let old = discard(&repo, &[rp(HERO)]).await;
     repo.write(HERO, b"newer work");
     assert_eq!(cli.undo_discard(&old.id).await.unwrap(), [rp(HERO)]);
-    let newer = cli.undo_discard_over(&old.id).await.unwrap().unwrap();
+    let (result, newer) = cli.undo_discard_over(&old.id).await;
+    result.unwrap();
+    let newer = newer.unwrap();
     assert_eq!(read(&repo, HERO), b"my\r\nwork\0");
     assert!(cli.undo_discard(&newer.id).await.unwrap().is_empty());
     assert_eq!(read(&repo, HERO), b"newer work");
+}
+
+fn set_read_only(repo: &TestRepo, path: &str) {
+    let file = repo.work.path().join(path);
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+}
+
+/// git-lfs makes a lockable asset read-only when it writes it.
+#[tokio::test]
+async fn a_read_only_file_in_the_place_does_not_stop_an_undo() {
+    let repo = edited();
+    let cli = repo.cli().await;
+    let kept = discard(&repo, &all()).await;
+    set_read_only(&repo, HERO);
+    set_read_only(&repo, "gone");
+    assert!(cli.undo_discard(&kept.id).await.unwrap().is_empty());
+    assert_eq!(read(&repo, HERO), b"my\r\nwork\0");
+    assert!(!repo.work.path().join("gone").exists());
+}
+
+/// One of two files is held: the other one is replaced, and its newer version
+/// has to be found again.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_newer_version_is_named_also_when_another_file_fails() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let repo = edited();
+    let cli = repo.cli().await;
+    let old = discard(&repo, &[rp(HERO), rp("empty")]).await;
+    repo.write(HERO, b"newer work");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(repo.work.path().join("empty"))
+        .unwrap();
+    let (result, newer) = cli.undo_discard_over(&old.id).await;
+    assert_eq!(result.unwrap_err().kind().as_str(), "files_in_use");
+    drop(held);
+    assert_eq!(read(&repo, HERO), b"my\r\nwork\0");
+    let left = cli.undo_discard(&newer.unwrap().id).await.unwrap();
+    assert!(left.is_empty());
+    assert_eq!(read(&repo, HERO), b"newer work");
+}
+
+#[tokio::test]
+async fn what_is_too_old_goes_without_another_discard() {
+    let repo = edited();
+    let cli = repo.cli().await;
+    let kept = discard(&repo, &[rp(HERO)]).await;
+    let all = repo.work.path().join(".git/barrage-discarded");
+    // Of 1970.
+    std::fs::create_dir(all.join("7")).unwrap();
+    cli.clean_kept().await;
+    assert!(!all.join("7").exists());
+    assert!(all.join(&kept.id).exists());
 }

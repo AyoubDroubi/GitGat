@@ -282,12 +282,61 @@ impl GitCli {
 
     /// Gives the merge up: every file goes back to how it was before it.
     /// `git merge --abort` deletes a new file that somebody staged meanwhile,
-    /// and takes back what else was staged, so that is refused.
-    pub async fn abort_merge(&self, cancel: &CancellationToken) -> Result<(), GitError> {
+    /// and takes back what else was staged, so that is refused. What somebody
+    /// wrote into the files of the merge is kept like the content of a discard.
+    pub async fn abort_merge(
+        &self,
+        cancel: &CancellationToken,
+    ) -> (Result<(), GitError>, Option<Discarded>) {
+        let worked_on = match self.check_abort(cancel).await {
+            Ok(paths) => paths,
+            Err(e) => return (Err(e), None),
+        };
+        let work = async {
+            let spec = self
+                .writing_command()
+                .args(["merge", "--abort"])
+                .timeout(self.work_limit);
+            self.run_ok(spec, "git merge", cancel).await.map(|_| ())
+        };
+        let work = self.interruptible("merge", work);
+        if worked_on.is_empty() {
+            return (work.await, None);
+        }
+        self.keeping(&worked_on, work).await
+    }
+
+    /// Refuses when an abort would take more than the merge. Returns the files
+    /// of the merge that do not hold what git put there.
+    async fn check_abort(&self, cancel: &CancellationToken) -> Result<Vec<RepoPath>, GitError> {
         if self.running() != Some(Running::Merge) {
             return Err(GitError::InvalidInput("no merge is open here".to_owned()));
         }
-        let of_the_merge = self.changed_between("HEAD", "MERGE_HEAD", cancel).await?;
+        // git notes here what the merge itself made of every file.
+        let made = run(
+            self.command()
+                .args(["rev-parse", "-q", "--verify", "AUTO_MERGE^{tree}"]),
+            cancel,
+        )
+        .await?;
+        let made = String::from_utf8_lossy(&made.stdout).trim().to_owned();
+        let (of_the_merge, edited) = if made.is_empty() {
+            let files = self.changed_between("HEAD", "MERGE_HEAD", cancel).await?;
+            (files.clone(), files)
+        } else {
+            let index = self
+                .command()
+                .args(["--no-optional-locks", "diff-index", "--cached", "-z"])
+                .args(["--name-only", "--no-renames", &made]);
+            let index = self.run_ok(index, "git diff-index", cancel).await?;
+            let edited = String::from_utf8_lossy(&index.stdout)
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let files = self.changed_between("HEAD", &made, cancel).await?;
+            (files, edited)
+        };
         let changes = self.status(cancel).await?;
         let own: Vec<&str> = changes
             .iter()
@@ -305,13 +354,11 @@ impl GitCli {
             ));
         }
         self.start_file_watcher(cancel).await?;
-        let spec = self
-            .writing_command()
-            .args(["merge", "--abort"])
-            .timeout(self.work_limit);
-        self.interruptible("merge", self.run_ok(spec, "git merge", cancel))
-            .await?;
-        Ok(())
+        Ok(changes
+            .into_iter()
+            .filter(|c| c.conflicted || (c.staged.is_some() && edited.contains(c.path.as_str())))
+            .map(|c| c.path)
+            .collect())
     }
 
     /// Fails while a conflict is left; then a commit finishes the merge.

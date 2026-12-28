@@ -820,6 +820,16 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
+        self.check_discard(paths, cancel).await?;
+        self.restore_files(paths, cancel).await
+    }
+
+    /// Refuses a discard that would delete something, and changes nothing.
+    pub(crate) async fn check_discard(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -866,6 +876,18 @@ impl GitCli {
                     name_files(&taken)
                 ),
             ));
+        }
+        Ok(())
+    }
+
+    /// The second half of a discard, after [`Self::check_discard`].
+    pub(crate) async fn restore_files(
+        &self,
+        paths: &[RepoPath],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
         }
         self.run_with_paths(&["restore", "--worktree"], paths, cancel)
             .await

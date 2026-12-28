@@ -217,6 +217,7 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
             None
         }
     };
+    repo.git.clean_kept().await;
     state.publish(repo, rules).await?;
 
     let store = state.store();

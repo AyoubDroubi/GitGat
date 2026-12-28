@@ -388,7 +388,7 @@ pub async fn discard(
     let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let parsed = parse_paths(&paths)?;
     let done = repo.git.discard_kept(&parsed, &repo.cancel).await;
-    discarded(state, &repo, "discard", parsed.len(), done).await
+    discarded(state, &repo, "discard", count(&parsed), done).await
 }
 
 /// Takes new files out of the folder. They are kept, as in [`discard`].
@@ -400,7 +400,7 @@ pub async fn put_away(
     let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
     let parsed = parse_paths(&paths)?;
     let done = repo.git.put_away(&parsed, &repo.cancel).await;
-    discarded(state, &repo, "put_away", parsed.len(), done).await
+    discarded(state, &repo, "put_away", count(&parsed), done).await
 }
 
 /// Last messages offered for a new commit.
@@ -466,7 +466,7 @@ pub async fn change_lines(
         .git
         .change_lines(&parsed[0], action, &lines, &repo.cancel)
         .await;
-    discarded(state, &repo, what, 1, done).await
+    discarded(state, &repo, what, count(&parsed), done).await
 }
 
 /// Every discard that can still be taken back, the latest first.
@@ -474,41 +474,34 @@ pub async fn kept(state: &AppState, repo: u64) -> Result<Vec<Kept>, ApiError> {
     Ok(state.repo(repo).await?.git.kept().await?)
 }
 
-/// [`undo_discard`] also in place of newer versions, which are kept in turn.
+/// [`undo_discard`] also in place of newer versions, which are kept in turn:
+/// `discarded` says where.
 pub async fn undo_discard_over(
     state: &AppState,
     repo: u64,
     id: String,
-) -> Result<Option<Discarded>, ApiError> {
+) -> Result<DiscardView, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "discard").await?;
-    let result = repo.git.undo_discard_over(&id).await;
-    let outcome = match &result {
-        Ok(_) => "ok",
-        Err(e) => e.kind().as_str(),
-    };
-    journal(state, &repo, "undo_discard_over", id, outcome.to_owned()).await;
-    Ok(result?)
+    let done = repo.git.undo_discard_over(&id).await;
+    discarded(state, &repo, "undo_discard_over", id, done).await
+}
+
+fn count(paths: &[RepoPath]) -> String {
+    format!("{} file(s)", paths.len())
 }
 
 async fn discarded(
     state: &AppState,
     repo: &OpenRepo,
     what: &'static str,
-    count: usize,
+    detail: String,
     (result, discarded): (Result<(), GitError>, Option<Discarded>),
 ) -> Result<DiscardView, ApiError> {
     let outcome = match &result {
         Ok(()) => "ok",
         Err(e) => e.kind().as_str(),
     };
-    journal(
-        state,
-        repo,
-        what,
-        format!("{count} file(s)"),
-        outcome.to_owned(),
-    )
-    .await;
+    journal(state, repo, what, detail, outcome.to_owned()).await;
     match result {
         Err(e) if discarded.is_none() => Err(e.into()),
         result => Ok(DiscardView {
@@ -549,41 +542,19 @@ pub async fn take_version(
     repo: u64,
     path: &str,
     side: Side,
-) -> Result<(), ApiError> {
+) -> Result<DiscardView, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "merge").await?;
     let path = RepoPath::parse(path)?;
-    let (result, _) = repo.git.take_version(&path, side, &repo.cancel).await;
-    let outcome = match &result {
-        Ok(()) => "ok",
-        Err(e) => e.kind().as_str(),
-    };
-    journal(
-        state,
-        &repo,
-        "take_version",
-        format!("{side:?}"),
-        outcome.to_owned(),
-    )
-    .await;
-    Ok(result?)
+    let done = repo.git.take_version(&path, side, &repo.cancel).await;
+    discarded(state, &repo, "take_version", format!("{side:?}"), done).await
 }
 
-pub async fn abort_merge(state: &AppState, repo: u64) -> Result<(), ApiError> {
+/// Gives the merge up. What somebody wrote into its files is kept like the
+/// content of a discard.
+pub async fn abort_merge(state: &AppState, repo: u64) -> Result<DiscardView, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "merge").await?;
-    let result = repo.git.abort_merge(&repo.cancel).await;
-    let outcome = match &result {
-        Ok(()) => "ok",
-        Err(e) => e.kind().as_str(),
-    };
-    journal(
-        state,
-        &repo,
-        "abort_merge",
-        String::new(),
-        outcome.to_owned(),
-    )
-    .await;
-    Ok(result?)
+    let done = repo.git.abort_merge(&repo.cancel).await;
+    discarded(state, &repo, "abort_merge", String::new(), done).await
 }
 
 /// Restores the named files that a switch or pull left over, and returns those

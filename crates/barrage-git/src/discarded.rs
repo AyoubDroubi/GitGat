@@ -26,6 +26,8 @@ const HEADER: &str = "barrage discarded 1";
 pub(crate) const KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// For everything but the latest discard, which is kept whatever its size.
 const KEPT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// One action can make several discards: none of them pushes another out.
+const KEPT_AT_LEAST: Duration = Duration::from_secs(60 * 60);
 
 /// A discard that [`GitCli::undo_discard`] can take back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -146,35 +148,68 @@ fn keep(root: &Path, folder: &Path, paths: &[RepoPath]) -> io::Result<Vec<Entry>
 }
 
 /// Lets go of what git did not replace, and notes what it put in place of the
-/// rest. `entries` still say in `left` what was there before.
-fn after(root: &Path, folder: &Path, entries: Vec<Entry>) -> io::Result<usize> {
+/// rest. `entries` still say in `left` what was there before. A file that
+/// cannot be looked at stays kept: git may have replaced it.
+fn after(root: &Path, folder: &Path, entries: Vec<Entry>) -> usize {
     let mut gone = Vec::with_capacity(entries.len());
     for mut entry in entries {
-        let now = stamp(&root.join(entry.path.as_str()))?;
-        if now == entry.left {
-            if let Some(name) = &entry.kept {
-                fs::remove_file(folder.join(name))?;
+        if let Ok(now) = stamp(&root.join(entry.path.as_str())) {
+            if now == entry.left {
+                if let Some(name) = &entry.kept {
+                    let _ = fs::remove_file(folder.join(name));
+                }
+                continue;
             }
-            continue;
+            entry.left = now;
         }
-        entry.left = now;
         gone.push(entry);
     }
     if gone.is_empty() {
-        fs::remove_dir_all(folder)?;
+        let _ = fs::remove_dir_all(folder);
     } else {
-        write_list(folder, &gone)?;
+        // Without it the list from before still names every file.
+        let _ = write_list(folder, &gone);
     }
-    Ok(gone.len())
+    gone.len()
+}
+
+/// Windows replaces no file that is read-only, and git-lfs makes lockable
+/// assets read-only.
+#[cfg(windows)]
+fn allow_replacing(file: &Path) -> io::Result<()> {
+    let mut permissions = match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        other => other?.permissions(),
+    };
+    if permissions.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(file, permissions)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn allow_replacing(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn move_back(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
+    allow_replacing(to)?;
     match fs::rename(from, to) {
+        // First whole beside it: a copy that stops half way breaks no file.
         Err(e) if e.kind() == ErrorKind::CrossesDevices => {
-            fs::copy(from, to)?;
+            let mut name = to.file_name().unwrap_or_default().to_owned();
+            name.push(".barrage-new");
+            let beside = to.with_file_name(name);
+            let copied = fs::copy(from, &beside).and_then(|_| fs::rename(&beside, to));
+            if copied.is_err() {
+                let _ = fs::remove_file(&beside);
+            }
+            copied?;
             fs::remove_file(from)
         }
         other => other,
@@ -203,7 +238,7 @@ fn bring_back(root: &Path, folder: &Path, entries: Vec<Entry>, over: bool) -> io
             }
             Ok(_) => match &entry.kept {
                 Some(name) => move_back(&folder.join(name), &file),
-                None => match fs::remove_file(&file) {
+                None => match allow_replacing(&file).and_then(|()| fs::remove_file(&file)) {
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
                     other => other,
                 },
@@ -238,7 +273,7 @@ fn is_id(name: &str) -> bool {
 }
 
 /// Lets go of discards that are too old, and of the oldest once all but
-/// `latest` take more than `bytes`.
+/// `latest` take more than `bytes`. What was discarded just now stays.
 fn prune(all: &Path, latest: &str, now: Duration, bytes: u64) {
     let Ok(folders) = fs::read_dir(all) else {
         return;
@@ -255,8 +290,8 @@ fn prune(all: &Path, latest: &str, now: Duration, bytes: u64) {
     let mut used = 0;
     for (time, folder) in ids {
         used += size_of(&folder);
-        let old = now.saturating_sub(Duration::from_millis(time)) > KEPT_FOR;
-        if old || used > bytes {
+        let age = now.saturating_sub(Duration::from_millis(time));
+        if age > KEPT_FOR || (used > bytes && age > KEPT_AT_LEAST) {
             let _ = fs::remove_dir_all(folder);
         }
     }
@@ -326,7 +361,26 @@ impl GitCli {
         paths: &[RepoPath],
         cancel: &CancellationToken,
     ) -> (Result<(), GitError>, Option<Discarded>) {
-        self.keeping(paths, self.discard(paths, cancel)).await
+        // Before the copies are kept: it can take seconds, and what a program
+        // saves in between has to be in them.
+        if let Err(e) = self.check_discard(paths, cancel).await {
+            return (Err(e), None);
+        }
+        let work = self.interruptible("discard", self.restore_files(paths, cancel));
+        self.keeping(paths, work).await
+    }
+
+    /// Lets go of what was kept long enough. A discard does that too, but there
+    /// may never be another one.
+    pub async fn clean_kept(&self) {
+        let all = self.git_dir().join(FOLDER);
+        let _ = blocking("the discarded files could not be listed", move || {
+            if let Some(latest) = list_kept(&all)?.first() {
+                prune(&all, &latest.id, since_epoch(), KEPT_BYTES);
+            }
+            Ok(())
+        })
+        .await;
     }
 
     /// Runs `work`, which replaces or removes some of `paths` in the folder,
@@ -369,7 +423,7 @@ impl GitCli {
         let count = blocking("the discarded files could not be listed", {
             let id = id.clone();
             move || {
-                let count = after(&root, &folder, entries)?;
+                let count = after(&root, &folder, entries);
                 prune(&all, &id, since_epoch(), KEPT_BYTES);
                 Ok(count)
             }
@@ -379,7 +433,10 @@ impl GitCli {
             Ok(0) => (result, None),
             Ok(files) => (result, Some(Discarded { id, files })),
             // They are kept, but nothing is known about what is there now.
-            Err(e) => (result.and(Err(e)), None),
+            Err(e) => {
+                let files = paths.len();
+                (result.and(Err(e)), Some(Discarded { id, files }))
+            }
         }
     }
 
@@ -449,13 +506,16 @@ impl GitCli {
     }
 
     /// [`GitCli::undo_discard`] also in place of newer versions. Those are kept
-    /// in turn: the result says where.
-    pub async fn undo_discard_over(&self, id: &str) -> Result<Option<Discarded>, GitError> {
-        let entries = self.entries_of(id).await?;
+    /// in turn, and the second value says where, also when some files could not
+    /// be brought back.
+    pub async fn undo_discard_over(&self, id: &str) -> (Result<(), GitError>, Option<Discarded>) {
+        let entries = match self.entries_of(id).await {
+            Ok(entries) => entries,
+            Err(e) => return (Err(e), None),
+        };
         let paths: Vec<RepoPath> = entries.into_iter().map(|e| e.path).collect();
         let work = async { self.bring_back(id, true).await.map(|_| ()) };
-        let (result, newer) = self.keeping(&paths, work).await;
-        result.map(|()| newer)
+        self.keeping(&paths, work).await
     }
 
     async fn entries_of(&self, id: &str) -> Result<Vec<Entry>, GitError> {
@@ -550,6 +610,14 @@ mod tests {
             Duration::from_millis(now),
             100,
         );
+        // Of the same action as the latest, whatever its size.
+        make(now - 1000, 500);
+        prune(
+            dir.path(),
+            &now.to_string(),
+            Duration::from_millis(now),
+            100,
+        );
         let mut left: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .map(|f| f.unwrap().file_name().into_string().unwrap())
@@ -557,8 +625,7 @@ mod tests {
         left.sort();
         let mut wanted = vec![
             now.to_string(),
-            (now - day).to_string(),
-            (now - 2 * day).to_string(),
+            (now - 1000).to_string(),
             "not ours".to_owned(),
         ];
         wanted.sort();
