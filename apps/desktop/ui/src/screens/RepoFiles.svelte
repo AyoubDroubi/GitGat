@@ -104,8 +104,8 @@
 
   function note(f: RepoFileView): string {
     if (f.state === "missing") return WHAT[f.id] ?? "Missing.";
-    if (f.state === "utf16") return "Saved as UTF-16, so Git reads nothing in it. Save it again as UTF-8.";
-    if (f.state === "wrongName") return `Only ${f.foundName} is there, and Git does not read that name. Rename it.`;
+    if (f.state === "utf16") return "Git can't read this file: it is saved as UTF-16.";
+    if (f.state === "wrongName") return `This file is called ${f.foundName}, so Git doesn't read it.`;
     if (f.state === "notAFile") return "A folder or a link has this name. Gate leaves it alone.";
     const found = f.foundName === f.name ? "Found." : `Found as ${f.foundName}.`;
     return f.id === "gitignore" ? [found, ...rulesNote()].join(" ") : found;
@@ -153,6 +153,42 @@
     void load();
   }
 
+  async function repair(file: RepoFileView) {
+    if (busy) return;
+    const here = repo.here();
+    busy = true;
+    try {
+      const how = await api.repairRepoFile(file.id);
+      if (here.isOpen()) repoFiles.done = { what: "repaired", file, how };
+    } catch (e) {
+      here.failed(e);
+    } finally {
+      if (here.isOpen()) {
+        busy = false;
+        forgetWhy();
+        void load();
+      }
+    }
+  }
+
+  // Another screen asked for a file to be created.
+  $effect(() => {
+    const wanted = repoFiles.wanted;
+    if (!view || wanted === null) return;
+    const file = view.files.find((f) => f.id === wanted);
+    untrack(() => {
+      repoFiles.wanted = null;
+      if (file && canCreate(file)) start(file);
+    });
+  });
+
+  const said = $derived.by(() => {
+    if (!done) return "";
+    if (done.what === "created") return `Created ${done.file.name}.`;
+    if (done.what === "added") return `Added ${count(done.count, "rule")} to .gitignore.`;
+    return done.how.kind === "renamed" ? `Renamed ${done.how.from} to ${done.file.name}.` : `Saved ${done.file.name} as UTF-8.`;
+  });
+
   async function undo() {
     if (!done || busy) return;
     const here = repo.here();
@@ -171,7 +207,7 @@
   }
 
   async function showInChanges() {
-    const path = done?.what === "created" ? done.file.name : ".gitignore";
+    const path = done && done.what !== "added" ? done.file.name : ".gitignore";
     const here = repo.here();
     changes.filter = "";
     route.go("changes");
@@ -310,6 +346,10 @@
               onkeydown={(e) => onNameKeydown(e, f.foundName ?? f.name)}><bdi class="mono" dir="ltr">{f.name}</bdi></button>{/if}<span class="note">{note(f)}</span></span>
           {#if canCreate(f)}
             <button type="button" aria-label={`${verb(f)} ${f.name}`} disabled={busy} onclick={() => start(f)}>{verb(f)}…</button>
+          {:else if f.state === "wrongName"}
+            <button type="button" aria-label={`Rename ${f.foundName} to ${f.name}`} disabled={busy} onclick={() => void repair(f)}>Rename</button>
+          {:else if f.state === "utf16"}
+            <button type="button" aria-label={`Save ${f.name} as UTF-8`} disabled={busy} onclick={() => void repair(f)}>Save as UTF-8</button>
           {:else if f.id === "gitignore" && f.state === "found" && (view?.missingRules.length ?? 0) > 0}
             <button type="button" aria-label="Add rules to .gitignore" disabled={busy} onclick={() => (adding = [...(view?.missingRules ?? [])])}>Add rules…</button>
           {/if}
@@ -340,7 +380,7 @@
           {#if done}
             <div class="alert done" role="status">
               <span class="text">
-                {done.what === "created" ? `Created ${done.file.name}.` : `Added ${count(done.count, "rule")} to .gitignore.`} It is not committed.
+                {said} It is not committed.
               </span>
               <button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
               <button type="button" onclick={() => void showInChanges()}>Show in Changes</button>

@@ -20,6 +20,7 @@ import type {
   CommitFile,
   CommitWarning,
   RemovedRecent,
+  Repair,
   CommitFiles,
   DiffLine,
   FileDiff,
@@ -465,6 +466,7 @@ export function resetMock(): void {
   assetsCase = null;
   gitCase = null;
   warned = [];
+  noIgnore = null;
   merging = null;
   lastCommit = null;
   assetsLoaded = null;
@@ -1498,6 +1500,25 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  repair_repo_file(args) {
+    const f = repoFilesOf(repoOrFail());
+    const id = str(args, "id") as RepoFileId;
+    const was = f.states[id];
+    if (was?.state !== "wrongName" && was?.state !== "utf16") fail("file_changed", "The file was changed in the meantime, so Gate left it as it is.");
+    f.states[id] = { state: "found", foundName: viewOf(f).files.find((x) => x.id === id)!.name };
+    return was!.state === "utf16" ? { kind: "recoded", big_endian: false } : { kind: "renamed", from: was!.foundName! };
+  },
+
+  undo_repair_repo_file(args) {
+    const f = repoFilesOf(repoOrFail());
+    const done = args.done as Repair;
+    f.states[str(args, "id") as RepoFileId] =
+      done.kind === "renamed" ? { state: "wrongName", foundName: done.from } : { state: "utf16", foundName: ".gitignore" };
+    return null;
+  },
+
+  missing_ignore: () => noIgnore,
+
   undo_repo_file(args) {
     const f = repoFilesOf(repoOrFail());
     const id = str(args, "id") as RepoFileId;
@@ -1684,6 +1705,7 @@ export type MockGitCase =
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let warned: CommitWarning[] = [];
+let noIgnore: number | null = null;
 const optimised = new WeakSet<object>();
 const forgotten: RecentEntry[] = [];
 let merging: Merging | null = null;
@@ -1691,6 +1713,11 @@ let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null =
 let lfsSetUp = false;
 
 /** Chooses the state the game fixture opens in next (tests). */
+/** So many generated files show because an Unreal project has no `.gitignore`. */
+export function mockNoIgnore(files: number | null): void {
+  noIgnore = files;
+}
+
 /** What `staged_warnings` says while the files are staged. */
 export function mockWarnings(warnings: CommitWarning[]): void {
   warned = warnings;

@@ -587,6 +587,9 @@ export interface RemovedRecent {
   description: string;
 }
 
+/** How a file was made readable for Git, for its Undo. */
+export type Repair = { kind: "renamed"; from: string } | { kind: "recoded"; big_endian: boolean };
+
 /** What the person may regret about the staged files. */
 export type CommitWarning =
   | { kind: "large"; path: string; bytes: number }

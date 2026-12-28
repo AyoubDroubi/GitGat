@@ -17,6 +17,7 @@
   import LfsNotice from "../lib/components/LfsNotice.svelte";
   import IgnoreBackDialog from "../lib/components/IgnoreBackDialog.svelte";
   import MergeNotice from "../lib/components/MergeNotice.svelte";
+  import NoIgnoreNotice from "../lib/components/NoIgnoreNotice.svelte";
   import ConflictPane from "../lib/components/ConflictPane.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { copyKey, copyPath, copyPaths, pathItems } from "../lib/copy";
@@ -602,6 +603,7 @@
           <LfsNotice />
           <LockabilityBanner {lockability} />
           <MergeNotice />
+          <NoIgnoreNotice />
           <IgnoreBackDialog />
           <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
         </div>

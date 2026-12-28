@@ -41,6 +41,7 @@ import type {
   CommitHelp,
   CommitWarning,
   RemovedRecent,
+  Repair,
   DiffLine,
   LinesTo,
   MergeVersions,
@@ -286,6 +287,11 @@ export const suggestRepoFile = (id: RepoFileId, options: SuggestOptions) =>
 /** Writes a new file; refuses when there is one. Stages nothing. */
 export const createRepoFile = (id: RepoFileId, text: string) => callRepo<null>("create_repo_file", { id, text });
 /** Removes the file that was just created, only while it still says `text`. */
+export const repairRepoFile = (id: RepoFileId) => callRepo<Repair>("repair_repo_file", { id });
+export const undoRepairRepoFile = (id: RepoFileId, done: Repair) =>
+  callRepo<null>("undo_repair_repo_file", { id, done });
+/** New files that the usual rules would hide in an Unreal project without a `.gitignore`. */
+export const missingIgnore = () => callRepo<number | null>("missing_ignore");
 export const undoRepoFile = (id: RepoFileId, text: string) => callRepo<null>("undo_repo_file", { id, text });
 /**
  * Whether the last action can still be taken back: the file says what was

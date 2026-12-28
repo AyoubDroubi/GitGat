@@ -49,7 +49,7 @@ describe("Repository files", () => {
   it("names a file that Git can't read as what it is, and offers no second one", async () => {
     await repo.open(MOCK_TOOLS_ROOT);
     const view = await screen();
-    expect(row(view, ".gitignore").getByText(/UTF-16/)).toBeTruthy();
+    expect(row(view, ".gitignore").getByText(/saved as UTF-16/)).toBeTruthy();
     expect(row(view, ".gitignore").queryByRole("button", { name: /^Create/ })).toBeNull();
     expect(row(view, ".gitattributes").getByText(/\.gitattributes\.txt/)).toBeTruthy();
   });

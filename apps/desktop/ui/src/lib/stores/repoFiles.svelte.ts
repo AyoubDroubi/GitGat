@@ -1,9 +1,10 @@
 import * as api from "../api";
-import type { RepoFileView } from "../types";
+import type { RepoFileId, Repair, RepoFileView } from "../types";
 import { repo } from "./repo.svelte";
 
 type Done =
   | { what: "created"; file: RepoFileView; text: string }
+  | { what: "repaired"; file: RepoFileView; how: Repair }
   /** Rules at the end of the `.gitignore`. */
   | { what: "added"; count: number; text: string };
 
@@ -11,14 +12,18 @@ type Done =
 class RepoFilesStore {
   done = $state.raw<Done | null>(null);
 
+  /** The screen opens the dialog for this file as soon as it can. */
+  wanted = $state<RepoFileId | null>(null);
+
   constructor() {
-    repo.onOpen(() => (this.done = null));
+    repo.onOpen(() => (this.done = this.wanted = null));
   }
 
   /** Forgets it once it can't be taken back any more. */
   async check(): Promise<void> {
     const asked = this.done;
-    if (!asked) return;
+    // The files themselves say whether a repair still holds.
+    if (!asked || asked.what === "repaired") return;
     const id = asked.what === "created" ? asked.file.id : "gitignore";
     try {
       const can = await api.canUndoRepoFile(id, asked.text, asked.what === "added");
@@ -31,7 +36,8 @@ class RepoFilesStore {
   async undo(): Promise<void> {
     const asked = this.done;
     if (!asked) return;
-    if (asked.what === "created") await api.undoRepoFile(asked.file.id, asked.text);
+    if (asked.what === "repaired") await api.undoRepairRepoFile(asked.file.id, $state.snapshot(asked.how));
+    else if (asked.what === "created") await api.undoRepoFile(asked.file.id, asked.text);
     else await api.undoAddRules(asked.text);
     if (this.done === asked) this.done = null;
   }
