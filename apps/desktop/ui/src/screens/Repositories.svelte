@@ -1,7 +1,9 @@
 <script lang="ts">
   import EmptyState from "../lib/components/EmptyState.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import { copyKey, copyText } from "../lib/copy";
   import { relativeTime } from "../lib/format";
+  import { menuOn } from "../lib/menu";
   import { route } from "../lib/route.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import type { RecentEntry } from "../lib/types";
@@ -13,6 +15,35 @@
   async function openRecent(r: RecentEntry) {
     if (!r.exists) return;
     if (await repo.open(r.path)) route.go("changes");
+  }
+
+  let list: HTMLUListElement | undefined = $state();
+  const recentOf = (e: Element) => repo.recents[Number(e.closest<HTMLElement>("[data-recent]")?.dataset.recent)];
+  const copy = (r: RecentEntry) => void copyText(r.path.replaceAll("/", "\\"), "Full path copied");
+
+  $effect(() => {
+    if (!list) return;
+    return menuOn(list, "[data-recent]", (row) => {
+      const r = recentOf(row);
+      if (!r) return null;
+      const why = repo.opening ? "A repository is being opened" : undefined;
+      return {
+        items: [
+          r.exists && { label: "Open", keys: "Enter", why, run: () => void openRecent(r) },
+          "line",
+          // Without the folder its button cannot have the focus, so no key either.
+          { label: "Copy full path", keys: r.exists ? "Ctrl+C" : undefined, run: () => copy(r) },
+          "line",
+          { label: "Remove from recents", run: () => void repo.removeRecent(r.path) },
+        ],
+      };
+    });
+  });
+
+  function onListKeydown(e: KeyboardEvent) {
+    if (copyKey(e) !== "short" || !(e.target instanceof Element) || !e.target.matches(".recent")) return;
+    e.preventDefault();
+    copy(recentOf(e.target));
   }
 </script>
 
@@ -39,9 +70,10 @@
   {:else}
     <section class="recents" aria-labelledby="recents-label">
       <h2 id="recents-label" class="section-label">Recent</h2>
-      <ul>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <ul bind:this={list} onkeydown={onListKeydown}>
         {#each repo.recents as r, i (r.path)}
-          <li class="row">
+          <li class="row" data-recent={i}>
             <button
               type="button"
               class={["recent", isCurrent(r) && "current", !r.exists && "missing"]}

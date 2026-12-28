@@ -6,7 +6,10 @@
   import Icon from "../lib/components/Icon.svelte";
   import LicenceDialog from "../lib/components/LicenceDialog.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
+  import { copyPath } from "../lib/copy";
+  import { menuOn } from "../lib/menu";
   import { friendlyMessage } from "../lib/messages";
+  import { explorerItem, openItem } from "../lib/outside";
   import { route } from "../lib/route.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -241,6 +244,24 @@
     }
   }
 
+  let main: HTMLElement | undefined = $state();
+
+  $effect(() => {
+    if (!main) return;
+    return menuOn(main, "[data-file]", (row) => {
+      const path = row.dataset.file!;
+      return {
+        items: [
+          openItem(path),
+          explorerItem(path),
+          "line",
+          { label: "Copy path", run: () => copyPath(path) },
+          { label: "Copy full path", run: () => copyPath(path, true) },
+        ],
+      };
+    });
+  });
+
   async function tryRule(e: SubmitEvent) {
     e.preventDefault();
     forgetTry();
@@ -255,12 +276,23 @@
   }
 </script>
 
+{#snippet list(source: string)}
+  <!-- A folder of this computer says nothing to anybody else, and may hold a name. -->
+  {#if /(^|\/)info\/exclude$/.test(source)}
+    <bdi class="mono" dir="ltr">.git/info/exclude</bdi> (only on this computer)
+  {:else if /^([a-z]:|\/|~)/i.test(source)}
+    your own list for all repositories
+  {:else}
+    <bdi class="mono" dir="ltr">{source}</bdi>
+  {/if}
+{/snippet}
+
 {#snippet rows(title: string, files: RepoFileView[])}
   <section class="group">
     <h2>{title}</h2>
     <ul>
       {#each files as f (f.id)}
-        <li>
+        <li data-file={f.state === "missing" ? undefined : (f.foundName ?? f.name)}>
           <span class={["state", needsLook(f) && "look"]} aria-hidden="true">
             <Icon name={f.state === "found" ? "check" : needsLook(f) ? "alert" : "file"} size={14} />
           </span>
@@ -274,17 +306,6 @@
       {/each}
     </ul>
   </section>
-{/snippet}
-
-{#snippet list(source: string)}
-  <!-- A folder of this computer says nothing to anybody else, and may hold a name. -->
-  {#if /(^|\/)info\/exclude$/.test(source)}
-    <bdi class="mono" dir="ltr">.git/info/exclude</bdi> (only on this computer)
-  {:else if /^([a-z]:|\/|~)/i.test(source)}
-    your own list for all repositories
-  {:else}
-    <bdi class="mono" dir="ltr">{source}</bdi>
-  {/if}
 {/snippet}
 
 {#if !repo.summary}
@@ -304,7 +325,7 @@
       <p class="failed note">Looking at the files…</p>
     {:else}
       <div class="body">
-        <div class="main">
+        <div class="main" bind:this={main}>
           {#if done}
             <div class="alert done" role="status">
               <span class="text">

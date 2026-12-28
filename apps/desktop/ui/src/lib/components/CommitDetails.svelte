@@ -54,6 +54,8 @@
 
   let fileList: { scrollToIndex(i: number): void } | undefined = $state();
   let fileListEl: HTMLDivElement | undefined = $state();
+  /** Rows on screen, for the page keys. */
+  let inView = 1;
 
   const fileCount = $derived(
     files ? `${files.files.length.toLocaleString("en-US")}${files.truncated ? "+" : ""}` : null,
@@ -82,10 +84,19 @@
       onfile?.(files.files[at].path);
       return;
     }
-    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
+    const last = files.files.length - 1;
+    const page = Math.max(1, inView - 1);
+    const target: Record<string, number> = {
+      ArrowDown: at + 1,
+      ArrowUp: at - 1,
+      PageDown: at + page,
+      PageUp: at - page,
+      Home: 0,
+      End: last,
+    };
+    if (!(e.key in target) || e.ctrlKey || e.altKey || e.metaKey) return;
     e.preventDefault();
-    const next = Math.max(0, Math.min(files.files.length - 1, at + step));
+    const next = Math.max(0, Math.min(last, target[e.key]));
     fileList?.scrollToIndex(next);
     await tick();
     fileListEl?.querySelector<HTMLElement>(`[data-file="${next}"]`)?.focus();
@@ -199,7 +210,7 @@
   {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="file-list" bind:this={fileListEl} onkeydown={(e) => void onFileKeydown(e)}>
-      <VirtualList bind:this={fileList} items={files.files} rowHeight={FILE_ROW} overscan={10} label="Changed files">
+      <VirtualList bind:this={fileList} items={files.files} rowHeight={FILE_ROW} overscan={10} label="Changed files" onrange={(first, last) => (inView = last - first)}>
         {#snippet row(f: CommitFile, i: number)}
           <button
             type="button"
