@@ -191,6 +191,27 @@ async fn a_tracked_file_that_a_rule_ignores_leaves_git_and_stays_on_the_disk() {
     assert_eq!(entry.staged.as_deref(), Some("D"));
 }
 
+/// It only leaves the index: a program that has the file open does not matter.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_in_use_can_leave_git_too() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (repo, state, id) = opened().await;
+    let file = repo.work.path().join("Game/Saved/old.log");
+    let before = std::fs::read(&file).unwrap();
+    repo.write(".gitignore", b"/Game/Saved/\n");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    files::stop_tracking(&state, id, vec!["Game/Saved/old.log".into()])
+        .await
+        .unwrap();
+    drop(held);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
 #[tokio::test]
 async fn rules_are_added_to_a_gitignore_and_taken_back() {
     let (repo, state, id) = opened().await;

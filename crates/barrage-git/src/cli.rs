@@ -16,7 +16,7 @@ use crate::{
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
     porcelain::{Status, parse_status},
     selection::{Selection, renamed_from},
-    update::{Update, left_by_earlier, name_files},
+    update::{Update, blocked_files, left_by_earlier, name_files},
 };
 
 const REQUIRED_GIT: &str = "2.45";
@@ -806,7 +806,21 @@ impl GitCli {
             return Err(GitError::UntrackedDiscard(untracked));
         }
         self.run_with_paths(&["restore", "--worktree"], paths, cancel)
-            .await?;
+            .await
+            .map_err(|error| match &error {
+                GitError::Process(ProcessError::Failed { stderr, .. })
+                    if !blocked_files(stderr).is_empty() =>
+                {
+                    GitError::specific(
+                        GitErrorKind::FilesInUse,
+                        format!(
+                            "git could not restore {}, probably open in another program",
+                            name_files(&blocked_files(stderr))
+                        ),
+                    )
+                }
+                _ => error,
+            })?;
         if !self.load_record().is_empty() {
             let changes = self.status(cancel).await?;
             self.settle(&changes, cancel).await?;

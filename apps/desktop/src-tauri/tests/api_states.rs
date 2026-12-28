@@ -218,6 +218,48 @@ async fn a_pull_that_stopped_half_way_can_be_finished_as_advised() {
     assert_eq!(letters(&state).await, []);
 }
 
+/// Another program has the file open: nothing is lost, the message names it, and
+/// the same step works once the program is closed.
+#[cfg(windows)]
+#[tokio::test]
+async fn restoring_a_file_in_use_keeps_it_and_works_afterwards() {
+    let repo = with_side_branch();
+    let (state, _) = open(&repo).await;
+    repo.write("f.txt", b"mine\n");
+    let paths = || vec!["f.txt".to_owned()];
+    let held = hold(&repo, "f.txt");
+    let err = changes::discard(&state, state.current_generation(), paths())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "files_in_use", "{}", err.message);
+    assert!(err.message.contains("`f.txt`"), "{}", err.message);
+    drop(held);
+    let on_disk = || std::fs::read(repo.work.path().join("f.txt")).unwrap();
+    assert_eq!(on_disk(), b"mine\n");
+    changes::discard(&state, state.current_generation(), paths())
+        .await
+        .unwrap();
+    assert_eq!(on_disk(), b"main\n");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn what_a_switch_left_is_restored_once_the_program_is_closed() {
+    let (repo, state) = with_left_over().await;
+    let paths = || vec!["f.txt".to_owned()];
+    let held = hold(&repo, "f.txt");
+    let err = changes::restore_left_over(&state, state.current_generation(), paths())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, "files_in_use", "{}", err.message);
+    drop(held);
+    let kept = changes::restore_left_over(&state, state.current_generation(), paths())
+        .await
+        .unwrap();
+    assert!(kept.is_empty());
+    assert_eq!(letters(&state).await, []);
+}
+
 /// A switch to `side` that left `f.txt` as it was.
 #[cfg(windows)]
 async fn with_left_over() -> (TestRepo, AppState) {

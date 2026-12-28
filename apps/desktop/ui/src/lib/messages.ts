@@ -92,7 +92,10 @@ const HELD = /git could not replace or remove ((?:`[^`]+`(?:, )?)+)(?: and (\d+)
 /** After `files_in_use` and `partly_updated`: what happened, which files, and one next step. */
 function stoppedMessage(err: ApiErrorData): string {
   const files = err.files ?? [];
-  if (files.length === 0) return withNext(err.message, "Look at the files in Changes first.");
+  if (files.length === 0) {
+    const inUse = err.kind === "files_in_use";
+    return withNext(err.message, inUse ? "Close that program, then try again." : "Look at the files in Changes first.");
+  }
   const left = files.filter((f) => f.state !== "inUse");
 
   const told = HELD.exec(err.message);

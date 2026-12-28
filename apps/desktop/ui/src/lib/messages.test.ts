@@ -14,6 +14,13 @@ describe("busy messages name the running operation (R13)", () => {
     expect(friendlyMessage({ kind: "busy", message: backend })).toBe(shown);
   });
 
+  it("says to close the program when a restore met a file in use", () => {
+    const message = "git could not restore `a.uasset`, probably open in another program";
+    expect(friendlyMessage({ kind: "files_in_use", message })).toBe(
+      "Git could not restore `a.uasset`, probably open in another program. Close that program, then try again.",
+    );
+  });
+
   it("an operation of another program keeps the backend's text, which names it", () => {
     const message = "Another Barrage program, such as the barrage command line, is syncing this repository.";
     expect(friendlyMessage({ kind: "busy_elsewhere", message })).toBe(message);

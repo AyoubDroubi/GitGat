@@ -34,7 +34,7 @@ pub(crate) fn name_files<S: AsRef<str>>(files: &[S]) -> String {
 }
 
 /// The files git says it could not write or remove, in order.
-fn blocked_files(stderr: &str) -> Vec<String> {
+pub(crate) fn blocked_files(stderr: &str) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     for line in stderr.lines() {
         let Some(text) = ["error: ", "warning: ", "fatal: "]
