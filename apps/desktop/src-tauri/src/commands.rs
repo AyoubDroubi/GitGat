@@ -668,6 +668,33 @@ pub async fn create_repo_file(
 }
 
 #[tauri::command]
+pub async fn repair_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<barrage_git::standard::Repair, ApiError> {
+    files::repair(&state, repo, &id).await
+}
+
+#[tauri::command]
+pub async fn undo_repair_repo_file(
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+    done: barrage_git::standard::Repair,
+) -> Result<(), ApiError> {
+    files::undo_repair(&state, repo, &id, done).await
+}
+
+#[tauri::command]
+pub async fn missing_ignore(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Option<usize>, ApiError> {
+    files::missing_ignore(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn undo_repo_file(
     state: State<'_, AppState>,
     repo: u64,

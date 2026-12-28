@@ -8,8 +8,8 @@ use barrage_git::{
     OperationSlot::Worktree,
     Warning,
     standard::{
-        self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, StandardFile, UnrealChoice,
-        WriteError,
+        self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, Repair, StandardFile,
+        UnrealChoice, WriteError,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -577,6 +577,74 @@ pub async fn create(state: &AppState, repo: u64, id: &str, text: String) -> Resu
         .map_or_else(|e| e.kind.clone(), |_| "ok".into());
     journal(state, &repo, "create_file", file.name().into(), outcome).await;
     result.map(|_| ())
+}
+
+/// Makes a file readable for Git: a wrong name, or UTF-16. Commits nothing.
+pub async fn repair(state: &AppState, repo: u64, id: &str) -> Result<Repair, ApiError> {
+    let file = file_of(id)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::repair(&root, file))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(file.name(), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |_| "ok".into());
+    journal(state, &repo, "repair_file", file.name().into(), outcome).await;
+    result
+}
+
+/// Takes [`repair`] back.
+pub async fn undo_repair(
+    state: &AppState,
+    repo: u64,
+    id: &str,
+    done: Repair,
+) -> Result<(), ApiError> {
+    let file = file_of(id)?;
+    let (repo, _busy) = state.operate(repo, Worktree, "repository_file").await?;
+    let root = repo.root.clone();
+    let result = tokio::task::spawn_blocking(move || standard::undo_repair(&root, file, &done))
+        .await
+        .map_err(join_error)?
+        .map_err(|e| not_written(file.name(), &e));
+    let outcome = result
+        .as_ref()
+        .map_or_else(|e| e.kind.clone(), |()| "ok".into());
+    journal(
+        state,
+        &repo,
+        "undo_repair_file",
+        file.name().into(),
+        outcome,
+    )
+    .await;
+    result
+}
+
+/// How many new files the usual rules would hide, when an Unreal project has no
+/// `.gitignore` at all. `None` when there is nothing to say. Read-only.
+pub async fn missing_ignore(state: &AppState, repo: u64) -> Result<Option<usize>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let root = repo.root.clone();
+    let rules = tokio::task::spawn_blocking(move || {
+        let is_missing = standard::standard_files(&root)?
+            .contains(&(StandardFile::GitIgnore, FileState::Missing));
+        if !is_missing {
+            return Ok(Vec::new());
+        }
+        let projects = standard::unreal_projects(&root)?;
+        Ok(standard::unreal_rules(&projects, UnrealChoice::default()))
+    })
+    .await
+    .map_err(join_error)?
+    .map_err(|e: std::io::Error| unreadable(&e))?;
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    let met = repo.git.try_rules(&rules.join("\n"), &repo.cancel).await?;
+    Ok((!met.hidden.is_empty()).then_some(met.hidden.len()))
 }
 
 /// Removes the file that [`create`] wrote, only while it still says `text`.

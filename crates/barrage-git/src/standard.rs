@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use barrage_core::RepoPath;
+use serde::{Deserialize, Serialize};
 
 /// How deep below the root an Unreal project is looked for.
 const PROJECT_DEPTH: usize = 2;
@@ -533,6 +534,91 @@ fn create_at(path: &Path, text: &[u8]) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// What [`repair`] did, for [`undo_repair`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Repair {
+    /// It was called `from`.
+    Renamed { from: String },
+    /// It was UTF-16.
+    Recoded { big_endian: bool },
+}
+
+/// Makes a file readable for Git: gives it its real name, or saves it again as
+/// UTF-8. Never replaces another file.
+pub fn repair(root: &Path, file: StandardFile) -> Result<Repair, WriteError> {
+    let state = standard_files(root)?
+        .into_iter()
+        .find_map(|(f, state)| (f == file).then_some(state));
+    match state {
+        Some(FileState::WrongName { name }) => {
+            move_file(&root.join(&name), &root.join(file.name()))?;
+            Ok(Repair::Renamed { from: name })
+        }
+        Some(FileState::Utf16 { name }) => {
+            let path = root.join(name);
+            let before = read_plain(&path)?;
+            let big_endian = before.starts_with(&[0xfe, 0xff]);
+            let text = from_utf16(&before, big_endian).ok_or(WriteError::Utf16)?;
+            replace_at(&path, &before, text.as_bytes())?;
+            Ok(Repair::Recoded { big_endian })
+        }
+        _ => Err(WriteError::Changed),
+    }
+}
+
+/// Takes [`repair`] back.
+pub fn undo_repair(root: &Path, file: StandardFile, done: &Repair) -> Result<(), WriteError> {
+    let path = root.join(file.name());
+    match done {
+        Repair::Renamed { from } if file.is_lookalike(from) => move_file(&path, &root.join(from)),
+        Repair::Renamed { .. } => Err(WriteError::Changed),
+        Repair::Recoded { big_endian } => {
+            let now = read_plain(&path)?;
+            let text = std::str::from_utf8(&now).map_err(|_| WriteError::Changed)?;
+            replace_at(&path, &now, &to_utf16(text, *big_endian))
+        }
+    }
+}
+
+/// `fs::rename` would replace a file that is there already.
+fn move_file(from: &Path, to: &Path) -> Result<(), WriteError> {
+    let text = read_plain(from)?;
+    create_at(to, &text)?;
+    if read_plain(from).is_ok_and(|now| now == text) {
+        fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
+/// `None` when it is not whole.
+fn from_utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
+    let (pairs, rest) = bytes.get(2..)?.as_chunks::<2>();
+    let units = pairs.iter().map(|pair| {
+        if big_endian {
+            u16::from_be_bytes(*pair)
+        } else {
+            u16::from_le_bytes(*pair)
+        }
+    });
+    rest.is_empty()
+        .then(|| char::decode_utf16(units).collect::<Result<_, _>>().ok())
+        .flatten()
+}
+
+fn to_utf16(text: &str, big_endian: bool) -> Vec<u8> {
+    std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(|unit| {
+            if big_endian {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            }
+        })
+        .collect()
+}
+
 /// Takes [`create`] back, only while the file still says what was written.
 pub fn undo_create(root: &Path, file: StandardFile, text: &str) -> Result<(), WriteError> {
     let path = root.join(file.name());
@@ -844,6 +930,42 @@ fn read_plain(path: &Path) -> Result<Vec<u8>, WriteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_git_cannot_read_is_repaired_and_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ignore = StandardFile::GitIgnore;
+        fs::write(root.join(".gitignore.txt"), "Saved/\n").unwrap();
+        let done = repair(root, ignore).unwrap();
+        assert_eq!(fs::read(root.join(".gitignore")).unwrap(), b"Saved/\n");
+        assert!(!root.join(".gitignore.txt").exists());
+        assert!(repair(root, ignore).is_err(), "nothing is wrong any more");
+        undo_repair(root, ignore, &done).unwrap();
+        assert!(!root.join(".gitignore").exists());
+        assert!(root.join(".gitignore.txt").exists());
+
+        for big_endian in [false, true] {
+            let before = to_utf16("# ملفات 🎮\r\nSaved/\r\n", big_endian);
+            let path = root.join(".gitattributes");
+            fs::write(&path, &before).unwrap();
+            let file = StandardFile::GitAttributes;
+            let done = repair(root, file).unwrap();
+            assert_eq!(done, Repair::Recoded { big_endian });
+            let now = fs::read_to_string(&path).unwrap();
+            assert_eq!(now, "# ملفات 🎮\r\nSaved/\r\n");
+            undo_repair(root, file, &done).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            // Half a letter: it stays as it is.
+            fs::write(&path, &before[..before.len() - 1]).unwrap();
+            assert!(repair(root, file).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before[..before.len() - 1]);
+        }
+        let other = Repair::Renamed {
+            from: "../x".into(),
+        };
+        assert!(undo_repair(root, ignore, &other).is_err());
+    }
 
     fn state(root: &Path, file: StandardFile) -> FileState {
         let all = standard_files(root).unwrap();

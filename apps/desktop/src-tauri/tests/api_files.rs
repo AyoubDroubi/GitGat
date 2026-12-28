@@ -409,3 +409,20 @@ async fn staged_folders_of_unreal_leave_the_commit_and_are_ignored() {
     let error = files::ignore_folders(&state, id, &["Game/Saved".into()]).await;
     assert_eq!(error.unwrap_err().kind, "invalid_input");
 }
+
+#[tokio::test]
+async fn an_unreal_project_without_rules_is_told_once_it_has_generated_files() {
+    let (repo, state, id) = opened().await;
+    // Only the new file counts: the old one is in git already.
+    assert_eq!(files::missing_ignore(&state, id).await.unwrap(), Some(1));
+    repo.write(".gitignore.txt", b"Saved/\n");
+    assert_eq!(files::missing_ignore(&state, id).await.unwrap(), None);
+    let done = files::repair(&state, id, "gitignore").await.unwrap();
+    assert!(!shown(&state, id).await.contains("new.log"));
+    files::undo_repair(&state, id, "gitignore", done)
+        .await
+        .unwrap();
+    assert!(repo.work.path().join(".gitignore.txt").exists());
+    let error = files::repair(&state, id, "readme").await.unwrap_err();
+    assert_eq!(error.kind, "file_changed");
+}
