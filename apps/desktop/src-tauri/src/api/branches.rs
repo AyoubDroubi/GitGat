@@ -309,6 +309,21 @@ pub async fn fetch(state: &AppState, repo: u64) -> Result<(), ApiError> {
     Ok(result?)
 }
 
+/// Assets that never arrived. Read-only.
+pub async fn missing_assets(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.missing_assets(&repo.cancel).await?)
+}
+
+/// Downloads them, and returns those that the server lacks too.
+pub async fn download_missing(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let _worktree = state.begin_as(Worktree, "download", &repo.git)?;
+    let result = repo.git.download_missing(&repo.cancel).await;
+    record(state, &repo, "download_missing", "", &result).await;
+    Ok(result?)
+}
+
 /// Fast-forward-only pull of the current branch. Writes the working tree, so a
 /// cancel is reported as `interrupted` (it may leave `index.lock` behind).
 pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {

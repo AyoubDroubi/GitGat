@@ -605,6 +605,22 @@ pub async fn allow_long_paths(state: State<'_, AppState>, repo: u64) -> Result<(
 }
 
 #[tauri::command]
+pub async fn missing_assets(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<String>, ApiError> {
+    branches::missing_assets(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn download_missing(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<String>, ApiError> {
+    branches::download_missing(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn set_up_lfs(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
     settings::set_up_lfs(&state, repo).await
 }

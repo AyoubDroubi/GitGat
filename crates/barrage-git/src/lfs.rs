@@ -7,7 +7,21 @@ use barrage_core::{ChangeKind, FileChange};
 use barrage_process::{CommandSpec, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{AffectedFile, GitCli, GitError, GitErrorKind, cli::QUIET_PUSH, update::name_files};
+use crate::{
+    AffectedFile, GitCli, GitError, GitErrorKind,
+    cli::{QUIET_FETCH, QUIET_PUSH, size_in_pointer},
+    update::name_files,
+};
+
+/// A pointer is smaller than this; git-lfs itself reads no larger one.
+const LARGEST_POINTER: u64 = 1024;
+
+/// Whether git-lfs says that the server lacks a file. The others arrive then.
+fn is_not_on_the_server(stderr: &str) -> bool {
+    ["does not exist on the server", "remote missing object"]
+        .iter()
+        .any(|text| stderr.contains(text))
+}
 
 /// Whether git, started as `git` says, has a filter for LFS in any config.
 pub async fn lfs_is_set_up(git: CommandSpec, cancel: &CancellationToken) -> Result<bool, GitError> {
@@ -174,35 +188,107 @@ impl GitCli {
         Ok(!changed.stdout.is_empty())
     }
 
-    /// Refuses files that belong in LFS while git would store them itself.
-    pub(crate) async fn refuse_without_lfs<'a>(
+    /// Those of `paths` that a rule sends to LFS, and whether that is all.
+    async fn with_lfs_rule(
         &self,
-        changes: impl Iterator<Item = &'a FileChange>,
+        paths: &[&str],
         cancel: &CancellationToken,
-    ) -> Result<(), GitError> {
-        let mut stdin = Vec::new();
-        for change in changes.filter(|c| c.unstaged != Some(ChangeKind::Deleted)) {
-            stdin.extend_from_slice(change.path.as_str().as_bytes());
-            stdin.push(0);
-        }
-        if stdin.is_empty() || self.lfs_ready(cancel).await? {
-            return Ok(());
-        }
+    ) -> Result<(Vec<String>, bool), GitError> {
         let spec = self
             .command()
             .args(["check-attr", "-z", "--stdin", "filter"])
-            .stdin(stdin)
+            .stdin(paths.join("\0").into_bytes())
             .timeout(self.read_limit);
         let out = self.run_ok(spec, "git check-attr", cancel).await?;
         let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
-        let files: Vec<String> = fields
+        let files = fields
             .as_chunks::<3>()
             .0
             .iter()
             .filter(|f| f[2] == b"lfs")
             .map(|f| String::from_utf8_lossy(f[0]).into_owned())
             .collect();
-        if files.is_empty() && !out.truncated {
+        Ok((files, !out.truncated))
+    }
+
+    /// Files of LFS that never arrived: the small text that stands for the file
+    /// lies in its place, and Unreal cannot open that. Read-only.
+    pub async fn missing_assets(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        let spec = self
+            .command()
+            .args(["--no-optional-locks", "ls-files", "-z"])
+            .timeout(self.read_limit);
+        let out = self.run_ok(spec, "git ls-files", cancel).await?;
+        let root = self.root().to_owned();
+        let stop = cancel.clone();
+        let small = tokio::task::spawn_blocking(move || {
+            out.stdout
+                .split(|b| *b == 0)
+                .take_while(|_| !stop.is_cancelled())
+                .filter_map(|path| std::str::from_utf8(path).ok())
+                .filter(|path| {
+                    let path = root.join(path);
+                    std::fs::symlink_metadata(&path)
+                        .is_ok_and(|m| m.is_file() && m.len() < LARGEST_POINTER)
+                        && std::fs::read(&path).is_ok_and(|t| size_in_pointer(&t).is_some())
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| GitError::Parse(format!("reading the files failed: {e}")))?;
+        if small.is_empty() {
+            return Ok(small);
+        }
+        let paths: Vec<&str> = small.iter().map(String::as_str).collect();
+        Ok(self.with_lfs_rule(&paths, cancel).await?.0)
+    }
+
+    /// Downloads what [`Self::missing_assets`] names. Returns the files that the
+    /// server does not have either.
+    pub async fn download_missing(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        self.interruptible("download", self.download_missing_impl(cancel))
+            .await
+    }
+
+    async fn download_missing_impl(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        let spec = self
+            .network_command(QUIET_FETCH, cancel)
+            .await?
+            .args(["lfs", "pull", "origin"])
+            .timeout(self.work_limit);
+        let out = run(spec, cancel).await?;
+        let is_lacking = is_not_on_the_server(&out.stderr);
+        if !is_lacking {
+            out.ensure_success("git lfs pull")?;
+        }
+        self.missing_assets(cancel).await
+    }
+
+    /// Refuses files that belong in LFS while git would store them itself.
+    pub(crate) async fn refuse_without_lfs<'a>(
+        &self,
+        changes: impl Iterator<Item = &'a FileChange>,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let paths: Vec<&str> = changes
+            .filter(|c| c.unstaged != Some(ChangeKind::Deleted))
+            .map(|c| c.path.as_str())
+            .collect();
+        if paths.is_empty() || self.lfs_ready(cancel).await? {
+            return Ok(());
+        }
+        let (files, is_all) = self.with_lfs_rule(&paths, cancel).await?;
+        if files.is_empty() && is_all {
             return Ok(());
         }
         let names: Vec<&str> = files.iter().map(String::as_str).collect();

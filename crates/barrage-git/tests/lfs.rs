@@ -175,3 +175,43 @@ async fn a_push_takes_the_large_files_of_earlier_commits_and_of_own_rules() {
         std::fs::remove_file(file).unwrap();
     }
 }
+
+#[tokio::test]
+async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    cli.set_up_lfs(&cancel).await.unwrap();
+    repo.write(".gitattributes", RULE);
+    repo.write("Content/Hero.uasset", b"asset");
+    repo.write("Content/Door.uasset", b"another asset");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "assets"]);
+    repo.git(&["push"]);
+    assert!(cli.missing_assets(&cancel).await.unwrap().is_empty());
+
+    // As after a download that was skipped or failed.
+    let small = |path: &str| {
+        let text = repo.git(&["cat-file", "blob", &format!("HEAD:{path}")]);
+        repo.write(path, text.as_bytes());
+        text
+    };
+    let hero = small("Content/Hero.uasset");
+    small("Content/Door.uasset");
+    // A text about LFS is no asset.
+    repo.write("notes.txt", hero.as_bytes());
+    repo.git(&["add", "notes.txt"]);
+    let local = repo.work.path().join(".git/lfs/objects");
+    std::fs::remove_dir_all(&local).unwrap();
+    let missing = cli.missing_assets(&cancel).await.unwrap();
+    assert_eq!(missing, ["Content/Door.uasset", "Content/Hero.uasset"]);
+
+    // The server lost one of the two.
+    let oid = hero.lines().find_map(|l| l.strip_prefix("oid sha256:"));
+    let oid = oid.unwrap();
+    let stored = repo.remote.path().join("lfs/objects");
+    std::fs::remove_file(stored.join(&oid[..2]).join(&oid[2..4]).join(oid)).unwrap();
+    let lacking = cli.download_missing(&cancel).await.unwrap();
+    assert_eq!(lacking, ["Content/Hero.uasset"]);
+    let door = std::fs::read(repo.work.path().join("Content/Door.uasset")).unwrap();
+    assert_eq!(door, b"another asset");
+}
