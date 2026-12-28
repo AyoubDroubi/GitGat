@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as api from "../lib/api";
+import { kept } from "../lib/components/CreateFileDialog.svelte";
 import { MOCK_ROOT, MOCK_TOOLS_ROOT, answerMock, failMock, mockAddFile, holdMock, mockCalls, mockEmitRepoChanged, resetMock } from "../lib/mock";
 import { route } from "../lib/route.svelte";
 import { changes } from "../lib/stores/changes.svelte";
@@ -31,6 +32,7 @@ async function openCreate(name = ".gitignore") {
 describe("Repository files", () => {
   beforeEach(async () => {
     resetMock();
+    kept.clear();
     toasts.clear();
     await repo.open(MOCK_ROOT);
     mockCalls.length = 0;
@@ -162,6 +164,69 @@ describe("Repository files", () => {
     await waitFor(() => expect(text().value).toBe(suggested));
     expect(dialog.queryByRole("button", { name: "Replace my text" })).toBeNull();
     expect(sent("create_repo_file")).toEqual([]);
+  });
+
+  const openAgain = async (view: Awaited<ReturnType<typeof screen>>) => {
+    await fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Create .gitignore" }));
+    const dialog = within(view.container.querySelector("dialog.create") as HTMLElement);
+    return { dialog, text: () => dialog.getByLabelText("Text of the file") as HTMLTextAreaElement };
+  };
+
+  it("keeps the text also when another screen was shown in between", async () => {
+    const { view, dialog, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "# typed\n" } });
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    view.unmount();
+    const again = await openAgain(await screen());
+    await waitFor(() => expect(again.text().value).toBe("# typed\n"));
+  });
+
+  it("keeps the text of one licence out of another", async () => {
+    const view = await screen();
+    const choose = async (name: RegExp) => {
+      await fireEvent.click(row(view, "LICENSE").getByRole("button", { name: "Choose LICENSE" }));
+      const dialog = within(view.container.querySelector("dialog.licence") as HTMLElement);
+      await fireEvent.click(dialog.getByRole("radio", { name }));
+      // Only the MIT licence names somebody.
+      const holder = dialog.queryByLabelText("Who owns the work");
+      if (holder) await fireEvent.input(holder, { target: { value: "A" } });
+      await fireEvent.submit(view.container.querySelector("dialog.licence form") as HTMLFormElement);
+      return within(view.container.querySelector("dialog.create") as HTMLElement);
+    };
+    let create = await choose(/^MIT/);
+    const text = () => create.getByLabelText("Text of the file") as HTMLTextAreaElement;
+    await waitFor(() => expect(text().value).toContain("MIT"));
+    await fireEvent.input(text(), { target: { value: "my MIT\n" } });
+    await fireEvent.click(create.getByRole("button", { name: "Cancel" }));
+    create = await choose(/^Apache/);
+    await waitFor(() => expect(text().value).not.toBe(""));
+    expect(text().value).not.toContain("my MIT");
+  });
+
+  it("keeps the text and says why when writing fails after the dialog was closed", async () => {
+    const { view, dialog, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "# late\n" } });
+    const release = holdMock("create_repo_file");
+    failMock("create_repo_file", { kind: "process", message: "the disk is full" });
+    await fireEvent.click(dialog.getByRole("button", { name: "Create file" }));
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    release();
+    await waitFor(() => expect(toasts.items.map((t) => t.message).join()).toContain("the disk is full"));
+    const again = await openAgain(view);
+    await waitFor(() => expect(again.text().value).toBe("# late\n"));
+  });
+
+  it("a late suggestion does not replace the kept text", async () => {
+    const { view, dialog, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "# kept\n" } });
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    const release = holdMock("suggest_repo_file");
+    await fireEvent.click(row(view, ".editorconfig").getByRole("button", { name: "Create .editorconfig" }));
+    await fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    const again = await openAgain(view);
+    release();
+    await new Promise((done) => setTimeout(done, 30));
+    expect(again.text().value).toBe("# kept\n");
   });
 
   it("shows the whole text and what it hides, and writes nothing before Create", async () => {

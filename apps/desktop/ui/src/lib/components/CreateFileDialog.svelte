@@ -1,3 +1,11 @@
+<script module lang="ts">
+  /**
+   * Texts of the person that were not written yet, for the next time the dialog
+   * opens. Not part of the dialog: that goes away with its screen.
+   */
+  export const kept = new Map<string, { text: string; kind: IgnoreKind }>();
+</script>
+
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import * as api from "../api";
@@ -50,9 +58,8 @@
   let writing = $state(false);
   let error = $state<string | null>(null);
   let asked = 0;
-  /** Texts of the person that were not written yet, for the next time the dialog opens. */
-  const kept = new Map<string, { text: string; kind: IgnoreKind }>();
-  const keyOf = (of: RepoFileView) => `${repo.summary?.root}|${of.name}`;
+  /** Under which name `kept` holds the text of this file. */
+  let key = "";
 
   const isIgnore = $derived(shown?.id === "gitignore");
 
@@ -66,8 +73,13 @@
         pluginPrograms = bakedLighting = replaceAsked = false;
         text = suggested = "";
         error = null;
-        const mine = kept.get(keyOf(next));
+        // Another licence is another text.
+        const of = licence ? `${licence.id} ${licence.year} ${licence.holder}` : "";
+        key = [repo.summary?.root, next.name, of].join("|");
+        const mine = kept.get(key);
         if (mine) {
+          // What was asked for the file before comes too late.
+          asked++;
           kind = mine.kind;
           text = mine.text;
           replaceAsked = true;
@@ -121,10 +133,9 @@
 
   /** Escape closes it too, so nothing typed may be lost here. */
   function close() {
-    if (shown && !writing) {
-      if (text !== suggested) kept.set(keyOf(shown), { text, kind });
-      else kept.delete(keyOf(shown));
-    }
+    // Also while it is written: that may fail.
+    if (text !== suggested) kept.set(key, { text, kind });
+    else kept.delete(key);
     onclose();
   }
 
@@ -137,18 +148,19 @@
     if (!shown || writing) return;
     const target = shown;
     const written = text;
-    const key = keyOf(target);
+    const mine = key;
     const here = repo.here();
     writing = true;
     error = null;
     try {
       await api.createRepoFile(target.id, written);
-      kept.delete(key);
+      kept.delete(mine);
       // Written: closing has nothing to keep.
       if (shown === target) suggested = text;
       if (here.isOpen()) oncreated(target, written);
     } catch (e) {
-      if (here.isOpen()) error = friendlyMessage(api.toApiError(e));
+      // In a closed dialog nobody would see it.
+      if (here.isOpen() && file) error = friendlyMessage(api.toApiError(e));
       else here.failed(e);
     } finally {
       writing = false;
