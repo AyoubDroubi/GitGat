@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use barrage_process::CommandSpec;
 use tokio_util::sync::CancellationToken;
 
 use crate::{BlobRead, GitCli, GitError, read_blobs};
@@ -42,10 +43,10 @@ pub struct Suspect {
 }
 
 /// A staged file: its content in the last commit, if any, and the staged one.
-struct Staged {
-    path: String,
-    old: Option<String>,
-    new: String,
+pub(crate) struct Staged {
+    pub path: String,
+    pub old: Option<String>,
+    pub new: String,
 }
 
 impl GitCli {
@@ -55,26 +56,25 @@ impl GitCli {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<Suspect>, GitError> {
-        let out = self
-            .run_ok(
-                self.command()
-                    .args(["--no-optional-locks", "diff", "--cached", "--raw", "-z"])
-                    .args(["--no-abbrev", "--no-renames", "--no-ext-diff"])
-                    .args(["--diff-filter=AM", "--ignore-submodules=all"]),
-                "git diff",
-                cancel,
-            )
-            .await?;
+        let out = self.run_ok(self.staged_blobs(), "git diff", cancel).await?;
         let staged = parse_raw(&out.stdout)?;
         let (root, cancel) = (self.root().to_path_buf(), cancel.clone());
         tokio::task::spawn_blocking(move || suspects(&root, staged, &cancel))
             .await
             .map_err(|e| GitError::Gix(format!("the staged files could not be read: {e}")))?
     }
+
+    /// New and modified staged files, for [`parse_raw`].
+    pub(crate) fn staged_blobs(&self) -> CommandSpec {
+        self.command()
+            .args(["--no-optional-locks", "diff", "--cached", "--raw", "-z"])
+            .args(["--no-abbrev", "--no-renames", "--no-ext-diff"])
+            .args(["--diff-filter=AM", "--ignore-submodules=all"])
+    }
 }
 
 /// `:oldmode newmode oldid newid status NUL path NUL`
-fn parse_raw(out: &[u8]) -> Result<Vec<Staged>, GitError> {
+pub(crate) fn parse_raw(out: &[u8]) -> Result<Vec<Staged>, GitError> {
     let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
     let mut staged = Vec::new();
     while let Some(head) = fields.next() {
@@ -156,7 +156,7 @@ fn is_secret_name(path: &str) -> bool {
     names.contains(&name.as_str()) || ends.iter().any(|end| name.ends_with(end))
 }
 
-fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     text.split(|b| *b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 }

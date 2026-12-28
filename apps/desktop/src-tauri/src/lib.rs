@@ -133,6 +133,7 @@ pub fn run() {
             commands::ignore,
             commands::undo_ignore,
             commands::staged_secrets,
+            commands::staged_warnings,
             commands::stop_tracking,
             commands::typed_message,
             commands::keep_message,

@@ -495,6 +495,16 @@ fn staging_everything_does_not_declare_conflicts_resolved() {
 }
 
 #[test]
+fn status_warns_about_what_is_staged() {
+    let repo = with_rules();
+    assert_eq!(ok(&repo, &["status"])["warnings"], serde_json::json!([]));
+    repo.write("a.ini", b"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n");
+    ok(&repo, &["stage", "a.ini"]);
+    let expected = serde_json::json!([{ "kind": "conflictSigns", "path": "a.ini", "line": 1 }]);
+    assert_eq!(ok(&repo, &["status"])["warnings"], expected);
+}
+
+#[test]
 fn log_finds_words_and_the_commits_of_one_file() {
     let repo = with_rules();
     repo.write("Door.txt", b"1\n");

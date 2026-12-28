@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use barrage_core::{ChangeKind, RepoPath};
 use barrage_git::{
     OperationSlot::Worktree,
+    Warning,
     standard::{
         self, AddedRules, FileState, IgnoreKind, IgnoreWhat, Licence, StandardFile, UnrealChoice,
         WriteError,
@@ -484,6 +485,12 @@ pub async fn staged_secrets(state: &AppState, repo: u64) -> Result<Vec<SuspectVi
             line: s.line,
         })
         .collect())
+}
+
+/// What the person will regret about the staged files. A hint, never a refusal.
+pub async fn staged_warnings(state: &AppState, repo: u64) -> Result<Vec<Warning>, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.staged_warnings(&repo.cancel).await?)
 }
 
 /// The text for a new file, for the person to read first. Writes nothing.

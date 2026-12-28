@@ -759,6 +759,14 @@ pub async fn staged_secrets(
 }
 
 #[tauri::command]
+pub async fn staged_warnings(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<barrage_git::Warning>, ApiError> {
+    files::staged_warnings(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn stop_tracking(
     state: State<'_, AppState>,
     repo: u64,

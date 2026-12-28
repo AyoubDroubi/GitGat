@@ -10,7 +10,7 @@ use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
     AffectedFile, Branch, CommitFile, CommitSummary, DiffKind, FileDiff, FileState, GitCli,
     GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Side,
-    Suspect, Unfinished, standard::UnrealChoice,
+    Suspect, Unfinished, Warning, standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use chrono::DateTime;
@@ -286,6 +286,32 @@ struct Status {
     files: Vec<ChangedFile>,
     total: usize,
     truncated: bool,
+    /// What the person may regret about the staged files. `null` when that
+    /// could not be told.
+    warnings: Option<Vec<Warning>>,
+}
+
+fn write_warnings(out: &mut String, warnings: Option<&[Warning]>) {
+    for w in warnings.into_iter().flatten() {
+        let says = match w {
+            Warning::Large { path, bytes } => format!(
+                "{} is {} MB and not in Git LFS. It stays in the history for good.",
+                clean(path),
+                bytes.div_ceil(1024 * 1024)
+            ),
+            Warning::UnrealFolder { path, files } => format!(
+                "{} ({files} staged) is a folder that Unreal makes itself. Ignore it.",
+                clean(path)
+            ),
+            Warning::ConflictSigns { path, line } => {
+                format!("{}:{line} still has the signs of a conflict.", clean(path))
+            }
+            Warning::LineEndings { path } => {
+                format!("{}: only the line endings changed.", clean(path))
+            }
+        };
+        let _ = write!(out, "\n{says}");
+    }
 }
 
 fn letter(kind: &ChangeKind) -> &'static str {
@@ -367,6 +393,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             lockable: lockable.as_ref().map(|l| l.contains(&c.path)),
         })
         .collect();
+    let warnings = repo.git.staged_warnings(repo.cancel).await.ok();
     let detached = branch.is_none() && head.is_some();
     let (upstream, ahead, behind, name) = match branch {
         Some(b) => (b.upstream, b.ahead, b.behind, Some(b.name)),
@@ -388,6 +415,7 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
             files,
             total,
             truncated: total > limit,
+            warnings,
         },
         |s| {
             let mut out = match (&s.branch, s.detached) {
@@ -444,7 +472,9 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
                     out.push_str(" [protected]");
                 }
             }
-            out + &cut_note(s.files.len(), s.total)
+            out.push_str(&cut_note(s.files.len(), s.total));
+            write_warnings(&mut out, s.warnings.as_deref());
+            out
         },
     ))
 }
