@@ -490,12 +490,18 @@ async fn limits_are_enforced() {
     // This is about the limit, not about speed: a busy disk can hold the commit of
     // 5000 locks past the time limit of a request. The outcome is unknown then,
     // and asking again is safe because the locks are Sara's own.
-    let mut most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
-    for _ in 0..5 {
-        if most.0 != StatusCode::SERVICE_UNAVAILABLE {
+    // A quick refusal has another reason and is a fault.
+    let mut most;
+    let mut asked = 0;
+    loop {
+        let start = std::time::Instant::now();
+        most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
+        asked += 1;
+        if most.0 != StatusCode::SERVICE_UNAVAILABLE || asked == 6 {
             break;
         }
-        most = lock(&app, "sara", json!({"paths": too_many[..5000]})).await;
+        let took = start.elapsed();
+        assert!(took > Duration::from_secs(9), "refused after {took:?}");
     }
     assert_eq!(most.0, StatusCode::OK, "{}", most.1);
     assert_eq!(held(&pool).await, 5000);
