@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import pkg from "../../package.json";
-import { MOCK_ROOT, mockCalls, mockToolVersions, resetMock } from "../lib/mock";
+import { MOCK_ROOT, mockCalls, mockGitCase, mockToolVersions, resetMock } from "../lib/mock";
 import { repo } from "../lib/stores/repo.svelte";
 import { theme } from "../lib/theme.svelte";
 import Settings from "./Settings.svelte";
@@ -22,6 +22,29 @@ describe("Settings screen", () => {
     const { getByText } = render(Settings);
     await waitFor(() => expect(getByText("2.47.1.windows.1")).toBeTruthy());
     expect(getByText("3.5.1")).toBeTruthy();
+  });
+
+  it("says whether Git LFS is set up here", async () => {
+    const first = render(Settings);
+    await waitFor(() => expect(first.getByText("Set up")).toBeTruthy());
+    first.unmount();
+    mockGitCase("no-lfs");
+    await repo.open(MOCK_ROOT);
+    const { getByText } = render(Settings);
+    await waitFor(() => expect(getByText("Not set up")).toBeTruthy());
+  });
+
+  it.each([
+    ["3.5.1", true],
+    ["3.8.0", true],
+    ["3.8.1", false],
+    ["3.10.0", false],
+    ["4.0.0", false],
+  ])("Git LFS %s: tells about the repaired security faults: %s", async (gitLfs, told) => {
+    mockToolVersions({ git: "2.53.0", gitLfs });
+    const { getByText, queryByText } = render(Settings);
+    await waitFor(() => expect(getByText(gitLfs)).toBeTruthy());
+    expect(queryByText("3.8.1 repairs four security faults.") !== null).toBe(told);
   });
 
   it("reports a missing git-lfs and that locking needs it", async () => {

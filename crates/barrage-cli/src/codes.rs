@@ -83,6 +83,7 @@ impl Code {
                 | PartlyUpdated
                 | UnreferencedCommits
                 | NestedRepository
+                | LfsNotSetUp
                 | NotFullyMerged
                 | Diverged
                 | RejectedNonFastForward
@@ -127,6 +128,9 @@ impl Code {
                 }
                 NestedRepository => {
                     "Stage the other files by name. A person decides about the folder: list it in .gitignore, add it as a submodule, or remove its own `.git`."
+                }
+                LfsNotSetUp => {
+                    "Run `git lfs install --local` in the repository, then stage again. Never work around it: the files would stay in the history for everyone."
                 }
                 DirtyWorktree => {
                     "Look at each changed file. Commit only what is your own work; ask a person about the rest."

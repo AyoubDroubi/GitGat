@@ -75,6 +75,8 @@ pub fn run() {
             commands::assets_page,
             commands::lock_rules,
             commands::tool_versions,
+            commands::lfs_ready,
+            commands::set_up_lfs,
             commands::apply_large_repo_settings,
             commands::get_setting,
             commands::set_setting,

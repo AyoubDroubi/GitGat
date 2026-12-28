@@ -14,6 +14,7 @@ mod error;
 mod history;
 mod ignore;
 mod kind;
+mod lfs;
 mod names;
 mod operation;
 mod porcelain;
@@ -36,6 +37,7 @@ pub use history::{
 };
 pub use ignore::{IgnoreReason, IgnoreRule, RulePreview};
 pub use kind::GitErrorKind;
+pub use lfs::lfs_is_set_up;
 pub use operation::{OperationError, OperationGuard, OperationSlot};
 pub use porcelain::parse_porcelain_v2_z;
 pub use secrets::{Secret, Suspect};

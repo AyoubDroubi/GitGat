@@ -171,6 +171,24 @@ pub async fn apply_large_repo_settings(state: &AppState, repo: u64) -> Result<()
     Ok(result?)
 }
 
+/// Whether git has the filter that hands files to Git LFS.
+pub async fn lfs_ready(state: &AppState, repo: u64) -> Result<bool, ApiError> {
+    let repo = state.repo(repo).await?;
+    Ok(repo.git.lfs_ready(&repo.cancel).await?)
+}
+
+/// `git lfs install --local`: for the open repository only.
+pub async fn set_up_lfs(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "set_up_lfs").await?;
+    let result = repo.git.set_up_lfs(&repo.cancel).await;
+    let outcome = match &result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e.kind().as_str().to_owned(),
+    };
+    journal(state, &repo, "set_up_lfs", String::new(), outcome).await;
+    Ok(result?)
+}
+
 /// `git --version` and `git lfs version`. A missing tool is `None`, never an
 /// error: the Settings screen explains what it means.
 pub async fn tool_versions(state: &AppState) -> Result<ToolVersions, ApiError> {

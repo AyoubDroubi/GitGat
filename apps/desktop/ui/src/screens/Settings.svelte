@@ -12,6 +12,8 @@
 
   let versions = $state<ToolVersions | null>(null);
   let versionsError = $state<string | null>(null);
+  /** Whether git hands files to Git LFS in this repository; null: not known. */
+  let lfsReady = $state<boolean | null>(null);
   let applying = $state(false);
   /** Outcome of the last "Optimise" run, shown under the button. */
   let applied = $state<{ ok: boolean; text: string } | null>(null);
@@ -28,6 +30,23 @@
       .toolVersions()
       .then((v) => (versions = v))
       .catch((e) => (versionsError = toApiError(e).message));
+  });
+
+  /** Four security faults were repaired in 3.8.1. */
+  function isBefore381(version: string): boolean {
+    const [major, minor, patch] = version.split(".").map((n) => Number.parseInt(n, 10) || 0);
+    return major < 3 || (major === 3 && (minor < 8 || (minor === 8 && patch < 1)));
+  }
+
+  $effect(() => {
+    void repo.opened;
+    lfsReady = null;
+    if (!repo.summary) return;
+    const here = repo.here();
+    api
+      .lfsReady()
+      .then((ready) => here.isOpen() && (lfsReady = ready))
+      .catch(() => {});
   });
 
   // A result belongs to the repository it ran on.
@@ -105,6 +124,12 @@
           <dd>
             {#if versions?.gitLfs}
               <code>{versions.gitLfs}</code>
+              {#if lfsReady === false}
+                <span class="missing"><Icon name="alert" size={13} />Not set up</span>
+              {:else if lfsReady}
+                <span class="note">Set up</span>
+              {/if}
+              {#if isBefore381(versions.gitLfs)}<span class="note">3.8.1 repairs four security faults.</span>{/if}
             {:else if versions}
               <span class="missing"><Icon name="alert" size={13} />Not installed</span>
               <span class="note">

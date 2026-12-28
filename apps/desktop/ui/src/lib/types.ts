@@ -129,6 +129,8 @@ export interface StatusView {
   generation: number;
   entries: ChangeEntry[];
   lockability: LockabilityState;
+  /** Files should go to Git LFS, but git has no filter for it. */
+  lfsMissing: boolean;
   /** What a switch or pull that did not finish left among `entries`. */
   unfinished: Unfinished | null;
   /** Why that could not be told. */

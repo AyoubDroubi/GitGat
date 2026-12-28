@@ -527,6 +527,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
         }],
         lockability: changes::LockabilityState::Ok,
         unfinished: None,
+        lfs_missing: false,
         unfinished_error: None,
     };
     assert_eq!(
@@ -541,6 +542,7 @@ fn api_error_and_status_view_serialise_to_the_documented_shapes() {
             }],
             "lockability": {"state": "ok"},
             "unfinished": null,
+            "lfsMissing": false,
             "unfinishedError": null
         })
     );

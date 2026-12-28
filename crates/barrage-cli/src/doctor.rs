@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use barrage_core::parse_remote;
-use barrage_git::GitCli;
+use barrage_git::{GitCli, lfs_is_set_up};
 use barrage_process::{CommandSpec, redact, run};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -140,10 +140,9 @@ async fn lfs(dir: &Path, cancel: &CancellationToken) -> Check {
     } else {
         std::env::temp_dir()
     };
-    let spec = CommandSpec::new("git", dir).args(["config", "--get", "filter.lfs.clean"]);
-    match run(spec, cancel).await {
-        Ok(out) if !out.stdout.trim_ascii().is_empty() => installed,
-        Ok(_) => Check {
+    match lfs_is_set_up(CommandSpec::new("git", dir), cancel).await {
+        Ok(true) => installed,
+        Ok(false) => Check {
             hint: Some(HINT),
             ..check(
                 NAME,

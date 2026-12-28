@@ -74,6 +74,8 @@ pub struct StatusView {
     pub generation: u64,
     pub entries: Vec<ChangeEntry>,
     pub lockability: LockabilityState,
+    /// Files should go to Git LFS, but git has no filter for it.
+    pub lfs_missing: bool,
     /// What a switch or pull that did not finish left among `entries`.
     pub unfinished: Option<Unfinished>,
     /// Why that could not be told. The list is complete all the same.
@@ -206,7 +208,13 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
     state.with_assets(repo.generation, |cache| cache.local = local);
     let paths: Vec<RepoPath> = changes.iter().map(|c| c.path.clone()).collect();
     let (lockable, lockability) = resolve_lockable(state, repo, &paths).await;
-    let (unfinished, unfinished_error) = match repo.git.unfinished(&changes, &repo.cancel).await {
+    let (unfinished, lfs_missing) = tokio::join!(
+        repo.git.unfinished(&changes, &repo.cancel),
+        repo.git.lfs_missing(&repo.cancel)
+    );
+    // Staging asks again, and refuses when it can't be told.
+    let lfs_missing = lfs_missing.unwrap_or(false);
+    let (unfinished, unfinished_error) = match unfinished {
         Ok(found) => (found, None),
         Err(e) => (None, Some(e.user_message())),
     };
@@ -236,6 +244,7 @@ async fn run_status(state: &AppState, repo: &OpenRepo) -> Result<StatusView, Api
         generation: repo.generation,
         entries,
         lockability,
+        lfs_missing,
         unfinished,
         unfinished_error,
     })

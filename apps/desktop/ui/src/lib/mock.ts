@@ -709,6 +709,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       generation: state.generation,
       entries: clone(r.entries),
       lockability: clone(r.lockability),
+      lfsMissing: currentGitCase() === "no-lfs" && !lfsSetUp,
       unfinished: clone(leftOverOf(r)),
       unfinishedError:
         currentGitCase() === "unfinished-unknown" ? "git diff-tree failed: bad object 1f0c3a7" : null,
@@ -734,6 +735,9 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         "nested_repository",
         "`Plugins/Water` is a Git repository of its own: staging it would record a link to a commit, without its files",
       );
+    }
+    if (currentGitCase() === "no-lfs" && !lfsSetUp && checkPaths(args.paths).some((p) => /\.(uasset|umap)$/.test(p))) {
+      fail("lfs_not_set_up", "Git LFS is not set up. Large files would go into git itself, for good.");
     }
     for (const p of checkPaths(args.paths)) {
       const e = r.entries.find((x) => x.path === p);
@@ -1147,6 +1151,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return clone(state.tools) satisfies ToolVersions;
   },
 
+  lfs_ready() {
+    repoOrFail();
+    return currentGitCase() !== "no-lfs" || lfsSetUp;
+  },
+
+  set_up_lfs() {
+    repoOrFail();
+    lfsSetUp = true;
+    return null;
+  },
+
   apply_large_repo_settings() {
     repoOrFail();
     return null;
@@ -1290,6 +1305,7 @@ export function mockAssetsCase(which: MockAssetsCase | null): void {
  * - `unfinished-unknown`: what a stopped operation left cannot be told;
  * - `no-upstream`: Pull finds no upstream;
  * - `nested`: Plugins/Water is a repository of its own (Stage file, Stage all);
+ * - `no-lfs`: Git LFS has rules but is not set up (Changes, Settings);
  * - `unsupported`: ShafaqTools has SHA-256 ids and does not open.
  */
 export type MockGitCase =
@@ -1308,10 +1324,12 @@ export type MockGitCase =
   | "unfinished-unknown"
   | "no-upstream"
   | "nested"
+  | "no-lfs"
   | "unsupported";
 
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
+let lfsSetUp = false;
 
 /** Chooses the state the game fixture opens in next (tests). */
 export function mockGitCase(which: MockGitCase | null): void {
@@ -1342,6 +1360,7 @@ function nameFiles(files: string[]): string {
 
 function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
   pullStopped = false;
+  lfsSetUp = false;
   const leaveBranch = (at: string | null) => {
     for (const b of r.branches) b.isHead = false;
     r.summary.branch = null;

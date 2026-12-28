@@ -189,6 +189,10 @@ export const assetsPage = (query: AssetQuery, offset: number, limit: number, fac
 /** Lockable patterns of the default branch's root `.gitattributes`. */
 export const lockRules = () => callRepo<LockRules>("lock_rules");
 export const toolVersions = () => call<ToolVersions>("tool_versions");
+/** Whether git has the filter that hands files to Git LFS. */
+export const lfsReady = () => callRepo<boolean>("lfs_ready");
+/** `git lfs install --local`: for this repository only. */
+export const setUpLfs = () => callRepo<null>("set_up_lfs");
 /** Writes fsmonitor / untracked-cache / index v4 / manyFiles to the local config. */
 export const applyLargeRepoSettings = () => callRepo<null>("apply_large_repo_settings");
 export const getSetting = (key: SettingKey) => call<string | null>("get_setting", { key });

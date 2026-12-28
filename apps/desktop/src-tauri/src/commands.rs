@@ -291,6 +291,16 @@ pub async fn tool_versions(state: State<'_, AppState>) -> Result<ToolVersions, A
 }
 
 #[tauri::command]
+pub async fn lfs_ready(state: State<'_, AppState>, repo: u64) -> Result<bool, ApiError> {
+    settings::lfs_ready(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn set_up_lfs(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    settings::set_up_lfs(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn apply_large_repo_settings(
     state: State<'_, AppState>,
     repo: u64,
@@ -484,6 +494,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 52);
+        assert_eq!(seen, 54);
     }
 }

@@ -12,6 +12,7 @@
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
+  import LfsNotice from "../lib/components/LfsNotice.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import { copyKey, copyPath, pathItems } from "../lib/copy";
   import { splitPath } from "../lib/format";
@@ -403,6 +404,7 @@
     <div class="panes">
       <section class="list-pane" aria-label="Changed files">
         <div class="notices">
+          <LfsNotice />
           <LockabilityBanner {lockability} />
           <UnfinishedNotice onrestore={(paths) => void askDiscard(paths, true)} />
         </div>

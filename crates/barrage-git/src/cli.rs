@@ -511,6 +511,13 @@ impl GitCli {
             "`git checkout --ours -- <file>` or `git checkout --theirs -- <file>`",
         )
         .await?;
+        self.refuse_without_lfs(
+            changes
+                .iter()
+                .filter(|c| selection.covers(&c.path) && (c.unstaged.is_some() || c.conflicted)),
+            cancel,
+        )
+        .await?;
         self.settle(&changes, cancel).await?;
         let named = selection.spelled_as(changes.iter().map(|c| &c.path));
         self.run_with_paths(&["add"], &named.map_err(bad_path)?, cancel)

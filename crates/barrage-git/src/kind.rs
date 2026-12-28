@@ -45,6 +45,8 @@ kinds! {
     PathNotFound => "path_not_found",
     /// An untracked folder is a repository of its own.
     NestedRepository => "nested_repository",
+    /// Files belong in Git LFS, but git has no filter for it.
+    LfsNotSetUp => "lfs_not_set_up",
     InvalidRefName => "invalid_ref_name",
     InvalidInput => "invalid_input",
     BranchNotFound => "branch_not_found",
