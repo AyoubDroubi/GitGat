@@ -1454,7 +1454,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
 
   apply_large_repo_settings() {
-    repoOrFail();
+    optimised.add(repoOrFail());
+    return null;
+  },
+
+  large_repo_settings() {
+    return optimised.has(repoOrFail());
+  },
+
+  remove_large_repo_settings() {
+    optimised.delete(repoOrFail());
     return null;
   },
 
@@ -1675,6 +1684,7 @@ export type MockGitCase =
 let gitCase: MockGitCase | null = null;
 let pullStopped = false;
 let warned: CommitWarning[] = [];
+const optimised = new WeakSet<object>();
 const forgotten: RecentEntry[] = [];
 let merging: Merging | null = null;
 let lastCommit: { id: string; message: string; entries: ChangeEntry[] } | null = null;

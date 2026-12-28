@@ -82,6 +82,18 @@ describe("Settings screen", () => {
     await waitFor(() => expect(getByText(/Large-repository settings applied/)).toBeTruthy());
   });
 
+  it("says that it is on, and turns it off again", async () => {
+    const { getByRole, getByText, findByRole, queryByRole } = render(Settings);
+    await fireEvent.click(getByRole("button", { name: "Optimise for large repositories" }));
+    await fireEvent.click(getByRole("button", { name: "Apply settings" }));
+    const off = await findByRole("button", { name: "Turn off" });
+    expect(getByText("On")).toBeTruthy();
+    expect(queryByRole("button", { name: "Optimise for large repositories" })).toBeNull();
+    await fireEvent.click(off);
+    expect(await findByRole("button", { name: "Optimise for large repositories" })).toBeTruthy();
+    expect(mockCalls.some((c) => c.command === "remove_large_repo_settings")).toBe(true);
+  });
+
   it("the optimise button needs an open repository", () => {
     repo.close();
     const { getByRole } = render(Settings);

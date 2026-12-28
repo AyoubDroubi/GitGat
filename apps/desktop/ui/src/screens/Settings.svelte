@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { firstClick } from "../lib/clicks";
   import { onMount, tick, untrack } from "svelte";
   import * as api from "../lib/api";
   import { isRefused, toApiError } from "../lib/api";
@@ -50,13 +51,46 @@
       .catch(() => {});
   });
 
+  /** `null` until it is known. */
+  let optimised = $state<boolean | null>(null);
+
   // A result belongs to the repository it ran on.
   $effect(() => {
     void repo.opened;
     applied = null;
     applying = false;
+    optimised = null;
     untrack(closeDialog);
+    if (untrack(() => repo.summary)) untrack(() => void readOptimised());
   });
+
+  async function readOptimised() {
+    const here = repo.here();
+    try {
+      const on = await api.largeRepoSettings();
+      if (here.isOpen()) optimised = on;
+    } catch {
+      // The button offers to turn it on, as if nothing were known.
+    }
+  }
+
+  async function turnOff() {
+    if (applying) return;
+    applying = true;
+    const here = repo.here();
+    try {
+      await api.removeLargeRepoSettings();
+      if (here.isOpen()) applied = { ok: true, text: "Turned off. Git works here as it does everywhere else." };
+    } catch (e) {
+      if (!here.isOpen() || isRefused(e)) here.failed(e);
+      else applied = { ok: false, text: `Could not turn it off: ${toApiError(e).message}` };
+    } finally {
+      if (here.isOpen()) {
+        applying = false;
+        void readOptimised();
+      }
+    }
+  }
 
   async function askOptimise() {
     await tick();
@@ -87,7 +121,10 @@
       if (!here.isOpen() || isRefused(e)) here.failed(e);
       else applied = { ok: false, text: `Could not apply the settings: ${toApiError(e).message}` };
     } finally {
-      if (here.isOpen()) applying = false;
+      if (here.isOpen()) {
+        applying = false;
+        void readOptimised();
+      }
     }
   }
 </script>
@@ -175,7 +212,7 @@
       <div class="item column">
         <div class="row">
           <span class="item-text">
-            <span class="item-label">Large repositories</span>
+            <span class="item-label">Large repositories{#if optimised}{" "}<span class="on">On</span>{/if}</span>
             <span class="note">
               {#if repo.summary}
                 Faster status and checkout for <bdi>{repo.summary.name}</bdi>. Changes this repository's local Git
@@ -185,12 +222,16 @@
               {/if}
             </span>
           </span>
-          <button
-            type="button"
-            class="btn"
-            disabled={!repo.summary || applying}
-            onclick={() => void askOptimise()}>{applying ? "Applying…" : "Optimise for large repositories"}</button
-          >
+          {#if optimised}
+            <button type="button" class="btn" disabled={applying} onclick={firstClick(() => void turnOff())}>Turn off</button>
+          {:else}
+            <button
+              type="button"
+              class="btn"
+              disabled={!repo.summary || applying}
+              onclick={() => void askOptimise()}>{applying ? "Applying…" : "Optimise for large repositories"}</button
+            >
+          {/if}
         </div>
         {#if applied}
           <p class={["result", applied.ok ? "ok" : "failed"]} role="status">
@@ -220,6 +261,11 @@
 </dialog>
 
 <style>
+  .on {
+    margin-left: 6px;
+    color: var(--volt-text);
+    font-size: var(--fs-xs);
+  }
   .screen {
     display: flex;
     flex-direction: column;

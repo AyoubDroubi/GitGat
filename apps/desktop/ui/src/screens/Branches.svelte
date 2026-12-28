@@ -391,15 +391,7 @@
       </section>
 
       <aside class="side" aria-label="Branch safety">
-        <div class="card">
-          <h2 class="card-label">Safe by default</h2>
-          <ul class="rules">
-            <li><Icon name="check" size={14} /><span>Pull only fast-forwards. When both sides have commits, Gate combines them only when you say so.</span></li>
-            <li><Icon name="check" size={14} /><span>No force push anywhere in the app.</span></li>
-            <li><Icon name="check" size={14} /><span>Delete only removes fully merged branches.</span></li>
-            <li><Icon name="check" size={14} /><span>Switching is blocked while you have uncommitted changes to tracked files.</span></li>
-          </ul>
-        </div>
+        <p class="honest">Gate never force-pushes, and it keeps a branch that is not merged.</p>
 
         {#if branches.blocked}
           <div class="alert" role="alert">
@@ -656,42 +648,11 @@
     padding-top: 12px;
     overflow-y: auto;
   }
-  .card {
-    background: var(--bg-1);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    padding: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .card-label {
+  .honest {
     margin: 0;
-    font-size: var(--fs-xs);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--fg-2);
-  }
-  .rules {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .rules li {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
-    color: var(--fg-1);
+    font-size: var(--fs-sm);
     line-height: 1.5;
-  }
-  .rules :global(svg) {
-    color: var(--volt-text);
-    flex: none;
-    margin-top: 3px;
   }
   .alert {
     background: var(--warn-soft);

@@ -268,6 +268,8 @@ export const lfsReady = () => callRepo<boolean>("lfs_ready");
 export const setUpLfs = () => callRepo<null>("set_up_lfs");
 /** Writes fsmonitor / untracked-cache / index v4 / manyFiles to the local config. */
 export const applyLargeRepoSettings = () => callRepo<null>("apply_large_repo_settings");
+export const largeRepoSettings = () => callRepo<boolean>("large_repo_settings");
+export const removeLargeRepoSettings = () => callRepo<null>("remove_large_repo_settings");
 export const getSetting = (key: SettingKey) => call<string | null>("get_setting", { key });
 export const setSetting = (key: SettingKey, value: string) => call<null>("set_setting", { key, value });
 
