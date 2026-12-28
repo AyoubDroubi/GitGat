@@ -145,7 +145,10 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
         }
         _ => {}
     }
-    if has(&["would be overwritten by"]) {
+    if has(&[
+        "would be overwritten by",
+        "would lose untracked files in them",
+    ]) {
         return WouldOverwrite;
     }
     if has(&[
@@ -294,6 +297,11 @@ mod tests {
             (
                 "git switch",
                 "error: The following untracked working tree files would be overwritten by checkout:",
+                WouldOverwrite,
+            ),
+            (
+                "git merge",
+                "error: Updating the following directories would lose untracked files in them:",
                 WouldOverwrite,
             ),
             (
