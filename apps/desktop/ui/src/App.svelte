@@ -25,7 +25,7 @@
 
   /** The browser's own menu (Back, Refresh, Print) stays only where text can be edited or copied. */
   function onContextMenu(e: MouseEvent) {
-    const inText = e.target instanceof Element && e.target.closest("input, textarea");
+    const inText = e.target instanceof Element && e.target.closest("input:not([type=checkbox], [type=radio]), textarea");
     if (!inText && !window.getSelection()?.toString()) e.preventDefault();
   }
 

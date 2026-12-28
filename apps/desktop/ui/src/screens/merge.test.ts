@@ -104,6 +104,7 @@ describe("a merge that is not finished", () => {
     expect(sent("abort_merge")).toEqual([]);
     await fireEvent.click(dialog.getByRole("button", { name: "Abort merge" }));
     await waitFor(() => expect(screen.notice()).toBeNull());
+    expect(toasts.items.map((t) => t.message).join()).toMatch(/Merge aborted\. Gate keeps what \d+ files? held for 14 days\./);
   });
 
   it("stays when aborting would throw a file away, and says which", async () => {

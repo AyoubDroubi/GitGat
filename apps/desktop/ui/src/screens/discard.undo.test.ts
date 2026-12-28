@@ -26,7 +26,7 @@ describe("Discard with Undo", () => {
     const [path] = edited();
     await waitFor(() => expect(view.container.querySelector(`[data-key="unstaged:${path}"]`)).toBeTruthy());
     await fireEvent.click(view.container.querySelector(`[data-key="unstaged:${path}"] [data-row-button]`)!);
-    await fireEvent.click(view.getByRole("button", { name: "Discard" }));
+    await fireEvent.click(view.getByRole("button", { name: "Discard…" }));
     const dialog = within(view.container.querySelector<HTMLElement>("dialog[open]")!);
     expect(dialog.getByText(/Undo brings them back/)).toBeTruthy();
     expect(dialog.queryByText(/can't be undone/)).toBeNull();
@@ -48,6 +48,18 @@ describe("Discard with Undo", () => {
     expect(toasts.items.filter((t) => t.action)).toHaveLength(1);
     await repo.open(MOCK_TOOLS_ROOT);
     expect(toasts.items.filter((t) => t.action)).toHaveLength(0);
+  });
+
+  it("only tells about a discard that ends after another repository was opened", async () => {
+    const [path] = edited();
+    const answer = answerMock("discard_paths");
+    const discarding = changes.discard([path]);
+    await waitFor(() => expect(sent("discard_paths")).toHaveLength(1));
+    await repo.open(MOCK_TOOLS_ROOT);
+    answer({ discarded: { id: "1", files: 1 }, failed: null });
+    await discarding;
+    expect(toasts.items.filter((t) => t.action)).toEqual([]);
+    expect(messages().join()).toMatch(/: Discarded 1 file\./);
   });
 
   it("names how many it left because they changed since", async () => {

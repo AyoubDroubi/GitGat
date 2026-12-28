@@ -34,7 +34,7 @@ describe("Repositories screen", () => {
 
   it("shows the Open folder action", () => {
     const { getAllByRole } = render(Repositories);
-    expect(getAllByRole("button", { name: "Open folder" }).length).toBeGreaterThan(0);
+    expect(getAllByRole("button", { name: "Open folder…" }).length).toBeGreaterThan(0);
   });
 });
 

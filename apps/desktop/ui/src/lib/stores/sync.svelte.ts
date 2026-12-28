@@ -4,6 +4,7 @@ import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
+import { splitPath } from "../format";
 import type { CombineView } from "../types";
 import { toasts } from "./toast.svelte";
 
@@ -53,6 +54,8 @@ class SyncStore {
   /** The branch that `plan` brings in; null when it is about the server's side of this one. */
   from = $state<string | null>(null);
   combining = $state(false);
+  /** Assets that did not arrive are being downloaded. */
+  downloading = $state(false);
   /** Which version stays, by path, for the files of `plan.both`. */
   choices = $state<Record<string, "mine" | "theirs">>({});
 
@@ -60,6 +63,7 @@ class SyncStore {
   get waiting(): string | null {
     if (this.running) return `Wait until the ${this.running} is done`;
     if (this.combining) return "Wait until the combine is done";
+    if (this.downloading) return "Wait until the assets are downloaded";
     if (this.detecting) return "Wait until the default branch is detected";
     // A branch switch rewrites the working tree: no sync may start meanwhile.
     if (branches.switching) return "Wait until the branch switch is done";
@@ -74,6 +78,7 @@ class SyncStore {
       this.lastFetched = null;
       this.plan = null;
       this.combining = false;
+      this.downloading = false;
     });
   }
 
@@ -83,7 +88,7 @@ class SyncStore {
    * and publishes it (`setUpstream`) when it has no upstream yet.
    */
   async run(op: SyncOp, branch?: string, setUpstream?: boolean): Promise<boolean> {
-    if (this.running || this.combining || this.detecting || !repo.summary) return false;
+    if (this.running || this.combining || this.downloading || this.detecting || !repo.summary) return false;
     const target = branch ?? repo.head?.name;
     if (op === "push" && !target) return false;
     const upstream = setUpstream ?? (op === "push" && branch === undefined && (!repo.head?.upstream || repo.head.gone));
@@ -102,7 +107,9 @@ class SyncStore {
       );
     } catch (e) {
       const err = toApiError(e);
-      if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
+      // The server may have taken a push before git was ended here.
+      if (err.kind === "cancelled" && op === "push") toasts.info(here.say("Push stopped. The server may have it already: fetch to see."));
+      else if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
       else if (err.kind === "interrupted") toasts.info(here.say(err.message));
       else if (!here.isOpen() || !(await this.explain(op, err.kind))) here.failed(err);
     } finally {
@@ -110,8 +117,8 @@ class SyncStore {
         this.running = null;
         this.cancelling = false;
       }
-      // A failed pull can have changed files; a failed or cancelled fetch changed nothing locally.
-      if (ok || op !== "fetch") await refreshAfterGitChange();
+      // Also after a failure: a stopped fetch can have moved some branches already.
+      await refreshAfterGitChange();
     }
     return ok;
   }
@@ -192,7 +199,15 @@ class SyncStore {
     this.running = "pull";
     this.cancelling = false;
     try {
-      await api.pullChoosing(paths, side);
+      const { notBack, failed } = await api.pullChoosing(paths, side);
+      if (notBack.length > 0) {
+        const files = notBack.length === 1 ? splitPath(notBack[0]).name : `${notBack.length} files`;
+        const pull = failed ? `The pull stopped: ${failed.message}` : "Pulled from origin.";
+        const message = here.say(`${pull} Your version of ${files} is not back in the folder. Gate keeps it for 14 days.`);
+        toasts.error({ kind: "not_back", message });
+        return;
+      }
+      if (failed) throw failed;
       if (here.isOpen()) this.lastFetched = Date.now();
       toasts.success(
         here.say(
@@ -252,9 +267,33 @@ class SyncStore {
     return ok;
   }
 
+  /** Downloads the assets that did not arrive. Resolves with those that the server lacks, or null. */
+  async download(): Promise<string[] | null> {
+    if (this.waiting || !repo.summary) return null;
+    const here = repo.here();
+    this.downloading = true;
+    this.cancelling = false;
+    try {
+      const lacking = await api.downloadMissing();
+      if (lacking.length === 0) toasts.success(here.say("Downloaded the missing assets"));
+      return here.isOpen() ? lacking : null;
+    } catch (e) {
+      const err = toApiError(e);
+      if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say("Download stopped. What arrived stays."));
+      else here.failed(err);
+      return null;
+    } finally {
+      if (here.isOpen()) {
+        this.downloading = false;
+        this.cancelling = false;
+      }
+      await refreshAfterGitChange();
+    }
+  }
+
   /** Stops the running network operation (harmless when none runs). */
   async cancel(): Promise<void> {
-    if (!this.running && !this.combining) return;
+    if (!this.running && !this.combining && !this.downloading) return;
     this.cancelling = true;
     try {
       await api.cancelNetwork();

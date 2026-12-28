@@ -101,7 +101,8 @@
     close();
     if (id) {
       void run(async () => {
-        await api.undoDiscardOver(id);
+        const { failed } = await api.undoDiscardOver(id);
+        if (failed) throw failed;
         toasts.success("The older version is back.");
       });
     }

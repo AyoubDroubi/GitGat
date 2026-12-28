@@ -62,7 +62,7 @@
 
 <dialog bind:this={dialog} class="abort" aria-labelledby="abort-title">
   <h2 id="abort-title">Abort the merge?</h2>
-  <p>Files go back to how they were before the merge. Choices you made for conflicts are lost.</p>
+  <p>Files go back to how they were before the merge. Choices you made for conflicts are lost. Gate keeps what those files hold now for 14 days.</p>
   <div class="abort-actions">
     <button type="button" class="merge-action" bind:this={keep} onclick={close}>Keep merging</button>
     <button

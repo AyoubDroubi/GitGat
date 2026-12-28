@@ -559,11 +559,12 @@ class ChangesStore {
 
   discard(paths: string[]): Promise<void> {
     return this.mutate(async () => {
+      const here = repo.here();
       const { discarded, failed } = await api.discardPaths(paths);
       if (failed) toasts.error(failed);
       if (discarded) {
         const files = discarded.files === 1 ? "file" : "files";
-        this.offerUndo(`Discarded ${discarded.files.toLocaleString("en")} ${files}.`, discarded.id);
+        this.offerUndo(`Discarded ${discarded.files.toLocaleString("en")} ${files}.`, discarded.id, here);
       }
     });
   }
@@ -571,9 +572,10 @@ class ChangesStore {
   /** Does it with single lines of the open diff. */
   changeLines(path: string, to: LinesTo, lines: DiffLine[]): Promise<void> {
     return this.mutate(async () => {
+      const here = repo.here();
       const { discarded, failed } = await api.changeLines(path, to, $state.snapshot(lines));
       if (failed) toasts.error(failed);
-      if (discarded) this.offerUndo(`Discarded ${lines.length} ${lines.length === 1 ? "line" : "lines"}.`, discarded.id);
+      if (discarded) this.offerUndo(`Discarded ${lines.length} ${lines.length === 1 ? "line" : "lines"}.`, discarded.id, here);
     });
   }
 
@@ -607,8 +609,10 @@ class ChangesStore {
     });
   }
 
-  private offerUndo(message: string, id: string): void {
-    toasts.undo(message, () => void this.undoDiscard(id));
+  /** An Undo belongs to its repository: after another one was opened it is only told. */
+  private offerUndo(message: string, id: string, here = repo.here()): void {
+    if (!here.isOpen()) toasts.info(here.say(message));
+    else toasts.undo(message, () => void this.undoDiscard(id));
   }
 
   /** Brings the files back, but none that changed since. */
@@ -629,14 +633,22 @@ class ChangesStore {
 
   takeVersion(path: string, side: "mine" | "theirs"): Promise<void> {
     return this.mutate(async () => {
-      await api.takeVersion(path, side);
+      const { failed } = await api.takeVersion(path, side);
+      if (failed) throw failed;
       if (this.choosing === path) this.choosing = null;
     });
   }
 
   abortMerge(): Promise<void> {
     this.choosing = null;
-    return this.mutate(() => api.abortMerge());
+    return this.mutate(async () => {
+      const here = repo.here();
+      const { discarded, failed } = await api.abortMerge();
+      if (failed) throw failed;
+      if (!discarded) return;
+      const files = discarded.files === 1 ? "1 file" : `${discarded.files.toLocaleString("en")} files`;
+      toasts.success(here.say(`Merge aborted. Gate keeps what ${files} held for 14 days.`));
+    });
   }
 
   /** Restores left-over files; the backend keeps any that changed since. */

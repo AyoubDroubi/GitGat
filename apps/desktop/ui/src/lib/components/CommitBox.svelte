@@ -67,14 +67,16 @@
     if (!something || busy || blocked || whoIsMissing) return;
     // Another repository may be open when the answer comes.
     const sent = draft;
-    if (!sent.summary.trim()) {
+    const { summary, description } = sent;
+    if (!summary.trim()) {
       summaryInput?.focus();
       return;
     }
     const body = sent.description.trim();
     const message = body ? `${sent.summary.trim()}\n\n${body}` : sent.summary.trim();
     const ok = await oncommit(message);
-    if (ok) sent.clear();
+    // What was typed while it ran belongs to the next commit.
+    if (ok && sent.summary === summary && sent.description === description) sent.clear();
   }
 
   function write(message: string) {

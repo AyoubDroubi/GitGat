@@ -28,6 +28,7 @@ import type {
   HeadView,
   HistoryPage,
   DiscardResult,
+  PullResult,
   LeftOut,
   LockRules,
   RecentEntry,
@@ -178,12 +179,16 @@ export const keptCommits = () => callRepo<KeptCommit[]>("kept_commits");
 /** Brings it back as a branch, and resolves with the name of that. */
 export const getCommitBack = (id: string) => callRepo<string>("get_commit_back", { id });
 /** `undoDiscard` also in place of newer versions, which are kept in turn. */
-export const undoDiscardOver = (id: string) => callRepo<{ id: string; files: number } | null>("undo_discard_over", { id });
+export const undoDiscardOver = (id: string) => callRepo<DiscardResult>("undo_discard_over", { id });
 /** The two versions of a file with a conflict. */
 export const mergeVersions = (path: string) => callRepo<MergeVersions>("merge_versions", { path });
 /** Solves a conflict with one version, whole. Again with the other one: until the merge is finished. */
-export const takeVersion = (path: string, side: "mine" | "theirs") => callRepo<null>("take_version", { path, side });
-export const abortMerge = () => callRepo<null>("abort_merge");
+export const takeVersion = (path: string, side: "mine" | "theirs") => callRepo<DiscardResult>("take_version", { path, side });
+/** Files of LFS that never arrived. */
+export const missingAssets = () => callRepo<string[]>("missing_assets");
+/** Downloads them; returns those that the server lacks too. */
+export const downloadMissing = () => callRepo<string[]>("download_missing");
+export const abortMerge = () => callRepo<DiscardResult>("abort_merge");
 /** Resolves with the new 40-char commit id. */
 /** Rejects with `left_over_staged` when it would contain left-over files, unless `withLeftOver`. */
 export const commit = (message: string, withLeftOver = false) => callRepo<string>("commit", { message, withLeftOver });
@@ -222,7 +227,7 @@ export const combine = (ours: string, theirs: string, choices: Record<string, "m
   callRepo<null>("combine", { ours, theirs, choices });
 /** `pull` past open changes in `paths`: which version stays. Mine is kept either way. */
 export const pullChoosing = (paths: string[], side: "mine" | "theirs") =>
-  callRepo<null>("pull_choosing", { paths, side });
+  callRepo<PullResult>("pull_choosing", { paths, side });
 /** The two versions of a file that was changed on both sides. */
 export const combineVersions = (ours: string, theirs: string, path: string) =>
   callRepo<MergeVersions>("combine_versions", { ours, theirs, path });

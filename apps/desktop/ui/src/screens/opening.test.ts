@@ -363,7 +363,7 @@ describe("the identity of the repository", () => {
 
   it("a question about files of the repository before goes away with it", async () => {
     const { container, findByRole } = render(Changes);
-    await fireEvent.click(await findByRole("button", { name: "Discard" }));
+    await fireEvent.click(await findByRole("button", { name: "Discard…" }));
     const dialog = await waitFor(() => {
       const d = container.querySelector<HTMLElement>("dialog[open]");
       expect(d).not.toBeNull();
@@ -379,7 +379,7 @@ describe("the identity of the repository", () => {
 
   it("a question about a branch of the repository before goes away with it", async () => {
     const { container, findAllByRole } = render(Branches);
-    await fireEvent.click((await findAllByRole("button", { name: "Delete" }))[0]);
+    await fireEvent.click((await findAllByRole("button", { name: "Delete…" }))[0]);
     const dialog = await waitFor(() => {
       const d = container.querySelector<HTMLElement>("dialog[open]");
       expect(d).not.toBeNull();

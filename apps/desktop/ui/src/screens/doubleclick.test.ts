@@ -78,11 +78,11 @@ describe("what Discard says", () => {
     const row = (path: string) => view.container.querySelector<HTMLElement>(`[data-key="unstaged:${path}"] [data-row-button]`)!;
     const text = () => view.container.querySelector("dialog.confirm[open], dialog[open]")!.textContent!.replace(/\s+/g, " ");
     await fireEvent.click(row(both!.path));
-    await fireEvent.click(view.getByRole("button", { name: "Discard" }));
+    await fireEvent.click(view.getByRole("button", { name: "Discard…" }));
     await waitFor(() => expect(text()).toContain("Your edits are replaced by the version you staged. Undo brings them back."));
     await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await fireEvent.click(row(plain.path));
-    await fireEvent.click(view.getByRole("button", { name: "Discard" }));
+    await fireEvent.click(view.getByRole("button", { name: "Discard…" }));
     await waitFor(() => expect(text()).toContain("replaced by the last committed version"));
   });
 });

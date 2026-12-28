@@ -15,7 +15,7 @@
     {icon}
     title="No repository open"
     {body}
-    actionLabel="Open repository"
+    actionLabel="Open folder…"
     onaction={() => void repo.pickAndOpen()}
     {children}
   />

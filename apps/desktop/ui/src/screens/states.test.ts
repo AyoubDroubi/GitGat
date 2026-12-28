@@ -161,8 +161,8 @@ describe("files left by a switch or pull that did not finish", () => {
     await openIn("switch-stopped");
     const { container, getByRole } = render(Changes);
     changes.select({ path: "Content/Audio/A_River.uasset", side: "unstaged" });
-    await waitFor(() => expect(getByRole("button", { name: "Discard" })).toBeTruthy());
-    await fireEvent.click(getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(getByRole("button", { name: "Discard…" })).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: "Discard…" }));
     expect(text(open(container))).toContain("may hold somebody's own work");
   });
 

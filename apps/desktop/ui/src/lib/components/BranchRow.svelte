@@ -89,7 +89,7 @@
           class="btn primary-soft"
           disabled={props.blocked !== null}
           title={props.blocked ?? `Delete ${local.name} (only when fully merged)`}
-          onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
+          onclick={() => props.kind === "local" && props.ondelete()}>Delete…</button
         >
       {/if}
       {#if !local.upstream || local.gone}
@@ -124,7 +124,7 @@
           class="btn quiet"
           disabled={props.blocked !== null}
           title={props.blocked ?? `Delete ${local.name} (only when fully merged)`}
-          onclick={() => props.kind === "local" && props.ondelete()}>Delete</button
+          onclick={() => props.kind === "local" && props.ondelete()}>Delete…</button
         >
       {/if}
     </span>

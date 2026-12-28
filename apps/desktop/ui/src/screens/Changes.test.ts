@@ -255,8 +255,8 @@ describe("Changes screen", () => {
   it("discard asks for confirmation naming the file, Cancel focused", async () => {
     const { getByRole, container } = render(Changes);
     await fireEvent.click(getByRole("button", { name: /DefaultEngine\.ini/ }));
-    await waitFor(() => expect(getByRole("button", { name: "Discard" })).toBeTruthy());
-    await fireEvent.click(getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(getByRole("button", { name: "Discard…" })).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: "Discard…" }));
     const dialog = container.querySelector("dialog");
     expect(dialog?.hasAttribute("open")).toBe(true);
     expect(dialog?.textContent).toContain("Config/DefaultEngine.ini");
@@ -427,7 +427,7 @@ describe("Changes screen with no repository open", () => {
     repo.close();
     await repo.loadRecents();
     const { getByRole, queryByRole } = render(Changes);
-    expect(getByRole("button", { name: "Open repository" })).toBeTruthy();
+    expect(getByRole("button", { name: "Open folder…" })).toBeTruthy();
     const recent = getByRole("button", { name: /ShafaqTools/ });
     // A folder that no longer exists is not offered.
     expect(queryByRole("button", { name: /PrototypeVR/ })).toBeNull();

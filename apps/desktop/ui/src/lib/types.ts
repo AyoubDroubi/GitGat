@@ -67,6 +67,14 @@ export interface DiscardResult {
   failed: ApiErrorData | null;
 }
 
+/** How a pull past open changes ended. */
+export interface PullResult {
+  /** Files whose version of the person is not back in the folder, but kept. */
+  notBack: string[];
+  /** Set when the pull itself failed. */
+  failed: ApiErrorData | null;
+}
+
 /** A merge with conflicts, or what another program began. */
 export interface Merging {
   what: "merge" | "rebase" | "cherry_pick" | "revert";

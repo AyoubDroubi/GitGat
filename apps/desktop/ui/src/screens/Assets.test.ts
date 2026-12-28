@@ -303,6 +303,6 @@ describe("Assets screen", () => {
   it("asks to open a repository when none is open", () => {
     repo.close();
     const { getByRole } = render(Assets);
-    expect(getByRole("button", { name: "Open repository" })).toBeTruthy();
+    expect(getByRole("button", { name: "Open folder…" })).toBeTruthy();
   });
 });

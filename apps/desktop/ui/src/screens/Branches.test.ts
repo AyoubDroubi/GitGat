@@ -151,7 +151,7 @@ describe("Branches screen", () => {
 
   it("Delete asks for confirmation first, Cancel focused", async () => {
     const { container } = await shown();
-    await fireEvent.click(within(rowOf(container, "fix/stairs-collision")).getByRole("button", { name: "Delete" }));
+    await fireEvent.click(within(rowOf(container, "fix/stairs-collision")).getByRole("button", { name: "Delete…" }));
     const dialog = container.querySelector<HTMLDialogElement>("dialog#delete-branch")!;
     expect(dialog.hasAttribute("open")).toBe(true);
     expect(dialog.textContent).toContain("fix/stairs-collision");

@@ -32,7 +32,7 @@
     </div>
     <button type="button" class="primary" disabled={repo.opening} onclick={() => void repo.pickAndOpen()}>
       <Icon name="folder" size={14} />
-      <span>Open folder</span>
+      <span>Open folder…</span>
     </button>
   </header>
 
@@ -40,7 +40,7 @@
     <EmptyState
       title="No repositories yet"
       body="Pick a folder that contains a Git repository. It will be listed here next time."
-      actionLabel="Open folder"
+      actionLabel="Open folder…"
       busy={repo.opening}
       onaction={() => void repo.pickAndOpen()}
     />

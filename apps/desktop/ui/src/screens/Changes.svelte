@@ -14,6 +14,7 @@
   import TopBar from "../lib/components/TopBar.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
   import UnfinishedNotice from "../lib/components/UnfinishedNotice.svelte";
+  import AssetsNotice from "../lib/components/AssetsNotice.svelte";
   import LfsNotice from "../lib/components/LfsNotice.svelte";
   import IgnoreBackDialog from "../lib/components/IgnoreBackDialog.svelte";
   import MergeNotice from "../lib/components/MergeNotice.svelte";
@@ -204,12 +205,15 @@
   });
 
   async function commit(message: string): Promise<boolean> {
+    const box = merge ? mergeDraft : drafts.of(repo.summary?.root ?? "");
+    const sent = box.summary + box.description;
     const done = await changes.commit(message, confirmLeftOver);
     if (done) void commitHelp.load();
     await tick();
     const active = document.activeElement;
     // On to the next file, unless the person went elsewhere meanwhile.
-    if (done && (active === document.body || active?.closest("form[aria-label=Commit]"))) await focusSelected(changes.selected);
+    const typedOn = box.summary + box.description !== sent;
+    if (done && !typedOn && (active === document.body || active?.closest("form[aria-label=Commit]"))) await focusSelected(changes.selected);
     return done;
   }
 
@@ -423,7 +427,10 @@
   async function confirmLeftOver(files: AffectedFile[]): Promise<boolean> {
     commitLeftOver = files;
     await tick();
-    if (!commitDialog) return false;
+    if (!commitDialog) {
+      toasts.info("Nothing was committed: some staged files are left over. Commit on Changes to look at them.");
+      return false;
+    }
     const answered = new Promise<boolean>((resolve) => (answerCommit = resolve));
     show(commitDialog);
     commitCancel?.focus();
@@ -616,6 +623,7 @@
       >
         <div class="notices">
           <LfsNotice />
+          <AssetsNotice />
           <LockabilityBanner {lockability} />
           <MergeNotice />
           <NoIgnoreNotice />
@@ -913,7 +921,7 @@
                     class="action"
                     disabled={changes.busy || changes.gitLocked}
                     title={changes.gitLocked ? LOCKED : undefined}
-                    onclick={() => changes.selected && void askDiscard([changes.selected.path], true)}>Restore</button
+                    onclick={() => changes.selected && void askDiscard([changes.selected.path], true)}>Restore…</button
                   >
                 {:else}
                   <button
@@ -921,7 +929,7 @@
                     class="action danger"
                     disabled={changes.busy || noDiscard !== null}
                     title={noDiscard ?? undefined}
-                    onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard</button
+                    onclick={() => changes.selected && void askDiscard([changes.selected.path])}>Discard…</button
                   >
                 {/if}
               {/if}

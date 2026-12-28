@@ -53,7 +53,7 @@ describe("a file with a conflict", () => {
     expect(mockCalls.filter((c) => c.command === "file_diff" && c.args.path === INI)).toEqual([]);
     expect(queryByRole("button", { name: "Stage file" })).toBeNull();
     // git refuses to discard a file in this state.
-    expect(off(getByRole("button", { name: "Discard" }))).toBe(true);
+    expect(off(getByRole("button", { name: "Discard…" }))).toBe(true);
   });
 
   it("is marked as resolved only after a question", async () => {
@@ -181,7 +181,7 @@ describe("what to do about left-over files", () => {
       within(getByRole("region", { name: "Diff" })).getAllByRole("button").map(text).filter((n) => /^(Restore|Discard)$/.test(n));
     changes.select({ path: "Content/Materials/M_Water.uasset", side: "unstaged" });
     await waitFor(() => expect(names()).toEqual(["Restore"]));
-    await fireEvent.click(within(getByRole("region", { name: "Diff" })).getByRole("button", { name: "Restore" }));
+    await fireEvent.click(within(getByRole("region", { name: "Diff" })).getByRole("button", { name: "Restore…" }));
     await waitFor(() => expect(text(document.querySelector("dialog[open]")!)).toContain("Restore 1 left-over file?"));
     changes.select({ path: "Content/Audio/A_River.uasset", side: "unstaged" });
     await waitFor(() => expect(names()).toEqual(["Discard"]));

@@ -18,7 +18,7 @@ const rightClick = (on: Element) => {
 
 let row: HTMLButtonElement;
 beforeEach(() => {
-  document.body.innerHTML = `<div id="list"><button data-path="a.txt">a</button><button data-path="b.txt">b</button><input></div><button id="other">x</button>`;
+  document.body.innerHTML = `<div id="list"><button data-path="a.txt">a</button><button data-path="b.txt">b</button><input></div><div id="tick" data-path="c.txt"><input type="checkbox"></div><button id="other">x</button>`;
   row = document.querySelector("button")!;
   row.focus();
 });
@@ -174,6 +174,10 @@ describe("a list with menus", () => {
 
   it("leaves text fields to Windows, and shows nothing on empty space", () => {
     expect(rightClick(document.querySelector("input")!).defaultPrevented).toBe(false);
+    // A tick box holds no text: the menu of its row comes.
+    off();
+    off = menuOn(document.getElementById("tick")!, "[data-path]", make);
+    expect(rightClick(document.querySelector("[type=checkbox]")!).defaultPrevented).toBe(true);
     expect(rightClick(list()).defaultPrevented).toBe(true);
     expect(boxes()).toHaveLength(0);
   });

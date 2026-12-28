@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MOCK_ROOT, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../mock";
+import { MOCK_ROOT, answerMock, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../mock";
 import type { MockGitCase } from "../mock";
 import { route } from "../route.svelte";
 import { branches } from "../stores/branches.svelte";
@@ -214,6 +214,17 @@ describe("Combine", () => {
     expect(called("pull_choosing")[0].args.paths).toHaveLength(1);
     await waitFor(() => expect(dialog.open).toBe(false));
     await waitFor(() => expect(messages()[0]).toMatch(/^Pulled from origin\./));
+  });
+
+  it.each([
+    [null, /^Pulled from origin\. Your version of DefaultEngine\.ini is not back/],
+    [{ kind: "files_in_use", message: "in use" }, /^The pull stopped: in use Your version of DefaultEngine\.ini is not back/],
+  ])("names a version that did not come back", async (failed, message) => {
+    const { view } = await pulled("behind-dirty");
+    const answer = answerMock("pull_choosing");
+    await fireEvent.click(view.getByRole("button", { name: "Keep mine" }));
+    answer({ notBack: ["Config/DefaultEngine.ini"], failed });
+    await waitFor(() => expect(messages()[0]).toMatch(message));
   });
 
   it("offers no version when both sides have commits: a combine comes first", async () => {

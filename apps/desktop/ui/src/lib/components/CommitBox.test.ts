@@ -93,6 +93,19 @@ describe("CommitBox", () => {
 });
 
 describe("CommitBox with a dialog open", () => {
+  it("keeps what is typed while the commit runs", async () => {
+    let end!: (ok: boolean) => void;
+    const oncommit = vi.fn(() => new Promise<boolean>((r) => (end = r)));
+    const { getByLabelText } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit });
+    const summary = getByLabelText("Summary") as HTMLInputElement;
+    await fireEvent.input(summary, { target: { value: "first" } });
+    await fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true });
+    await fireEvent.input(summary, { target: { value: "the next one" } });
+    end(true);
+    await new Promise((r) => setTimeout(r));
+    expect(summary.value).toBe("the next one");
+  });
+
   it("Ctrl+Enter does not commit while a <dialog> is open", async () => {
     const oncommit = vi.fn().mockResolvedValue(true);
     const dialog = document.createElement("dialog");

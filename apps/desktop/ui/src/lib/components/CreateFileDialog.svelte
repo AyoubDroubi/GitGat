@@ -119,13 +119,17 @@
     if (!shown) return;
     replaceAsked = false;
     const mine = ++asked;
+    const before = text;
     try {
       const next =
         shown.id === "license" && licence
           ? await api.licenceText(licence.id, licence.year, licence.holder)
           : await api.suggestRepoFile(shown.id, { kind, pluginPrograms, bakedLighting });
       if (mine !== asked) return;
-      text = suggested = next;
+      suggested = next;
+      // Typed while it was on its way: the person's text stays.
+      if (text === before) text = next;
+      else replaceAsked = true;
     } catch (e) {
       if (mine === asked) error = friendlyMessage(api.toApiError(e));
     }
@@ -156,11 +160,11 @@
       await api.createRepoFile(target.id, written);
       kept.delete(mine);
       // Written: closing has nothing to keep.
-      if (shown === target) suggested = text;
+      if (shown === target) suggested = written;
       if (here.isOpen()) oncreated(target, written);
     } catch (e) {
       // In a closed dialog nobody would see it.
-      if (here.isOpen() && file) error = friendlyMessage(api.toApiError(e));
+      if (here.isOpen() && file && shown === target) error = friendlyMessage(api.toApiError(e));
       else here.failed(e);
     } finally {
       writing = false;

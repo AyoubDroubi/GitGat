@@ -148,6 +148,18 @@ describe("Repository files", () => {
     expect(view.queryByText(/Added/)).toBeNull();
   });
 
+  it("keeps what is typed while the suggestion is still on its way", async () => {
+    const answer = answerMock("suggest_repo_file");
+    const view = await screen();
+    await fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Create .gitignore" }));
+    const dialog = within(view.container.querySelector("dialog.create") as HTMLElement);
+    const text = () => dialog.getByLabelText("Text of the file") as HTMLTextAreaElement;
+    await fireEvent.input(text(), { target: { value: "# mine\n" } });
+    answer("# late\n");
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Replace my text" })).toBeTruthy());
+    expect(text().value).toBe("# mine\n");
+  });
+
   it("keeps a text that the person changed when the dialog closes, until the file is there", async () => {
     const { view, dialog, text } = await openCreate();
     const suggested = text().value;

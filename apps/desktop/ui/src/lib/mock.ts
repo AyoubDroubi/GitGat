@@ -11,6 +11,8 @@ import type { MockAsset, MockAssetList,
   SearchPage,
 } from "./mock-assets";
 import type {
+  DiscardResult,
+  PullResult,
   CombineView,
   AssetQuery,
   AssetsPage,
@@ -475,6 +477,7 @@ export function resetMock(): void {
   gitCase = null;
   warned = [];
   noIgnore = null;
+  notArrived = notOnServer = [];
   merging = null;
   lastCommit = null;
   assetsLoaded = null;
@@ -963,7 +966,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   undo_discard_over(args) {
     handlers.undo_discard({ id: args.id });
-    return null;
+    return { discarded: null, failed: null } satisfies DiscardResult;
   },
 
   merge_versions(args) {
@@ -985,14 +988,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     r.entries = r.entries.filter((e) => e.path !== path);
     if (args.side === "theirs") r.entries.push(entry(path, "M", null, false));
     if (!merging!.solved.includes(path)) merging!.solved.push(path);
-    return null;
+    return { discarded: { id: "1", files: 1 }, failed: null } satisfies DiscardResult;
   },
 
   abort_merge() {
     const r = repoOrFail();
+    const before = r.entries.length;
     r.entries = r.entries.filter((e) => !e.conflicted && !merging?.solved.includes(e.path));
+    const files = before - r.entries.length;
     merging = null;
-    return null;
+    return { discarded: files ? { id: "2", files } : null, failed: null } satisfies DiscardResult;
   },
 
   restore_left_over(args) {
@@ -1327,7 +1332,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     const head = headBranch(r);
     if (head) head.behind = 0;
     if (args.side === "theirs") r.entries = r.entries.filter((e) => !paths.includes(e.path));
-    return null;
+    return { notBack: [], failed: null } satisfies PullResult;
   },
 
   combine_versions(args) {
@@ -1532,6 +1537,13 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   missing_ignore: () => noIgnore,
 
+  missing_assets: () => clone(notArrived),
+  async download_missing() {
+    await networkDelay("download", repoOrFail());
+    notArrived = notOnServer;
+    return clone(notArrived);
+  },
+
   empty_folders: () => ["Content/Audio/Voice", "Content/Characters/Boss", "Content/Tests"],
   keep_folders: (args) => clone(args.folders as string[]),
   undo_keep_folders: () => null,
@@ -1733,6 +1745,14 @@ let lfsSetUp = false;
 /** So many generated files show because an Unreal project has no `.gitignore`. */
 export function mockNoIgnore(files: number | null): void {
   noIgnore = files;
+}
+
+let notArrived: string[] = [];
+let notOnServer: string[] = [];
+/** Assets that did not arrive, and those of them that the server lacks too. */
+export function mockMissingAssets(missing: string[], lacking: string[] = []): void {
+  notArrived = missing;
+  notOnServer = lacking;
 }
 
 /** What `staged_warnings` says while the files are staged. */

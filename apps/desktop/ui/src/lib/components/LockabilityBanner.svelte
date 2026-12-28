@@ -38,7 +38,7 @@
       <button
         type="button"
         class="action"
-        disabled={sync.detecting || !!sync.running}
+        disabled={sync.detecting || sync.downloading || !!sync.running}
         aria-busy={sync.detecting ? "true" : undefined}
         onclick={() => void sync.detectDefaultBranch()}
       >

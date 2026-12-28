@@ -266,7 +266,7 @@
             {#if assets.loading}<span class="updating">· updating…</span>{/if}
           </p>
         {:else}
-          <p class="facts">Files that only one person can work on at a time</p>
+          <p class="facts">Files marked for locking. Locking does not work yet.</p>
         {/if}
       </div>
       <button type="button" class="btn" disabled={assets.loading && !summary} onclick={refresh}>Refresh</button>

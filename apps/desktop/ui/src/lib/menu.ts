@@ -144,7 +144,7 @@ export function menuOn(
   return () => stop.abort();
 }
 
-const isField = (target: Element) => target.closest("input, textarea, [contenteditable]") !== null;
+const isField = (target: Element) => target.closest("input:not([type=checkbox], [type=radio]), textarea, [contenteditable]") !== null;
 const isRtl = () => getComputedStyle(document.documentElement).direction === "rtl";
 const itemsIn = (box: Element) => [...box.querySelectorAll<HTMLElement>(":scope > .ctx-item")];
 
