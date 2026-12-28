@@ -70,7 +70,8 @@
   function onkeydown(e: KeyboardEvent) {
     if (e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
-      if (!disabledReason) ontoggle();
+      // Held down it would go on to files that nobody looked at.
+      if (!disabledReason && !e.repeat) ontoggle();
     }
   }
 

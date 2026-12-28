@@ -1349,10 +1349,12 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
     if (head) head.behind = 3;
   } else if (which === "conflicts") {
     const conflict = { conflicted: true, headOid: null, indexOid: null };
-    r.entries.push(
+    const files = [
       entry("Config/DefaultGame.ini", null, null, false, conflict),
       entry("Content/Maps/L_Forest.umap", null, null, true, conflict),
-    );
+    ];
+    // Opened again, the fixture has them already: git lists a file once.
+    r.entries = [...r.entries.filter((e) => !files.some((f) => f.path === e.path)), ...files];
   } else if (which === "nested") r.entries.push(entry(NESTED, null, "?", false));
   else if (which === "switch-stopped") {
     const files: AffectedFile[] = [

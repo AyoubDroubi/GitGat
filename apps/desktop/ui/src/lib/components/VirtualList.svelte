@@ -13,6 +13,7 @@
   let {
     items,
     rowHeight,
+    keyOf,
     overscan = 6,
     row,
     overlay,
@@ -28,6 +29,8 @@
     items: Rows<T>;
     /** Fixed height of every row in px. */
     rowHeight: number;
+    /** Names a row, so that it keeps its element (and the focus) when it moves. Without it, elements belong to positions. */
+    keyOf?: (item: T) => string;
     /** Extra rows rendered above and below the viewport. */
     overscan?: number;
     row: Snippet<[T, number]>;
@@ -122,7 +125,7 @@
   <div class="spacer" style:height="{items.length * rowHeight}px">
     <div class="window" style:transform="translateY({start * rowHeight}px)">
       {@render overlay?.(start, end)}
-      {#each slice as item, i (start + i)}
+      {#each slice as item, i (keyOf ? keyOf(item) : start + i)}
         <div class="slot" style:height="{rowHeight}px">
           {@render row(item, start + i)}
         </div>

@@ -130,6 +130,16 @@
     }
   }
 
+  /** Stages or unstages one row. The keyboard goes where the mark goes. */
+  async function toggleRow(sel: Selection) {
+    changes.select(sel);
+    await changes.toggle(sel);
+    await tick();
+    // Only if nobody went elsewhere meanwhile: the row that left took the focus with it.
+    const active = document.activeElement;
+    if (active === null || active === document.body || listEl?.contains(active)) await focusSelected(changes.selected);
+  }
+
   /** The row that an element is in, as the last status has it. */
   function rowOf(element: Element): { side: Side; entry: ChangeEntry } | null {
     const key = element.closest<HTMLElement>("[data-key]")?.dataset.key;
@@ -147,13 +157,13 @@
         ? "Another action is still running"
         : undefined;
     if (side === "staged") {
-      return [{ label: "Unstage", keys: "Space", why, run: () => void changes.unstage([path]) }, "line", ...place];
+      return [{ label: "Unstage", keys: "Space", why, run: () => void toggleRow({ path, side }) }, "line", ...place];
     }
     const whyNot = why ?? (entry.lockOwner ? `Locked by ${entry.lockOwner.name.split(" ")[0]}` : undefined);
     return [
       entry.conflicted
         ? { label: "Mark as resolved…", keys: "Space", why: whyNot, run: () => void askResolve(entry) }
-        : { label: "Stage", keys: "Space", why: whyNot, run: () => void changes.stage([path]) },
+        : { label: "Stage", keys: "Space", why: whyNot, run: () => void toggleRow({ path, side }) },
       // What a switch left behind has its own way back, in the notice above the list.
       !entry.conflicted &&
         entry.unstaged !== "?" &&
@@ -267,7 +277,7 @@
     const path = resolving?.path;
     hide(resolveDialog);
     resolving = null;
-    if (path) await changes.stage([path]);
+    if (path) await toggleRow({ path, side: "unstaged" });
   }
 
   async function askDiscard(paths: string[], leftOver = false) {
@@ -414,7 +424,7 @@
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
-            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
+            <VirtualList bind:this={list} {items} rowHeight={ROW} keyOf={(i) => (i.t === "header" ? `header:${i.side}` : `${i.side}:${i.entry.path}`)} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
               {#snippet row(item: Item)}
                 {#if item.t === "header"}
                   <div class="section" data-row="header">
@@ -450,9 +460,11 @@
                       disabledReason={blocked(item.entry, item.side)}
                       onselect={() => changes.select({ path: item.entry.path, side: item.side })}
                       ontoggle={() => {
-                        changes.select({ path: item.entry.path, side: item.side });
-                        if (item.side === "unstaged" && item.entry.conflicted) void askResolve(item.entry);
-                        else void changes.toggle({ path: item.entry.path, side: item.side });
+                        const sel = { path: item.entry.path, side: item.side };
+                        if (item.side === "unstaged" && item.entry.conflicted) {
+                          changes.select(sel);
+                          void askResolve(item.entry);
+                        } else void toggleRow(sel);
                       }}
                     />
                   </div>

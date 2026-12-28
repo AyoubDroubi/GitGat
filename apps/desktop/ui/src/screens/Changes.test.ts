@@ -1,6 +1,8 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, holdMock, mockAddFile, mockEditFile, resetMock } from "../lib/mock";
+import { stagePaths } from "../lib/api";
+import { MOCK_ROOT, failMock, holdMock, mockAddFile, mockEditFile, resetMock } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import Changes from "./Changes.svelte";
@@ -49,6 +51,110 @@ describe("Changes screen", () => {
     await fireEvent.keyDown(row, { key: " " });
     await waitFor(() => expect(getByText("Staged · 3")).toBeTruthy());
     expect(getByText("Changes · 4")).toBeTruthy();
+  });
+
+  describe("the keyboard stays with the marked file", () => {
+    const focused = () => document.activeElement?.closest<HTMLElement>("[data-key]")?.dataset.key;
+    const marked = () => changes.selected && `${changes.selected.side}:${changes.selected.path}`;
+    const inSection = (side: "staged" | "unstaged") => changes[side].map((e) => `${side}:${e.path}`);
+
+    async function start(container: HTMLElement, key: string) {
+      const button = await waitFor(() => {
+        const found = container.querySelector<HTMLElement>(`[data-key="${key}"] [data-row-button]`);
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      button.focus();
+      await fireEvent.click(button);
+      expect(focused()).toBe(key);
+    }
+    const space = () => fireEvent.keyDown(document.activeElement!, { key: " " });
+    async function settled(next: string | undefined) {
+      await waitFor(() => {
+        expect(marked()).toBe(next);
+        expect(focused()).toBe(next);
+      });
+    }
+
+    it("each Space stages the marked file and goes to the one below", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[0]);
+      await space();
+      await settled(before[1]);
+      expect(inSection("unstaged")).toEqual(before.slice(1));
+      await space();
+      await settled(before[2]);
+      expect(inSection("unstaged")).toEqual(before.slice(2));
+    });
+
+    it("the last file of a section hands over to the one above", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[4]);
+      await space();
+      await settled(before[3]);
+    });
+
+    it("Unstage stays among the staged files, and leaves an empty section without touching the other", async () => {
+      const { container } = render(Changes);
+      const before = inSection("staged");
+      await start(container, before[0]);
+      await space();
+      await settled(before[1]);
+      await space();
+      await waitFor(() => expect(changes.staged.length).toBe(0));
+      await settled(inSection("unstaged")[0]);
+      expect(changes.staged.length).toBe(0);
+    });
+
+    it("the check box does the same", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[0]);
+      await fireEvent.click(container.querySelector(`[data-key="${before[0]}"] input`)!);
+      await settled(before[1]);
+    });
+
+    it("with a filter it goes to a file that is shown", async () => {
+      const { container } = render(Changes);
+      changes.filter = "uasset";
+      await tick();
+      const before = inSection("unstaged");
+      expect(before.length).toBe(2);
+      await start(container, before[0]);
+      await space();
+      await settled(before[1]);
+    });
+
+    it("stays where it is when git refuses", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[1]);
+      failMock("stage_paths", { kind: "git", message: "no" });
+      await space();
+      await waitFor(() => expect(changes.busy).toBe(false));
+      await settled(before[1]);
+      expect(inSection("unstaged")).toEqual(before);
+    });
+
+    it("a key held down acts once", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[1]);
+      await fireEvent.keyDown(document.activeElement!, { key: " ", repeat: true });
+      await changes.refresh();
+      expect(inSection("unstaged")).toEqual(before);
+    });
+
+    it("a file staged by another program does not hand its focus on", async () => {
+      const { container } = render(Changes);
+      const before = inSection("unstaged");
+      await start(container, before[2]);
+      await stagePaths([before[3].slice("unstaged:".length)]);
+      await changes.refresh();
+      await settled(before[2]);
+    });
   });
 
   it("ArrowDown moves the selection to the next row", async () => {

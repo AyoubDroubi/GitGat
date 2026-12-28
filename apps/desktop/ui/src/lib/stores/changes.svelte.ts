@@ -83,6 +83,8 @@ class ChangesStore {
   private mutations: Promise<void> = Promise.resolve();
   private pendingMutations = 0;
   private diffSeq = 0;
+  /** The file being staged or unstaged by itself, and its section as it was: the mark goes on from there. */
+  private leaving: { from: Selection; paths: string[] } | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private unlisten: (() => void) | null = null;
   private changeListeners: (() => void)[] = [];
@@ -127,6 +129,7 @@ class ChangesStore {
     this.queued = null;
     this.diffSeq++;
     this.selected = null;
+    this.leaving = null;
     this.diff = null;
     this.diffFull = false;
     this.diffWanted = null;
@@ -407,9 +410,24 @@ class ChangesStore {
     });
   }
 
-  /** Stages or unstages one row depending on its side. */
-  toggle(sel: Selection): Promise<void> {
-    return sel.side === "staged" ? this.unstage([sel.path]) : this.stage([sel.path]);
+  /**
+   * Stages or unstages one row depending on its side. If it is the marked one,
+   * the mark then goes to its neighbour, not with it to the other section.
+   */
+  async toggle(sel: Selection): Promise<void> {
+    const leaving = { from: sel, paths: this[sel.side].map((e) => e.path) };
+    this.leaving = leaving;
+    await (sel.side === "staged" ? this.unstage([sel.path]) : this.stage([sel.path]));
+    if (this.leaving === leaving) this.leaving = null;
+  }
+
+  /** The row below the one that left, or the one above it, or the first of the other section. */
+  private neighbour(): Selection | null {
+    const { from, paths } = this.leaving!;
+    const here = new Set(this[from.side].map((e) => e.path));
+    const at = paths.indexOf(from.path);
+    const path = paths.slice(at + 1).find((p) => here.has(p)) ?? paths.slice(0, at).reverse().find((p) => here.has(p));
+    return path === undefined ? (this.rows()[0] ?? null) : { path, side: from.side };
   }
 
   /**
@@ -474,6 +492,13 @@ class ChangesStore {
     const sel = this.selected;
     if (sel) {
       if (this.entry(sel)) return;
+      if (this.leaving && keyOf(this.leaving.from) === keyOf(sel)) {
+        this.selected = this.neighbour();
+        this.diff = null;
+        this.diffFull = false;
+        this.diffLoading = this.selected !== null;
+        return;
+      }
       const other: Selection = { path: sel.path, side: sel.side === "staged" ? "unstaged" : "staged" };
       if (this.entry(other)) {
         this.selected = other;
