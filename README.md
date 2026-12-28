@@ -32,7 +32,7 @@ To update, close Gate and run the newer installer. When it says that an older ve
 
 ## Remove it
 
-Uninstall **Barrage Gate** in Windows Settings, under Apps. Your repositories stay as they are. If you installed the skill for Claude Code, run `barrage skill --remove` first.
+Uninstall **Barrage Gate** in Windows Settings, under Apps. Your files and commits stay as they are. Two things stay behind: the folder `%LOCALAPPDATA%\work.aldroubi.barrage.gate`, with the list of recent repositories and commit messages you had begun, and the setting `lfs.setlockablereadonly=false` in the repositories you opened. If you installed the skill for Claude Code, run `barrage skill --remove` first.
 
 ## Command line
 
@@ -43,6 +43,7 @@ barrage status | assets | diff | log | show | branches | rules   read only
 barrage why | try-rule                                           which rule hides a file, what a rule would hide
 barrage files                                                    lists files such as .gitignore, writes a missing one with --write
 barrage stage | unstage | commit | switch | branch               local changes
+barrage undo-commit | revert | resolve                           take back a commit, choose a version in a conflict
 barrage fetch | pull | push                                      network
 barrage doctor                                                   checks git, git-lfs, the remote and the rules
 barrage describe [command]                                       every command, argument and error code, as JSON
@@ -52,13 +53,13 @@ barrage skill --install | --remove                               teaches Claude 
 - `--json` prints exactly one document on stdout: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","hint"}}`. An error about certain files also lists all of them in `files`.
 - Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused by a safety rule, 4 network or service unavailable. `doctor` exits 0 whenever it could look; read `healthy`.
 - It never prompts. Pull is fast-forward only, nothing is ever forced, and there is no `discard`.
-- Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`; `status` names it, and the next write says `index_locked`.
-- After a stopped `switch` or `pull`, `status` lists the leftover files. `unknown` ones may be half written: look at them first. Unstage a staged leftover before you restore or delete it. `commit` refuses leftovers unless you pass `--with-left-over`.
+- Killing `barrage` also stops the git it started (Windows, Linux). A stopped write can leave an `index.lock`: the next write says `index_locked`, and after a stopped `switch` or `pull` `status` names it too.
+- After a stopped `switch` or `pull`, `status` lists the leftover files. `unknown` ones may be half written: look at them first. Unstage a staged leftover before you restore or delete it. `commit` refuses leftovers, also when it cannot tell whether there are any, unless you pass `--with-left-over`.
 - A switch or pull that stops half way (a file is open in another program, an LFS download fails) leaves files that look like your changes. The error is `files_in_use` or `partly_updated`, and `status` lists them under `unfinished` until they are restored or deleted. Never commit them.
 - `stage` and `commit` list staged files that look as if they hold a password under `suspects`, with the line and never the password. It is a hint: it stops nothing and misses some.
 - `commit` answers `"detached": true` when no branch holds the new commit. `switch` refuses to leave such a commit behind.
 - Paths start at the root of the repository, wherever the command runs. `--repo <path>` selects the repository.
-- Lists stop at `--limit` (0 means all) and then say `"truncated": true`.
+- Lists stop at `--limit` (0 means all) and then say `"truncated": true`. In `assets`, compare the length of `unlisted` with `unlistedTotal`.
 
 Claude Code learns it with `barrage skill --install`; run that again after an update. Another AI agent needs one instruction, "run `barrage describe` first", and then works like this:
 
