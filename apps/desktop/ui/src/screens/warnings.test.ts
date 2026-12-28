@@ -44,6 +44,21 @@ describe("Before a commit that will hurt later", () => {
     expect((view.getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("says which types a change of the rules leaves without protection", async () => {
+    mockAddFile(".gitattributes");
+    await changes.refresh();
+    mockWarnings([{ kind: "unprotected", path: ".gitattributes", types: [".uasset", ".umap"], files: 1204 }]);
+    const view = render(Changes);
+    await changes.stage([".gitattributes"]);
+    const note = await waitFor(() => view.getByRole("note", { name: "Fewer files are protected" }));
+    expect(text(note)).toContain(
+      "This commit changes the rules: .uasset and .umap are no longer protected (1,204 files).",
+    );
+    expect(view.queryByRole("note", { name: /^Before you commit/ })).toBeNull();
+    await fireEvent.click(within(note).getByRole("button", { name: "Show" }));
+    expect(changes.selected).toMatchObject({ path: ".gitattributes", side: "staged" });
+  });
+
   it("ignores the folders of Unreal, and Undo takes only the rule back", async () => {
     mockWarnings([{ kind: "unrealFolder", path: "Saved/", files: 1 }]);
     const view = render(Changes);

@@ -610,7 +610,9 @@ export type CommitWarning =
   /** A folder that Unreal makes itself, with a `/` at its end. */
   | { kind: "unrealFolder"; path: string; files: number }
   | { kind: "conflictSigns"; path: string; line: number }
-  | { kind: "lineEndings"; path: string };
+  | { kind: "lineEndings"; path: string }
+  /** The staged rules protect fewer files than before. */
+  | { kind: "unprotected"; path: string; types: string[]; files: number };
 
 /** A staged file that looks as if it holds a password. */
 export interface Suspect {

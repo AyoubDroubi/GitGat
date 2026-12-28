@@ -7,12 +7,25 @@
   const SHOWN = 3;
   const folders = $derived(changes.warnings.filter((w) => w.kind === "unrealFolder"));
   const inFolders = $derived(folders.reduce((sum, w) => sum + w.files, 0));
-  const files = $derived(changes.warnings.filter((w) => w.kind !== "unrealFolder"));
+  const files = $derived(changes.warnings.filter((w) => w.kind !== "unrealFolder" && w.kind !== "unprotected"));
+  const rules = $derived(changes.warnings.filter((w) => w.kind === "unprotected"));
   const off = $derived(changes.busy || changes.gitLocked);
 
   const show = (path: string) => changes.select({ path, side: "staged" });
 </script>
 
+{#each rules as w (w.path)}
+  {@const types = w.types.slice(0, SHOWN)}
+  <div class="warning" role="note" aria-label="Fewer files are protected">
+    <Icon name="alert" size={14} />
+    <span>
+      This commit changes the rules:
+      {#each types as type, i (type)}{i === 0 ? "" : i === types.length - 1 && w.types.length <= SHOWN ? " and " : ", "}<bdi class="mono" dir="ltr">{type}</bdi>{/each}{w.types.length > SHOWN ? " and other types" : ""}
+      {w.types.length === 1 ? "is" : "are"} no longer protected ({w.files.toLocaleString("en")} {w.files === 1 ? "file" : "files"}).
+      <button type="button" class="warning-act" onclick={() => show(w.path)}>Show</button>
+    </span>
+  </div>
+{/each}
 {#if folders.length > 0}
   <div class="warning" role="note" aria-label="Folders that Unreal makes itself">
     <Icon name="alert" size={14} />
