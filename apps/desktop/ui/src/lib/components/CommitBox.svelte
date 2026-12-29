@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { commitLabel } from "../format";
-  import { COUNT_FROM, LONG_SUMMARY, splitMessage } from "../commitWords";
+  import { COUNT_FROM, LONG_SUMMARY, namesWith, splitMessage, wordAt } from "../commitWords";
   import { openMenu } from "../menu";
   import { Draft } from "../stores/drafts.svelte";
   import type { CommitHelp } from "../types";
@@ -18,6 +18,7 @@
     suggestion = null,
     help = null,
     onidentity,
+    paths = [],
   }: {
     stagedCount: number;
     branch: string | null;
@@ -37,6 +38,8 @@
     /** `null` until it is known. */
     help?: CommitHelp | null;
     onidentity?: (name: string, email: string) => Promise<boolean>;
+    /** The files that `@` names, the staged ones first. */
+    paths?: readonly string[];
   } = $props();
 
   const id = $props.id();
@@ -51,6 +54,50 @@
 
   let summaryInput: HTMLInputElement | undefined = $state();
   let descriptionInput: HTMLTextAreaElement | undefined = $state();
+
+  type Field = HTMLInputElement | HTMLTextAreaElement;
+  /** The field with an open `@`, and the word that is typed there. */
+  let naming = $state.raw<{ field: Field; from: number; part: string } | null>(null);
+  let nameAt = $state(0);
+  /** Where the `@` stands whose list was closed with Escape. */
+  let shut: number | null = null;
+  const names = $derived(naming ? namesWith(paths, naming.part) : []);
+  const listed = $derived((which: Field | undefined) => names.length > 0 && naming?.field === which);
+
+  function lookForName(e: Event) {
+    const field = e.currentTarget as Field;
+    const caret = field.selectionStart;
+    const word = caret === null || caret !== field.selectionEnd ? null : wordAt(field.value, caret);
+    if (word && naming?.field === field && naming.from === word.from && naming.part === word.part) return;
+    if (!word) shut = null;
+    naming = word && word.from !== shut ? { field, ...word } : null;
+    nameAt = 0;
+  }
+
+  function takeName(name: string) {
+    if (!naming) return;
+    const { field, from, part } = naming;
+    field.setRangeText(name, from, from + 1 + part.length, "end");
+    if (field === summaryInput) draft.summary = field.value;
+    else draft.description = field.value;
+    draft.typed();
+    naming = null;
+    field.focus();
+  }
+
+  /** Whether the key was for the list of names. */
+  function onNameKey(e: KeyboardEvent): boolean {
+    if (names.length === 0 || naming?.field !== e.currentTarget || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+    if (e.key === "Tab" || e.key === "Enter") takeName(names[nameAt]);
+    else if (e.key === "ArrowDown") nameAt = (nameAt + 1) % names.length;
+    else if (e.key === "ArrowUp") nameAt = (nameAt + names.length - 1) % names.length;
+    else if (e.key === "Escape") {
+      shut = naming.from;
+      naming = null;
+    } else return false;
+    e.preventDefault();
+    return true;
+  }
 
   const something = $derived(stagedCount > 0 || finish !== null);
   const why = $derived.by(() => {
@@ -135,6 +182,7 @@
 
   /** Enter would submit the form: a commit after half a sentence, with no way back. */
   function onSummaryKeydown(e: KeyboardEvent) {
+    if (onNameKey(e)) return;
     const plain = !e.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
     if (e.key === "Tab" && plain && offer) {
       e.preventDefault();
@@ -161,6 +209,25 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet nameList()}
+  <div class="names" role="listbox" id={`${id}-names`} aria-label="File names">
+    {#each names as n, i (n)}
+      <!-- The keys are those of the field, which keeps the focus. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div
+        role="option"
+        tabindex="-1"
+        id={`${id}-name-${i}`}
+        aria-selected={i === nameAt}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => takeName(n)}
+      >
+        <bdi dir="ltr">{n}</bdi>{#if i === nameAt}<span aria-hidden="true">Tab</span>{/if}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
 <form
   class="box"
   aria-label="Commit"
@@ -177,6 +244,16 @@
       bind:value={draft.summary}
       onkeydown={onSummaryKeydown}
       onpaste={onSummaryPaste}
+      oninput={lookForName}
+      onselect={lookForName}
+      onkeyup={lookForName}
+      onclick={lookForName}
+      onblur={() => (naming = null)}
+      role="combobox"
+      aria-expanded={listed(summaryInput)}
+      aria-controls={`${id}-names`}
+      aria-autocomplete="list"
+      aria-activedescendant={listed(summaryInput) ? `${id}-name-${nameAt}` : undefined}
       aria-describedby={offer || length >= COUNT_FROM ? `${id}-hint` : undefined}
       dir="auto"
       required
@@ -185,6 +262,7 @@
       placeholder="Describe the change"
     />
   </label>
+  {#if listed(summaryInput)}{@render nameList()}{/if}
   {#if offer}
     <span class="hint" id={`${id}-hint`}>Tab takes: <bdi>{offer}</bdi></span>
   {:else if length >= COUNT_FROM}
@@ -194,8 +272,23 @@
   {/if}
   <label class="field">
     <span class="field-label">Description</span>
-    <textarea bind:this={descriptionInput} bind:value={draft.description} dir="auto" rows="2" placeholder="Optional"></textarea>
+    <textarea
+      bind:this={descriptionInput}
+      bind:value={draft.description}
+      onkeydown={onNameKey}
+      oninput={lookForName}
+      onselect={lookForName}
+      onkeyup={lookForName}
+      onclick={lookForName}
+      onblur={() => (naming = null)}
+      aria-controls={listed(descriptionInput) ? `${id}-names` : undefined}
+      aria-activedescendant={listed(descriptionInput) ? `${id}-name-${nameAt}` : undefined}
+      dir="auto"
+      rows="2"
+      placeholder="Optional"
+    ></textarea>
   </label>
+  {#if listed(descriptionInput)}{@render nameList()}{/if}
   {#if whoIsMissing && onidentity}
     <div class="who" role="group" aria-labelledby={`${id}-who`} onkeydown={onWhoKeydown}>
       <strong id={`${id}-who`}>Who is committing?</strong>
@@ -272,6 +365,43 @@
   input::placeholder,
   textarea::placeholder {
     color: var(--fg-2);
+  }
+  .names {
+    margin-top: -6px;
+    padding: 4px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    background: var(--bg-1);
+  }
+  .names > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 28px;
+    padding: 3px 9px;
+    border-radius: var(--r-xs);
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  .names bdi {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .names > div:hover,
+  .names > [aria-selected="true"] {
+    background: var(--volt-soft);
+    color: var(--fg-0);
+  }
+  .names > [aria-selected="true"] {
+    box-shadow: inset 2px 0 0 var(--volt-text);
+  }
+  .names span {
+    color: var(--fg-2);
+    font-size: var(--fs-xs);
   }
   .hint {
     color: var(--fg-2);

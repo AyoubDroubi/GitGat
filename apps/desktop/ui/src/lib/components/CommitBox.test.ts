@@ -217,4 +217,43 @@ describe("CommitBox help", () => {
     await fireEvent.click(getByRole("button", { name: "Save for this repository" }));
     expect(onidentity).toHaveBeenCalledWith("أيوب", "a@example.com");
   });
+
+  describe("file names after @", () => {
+    const paths = ["Content/Blueprints/BP_HeroDoor.uasset", "Content/Blueprints/AI/BP_Enemy_Archer.uasset", "Config/.editorconfig"];
+    async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+      field.focus();
+      field.value = value;
+      field.setSelectionRange(value.length, value.length);
+      await fireEvent.input(field);
+    }
+
+    it("Tab puts the name in, in the summary and in the description", async () => {
+      const { getByLabelText, getAllByRole, queryByRole } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: () => true, paths });
+      const summary = getByLabelText("Summary") as HTMLInputElement;
+      await type(summary, "إصلاح باب البطل في @bp");
+      expect(getAllByRole("option").map((o) => o.querySelector("bdi")?.textContent)).toEqual(["BP_HeroDoor", "BP_Enemy_Archer"]);
+      await fireEvent.keyDown(summary, { key: "ArrowDown" });
+      await fireEvent.keyDown(summary, { key: "Tab" });
+      expect(summary.value).toBe("إصلاح باب البطل في BP_Enemy_Archer");
+      expect(queryByRole("option")).toBeNull();
+
+      const description = getByLabelText("Description") as HTMLTextAreaElement;
+      await type(description, "See @door");
+      await fireEvent.keyDown(description, { key: "Enter" });
+      expect(description.value).toBe("See BP_HeroDoor");
+    });
+
+    it("leaves e-mail addresses and unknown names alone, and Escape closes the list", async () => {
+      const { getByLabelText, queryByRole } = render(CommitBox, { stagedCount: 1, branch: "main", oncommit: () => true, paths });
+      const summary = getByLabelText("Summary") as HTMLInputElement;
+      for (const text of ["ask sara@bp", "@nothing", "BP_"]) {
+        await type(summary, text);
+        expect(queryByRole("option")).toBeNull();
+      }
+      await type(summary, "@BP");
+      await fireEvent.keyDown(summary, { key: "Escape" });
+      await fireEvent.keyUp(summary, { key: "Escape" });
+      expect(queryByRole("option")).toBeNull();
+    });
+  });
 });
