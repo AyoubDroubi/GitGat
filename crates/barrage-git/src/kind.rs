@@ -137,6 +137,9 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
     if has(&["index.lock': file exists"]) {
         return IndexLocked;
     }
+    if has(&["'lfs' is not a git command"]) {
+        return LfsNotSetUp;
+    }
     if is_too_long(stderr) {
         return PathTooLong;
     }
@@ -295,6 +298,11 @@ mod tests {
     fn git_texts_map_to_kinds() {
         use GitErrorKind::*;
         let table = [
+            (
+                "git lfs push",
+                "git: 'lfs' is not a git command. See 'git --help'.",
+                LfsNotSetUp,
+            ),
             (
                 "git push",
                 " ! [rejected] main -> main (fetch first)",

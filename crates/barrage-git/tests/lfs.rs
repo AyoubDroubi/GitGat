@@ -176,6 +176,43 @@ async fn a_push_takes_the_large_files_of_earlier_commits_and_of_own_rules() {
     }
 }
 
+/// Git LFS is installed and has no filter here. The commit was made before that.
+#[tokio::test]
+async fn a_push_without_the_filter_takes_the_large_files_or_sends_nothing() {
+    let repo = TestRepo::new();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let clean = "filter.lfs.clean";
+    repo.git(&["config", clean, "git-lfs clean -- %f"]);
+    repo.write(".gitattributes", RULE);
+    repo.write("Hero.uasset", b"asset");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "asset"]);
+    repo.git(&["config", "--unset", clean]);
+    assert!(!cli.lfs_ready(&cancel).await.unwrap());
+    cli.push("main", false, &cancel).await.unwrap();
+    assert_eq!(on_the_server(&repo), 1);
+
+    // Without a new pointer, LFS has no part in it, also when it can't be reached.
+    repo.git(&["config", "lfs.url", "http://127.0.0.1:1/lfs"]);
+    repo.git(&["config", "lfs.transfer.maxretries", "1"]);
+    repo.write("notes.txt", b"text");
+    repo.git(&["add", "notes.txt"]);
+    repo.git(&["commit", "-q", "-m", "text"]);
+    cli.push("main", false, &cancel).await.unwrap();
+    repo.git(&["config", "--unset", "lfs.url"]);
+
+    // The file is neither here nor there: the pointer stays here, too.
+    repo.git(&["config", clean, "git-lfs clean -- %f"]);
+    repo.write("Hero.uasset", b"asset, lost");
+    repo.git(&["commit", "-q", "-a", "-m", "lost"]);
+    repo.git(&["config", "--unset", clean]);
+    std::fs::remove_dir_all(repo.work.path().join(".git/lfs/objects")).unwrap();
+    let before = repo.git(&["ls-remote", "origin", "refs/heads/main"]);
+    cli.push("main", false, &cancel).await.unwrap_err();
+    let after = repo.git(&["ls-remote", "origin", "refs/heads/main"]);
+    assert_eq!(after, before);
+}
+
 #[tokio::test]
 async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
     let repo = TestRepo::new();

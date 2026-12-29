@@ -155,10 +155,12 @@ impl GitCli {
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        if !self.lfs_ready(cancel).await? {
+        if !self.may_hold_large_files(branch, cancel).await? {
             return Ok(());
         }
-        if !self.may_hold_large_files(branch, cancel).await? {
+        // `git lfs push` needs no filter. Without one, only pointers that are
+        // really there are a reason to ask for LFS.
+        if !self.lfs_ready(cancel).await? && !self.has_new_pointers(branch, cancel).await? {
             return Ok(());
         }
         let spec = self
@@ -167,8 +169,13 @@ impl GitCli {
             .args(["lfs", "push", "origin"])
             .arg(format!("refs/heads/{branch}"))
             .timeout(self.work_limit);
-        self.run_ok(spec, "git lfs push", cancel).await?;
-        Ok(())
+        match self.run_ok(spec, "git lfs push", cancel).await {
+            Err(e) if e.kind() == GitErrorKind::LfsNotSetUp => Err(GitError::specific(
+                GitErrorKind::LfsNotSetUp,
+                "This push has large files, and Git LFS, which sends them, is not installed. Nothing was pushed.",
+            )),
+            other => other.map(drop),
+        }
     }
 
     /// Downloads the files of LFS that commit `to` needs and this computer
