@@ -108,6 +108,7 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
             | "git pull"
             | "git push"
             | "git lfs push"
+            | "git lfs fetch"
             | "git ls-remote"
             | "git remote set-head"
     );
@@ -189,6 +190,8 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
             // answer of the server.
             "rpc failed; curl",
             "unexpected disconnect",
+            // Git LFS, whatever stopped it.
+            "failed to fetch some objects",
             "unable to access",
             "failed to connect",
             "connection refused",

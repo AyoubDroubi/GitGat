@@ -235,3 +235,58 @@ async fn an_asset_that_did_not_arrive_is_named_and_downloaded() {
         "a file that the person deleted came back"
     );
 }
+
+/// Two versions of an asset on the server, the first one in the folder.
+fn behind_by_an_asset() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.git(&["lfs", "install"]);
+    repo.write(".gitattributes", RULE);
+    for version in ["one", "two"] {
+        repo.write("Hero.uasset", version.as_bytes());
+        repo.write("notes.txt", version.as_bytes());
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", version]);
+        repo.git(&["push", "-q", "origin", "main"]);
+    }
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    // As on a computer that never had the second one.
+    std::fs::remove_dir_all(repo.work.path().join(".git/lfs/objects")).unwrap();
+    repo
+}
+
+fn content(repo: &TestRepo, name: &str) -> String {
+    std::fs::read_to_string(repo.work.path().join(name)).unwrap()
+}
+
+#[tokio::test]
+async fn a_pull_or_switch_whose_assets_do_not_arrive_changes_nothing() {
+    let repo = behind_by_an_asset();
+    repo.git(&["branch", "side", "origin/main"]);
+    // Nobody listens there.
+    repo.git(&["config", "lfs.url", "http://127.0.0.1:1/lfs"]);
+    repo.git(&["config", "lfs.transfer.maxretries", "1"]);
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let pull = cli.pull(&cancel).await.unwrap_err();
+    let switch = cli.switch("side", &cancel).await.unwrap_err();
+    for error in [pull, switch] {
+        assert_eq!(error.kind().as_str(), "remote_unavailable", "{error}");
+    }
+    assert_eq!(content(&repo, "Hero.uasset"), "one");
+    assert_eq!(content(&repo, "notes.txt"), "one");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+    repo.git(&["config", "--unset", "lfs.url"]);
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(content(&repo, "Hero.uasset"), "two");
+}
+
+/// Otherwise nobody could pull until somebody finds the lost file.
+#[tokio::test]
+async fn an_asset_that_the_server_lacks_does_not_hold_back_the_rest_of_a_pull() {
+    let repo = behind_by_an_asset();
+    std::fs::remove_dir_all(repo.remote.path().join("lfs/objects")).unwrap();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    cli.pull(&cancel).await.unwrap();
+    assert_eq!(content(&repo, "notes.txt"), "two");
+    assert_eq!(cli.missing_assets(&cancel).await.unwrap(), ["Hero.uasset"]);
+}

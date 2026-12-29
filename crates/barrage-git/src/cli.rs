@@ -1239,6 +1239,7 @@ impl GitCli {
             if let (OpenWork::Aside, Some(to)) = (open, &to) {
                 // Before the work is put aside: that replaces files too.
                 let from = self.head_or_empty(cancel).await?;
+                self.fetch_large_files(to, cancel).await?;
                 self.refuse_open_files(&from, to, &[], cancel).await?;
             }
             let aside = match open {

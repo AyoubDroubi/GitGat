@@ -18,9 +18,24 @@ const LARGEST_POINTER: u64 = 1024;
 
 /// Whether git-lfs says that the server lacks a file. The others arrive then.
 fn is_not_on_the_server(stderr: &str) -> bool {
-    ["does not exist on the server", "remote missing object"]
+    let has_text = ["does not exist on the server", "remote missing object"]
         .iter()
-        .any(|text| stderr.contains(text))
+        .any(|text| stderr.contains(text));
+    // Every server has words of its own: `[<id>] <words>: [404] <words>`.
+    has_text
+        || stderr.lines().any(|line| {
+            let id = line
+                .trim_start()
+                .strip_prefix('[')
+                .and_then(|l| l.split_once(']'));
+            id.is_some_and(|(id, words)| {
+                id.len() == 64
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && [": [404]", ": [410]"]
+                        .iter()
+                        .any(|code| words.contains(code))
+            })
+        })
 }
 
 /// Whether git, started as `git` says, has a filter for LFS in any config.
@@ -38,6 +53,8 @@ pub async fn lfs_is_set_up(git: CommandSpec, cancel: &CancellationToken) -> Resu
 
 /// A line of .gitattributes that sends files to LFS.
 const RULE: &str = r"^[^#].*[[:space:]]filter=lfs([[:space:]]|$)";
+
+const RULES: &str = ":(top,glob)**/.gitattributes";
 
 /// Whether a `pre-push` hook sends the large files. One that starts another
 /// script may do it too, but that can't be seen here.
@@ -154,6 +171,53 @@ impl GitCli {
         Ok(())
     }
 
+    /// Downloads the files of LFS that commit `to` needs and this computer
+    /// lacks, before anything in the folder is replaced: git would delete the old files
+    /// first, and then stop at the first one that does not arrive. `true` if the
+    /// server lacks some as well.
+    pub(crate) async fn fetch_large_files(
+        &self,
+        to: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        if !self.has_large_files(to, cancel).await?
+            || !self.lfs_ready(cancel).await?
+            || self.origin_url(cancel).await?.is_none()
+        {
+            return Ok(false);
+        }
+        let spec = self
+            .network_command(QUIET_FETCH, cancel)
+            .await?
+            .args(["lfs", "fetch", "origin", to])
+            .timeout(self.work_limit);
+        let out = run(spec, cancel).await?;
+        if is_not_on_the_server(&out.stderr) {
+            return Ok(true);
+        }
+        out.ensure_success("git lfs fetch")?;
+        Ok(false)
+    }
+
+    /// Whether a `.gitattributes` of `commit` sends files to LFS.
+    async fn has_large_files(
+        &self,
+        commit: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let spec = self
+            .command()
+            .args(["grep", "-q", "-E", "-e", RULE, commit, "--", RULES])
+            .timeout(self.read_limit);
+        let found = run(spec, cancel).await?;
+        // Anything but this is a failure, and says nothing about the rules.
+        if found.code == 1 {
+            return Ok(false);
+        }
+        found.ensure_success("git grep")?;
+        Ok(true)
+    }
+
     /// Whether a commit of `branch` that the server lacks may hold a file of
     /// LFS. Yes when in doubt: then LFS looks for itself, which only takes time.
     async fn may_hold_large_files(
@@ -161,18 +225,8 @@ impl GitCli {
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<bool, GitError> {
-        const RULES: &str = ":(top,glob)**/.gitattributes";
         let tip = format!("refs/heads/{branch}");
-        let now = self
-            .command()
-            .args(["grep", "-q", "-E", "-e", RULE])
-            .arg(&tip)
-            .args(["--", RULES])
-            .timeout(self.read_limit);
-        let found = run(now, cancel).await?;
-        // Anything but this is a failure, and says nothing about the rules.
-        if found.code != 1 {
-            found.ensure_success("git grep")?;
+        if self.has_large_files(&tip, cancel).await? {
             return Ok(true);
         }
         // Rules of this computer only: of the repository, the person, everybody.
@@ -338,5 +392,22 @@ impl GitCli {
             ),
             names.into_iter().map(AffectedFile::named).collect(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_file_is_known_whatever_words_the_server_has_for_it() {
+        let id = "cd0ee12d0209c9a6c8eb3bac076848b57a5ea95d502664745f8ef583b498a757";
+        assert!(is_not_on_the_server(&format!(
+            "[{id}] not here: [404] not here"
+        )));
+        assert!(!is_not_on_the_server(&format!("[{id}] later: [503] later")));
+        assert!(!is_not_on_the_server(
+            "batch response: [404] no such project"
+        ));
     }
 }

@@ -142,7 +142,7 @@ impl GitCli {
     pub(crate) async fn update_files(
         &self,
         update: &Update<'_>,
-        spec: CommandSpec,
+        mut spec: CommandSpec,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
         let what = format!("git {}", update.operation);
@@ -151,6 +151,10 @@ impl GitCli {
         // git would refuse as well, but the record has to stay.
         self.refuse_lock_left(&record)?;
         if let Some(to) = update.to {
+            if self.fetch_large_files(to, cancel).await? {
+                // The rest arrives. `missing_assets` names those.
+                spec = spec.env("GIT_LFS_SKIP_DOWNLOAD_ERRORS", "1");
+            }
             self.refuse_open_files(&from, to, update.before, cancel)
                 .await?;
         }
