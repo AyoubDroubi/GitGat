@@ -45,6 +45,7 @@ mod take_back;
 mod tree;
 mod unfinished;
 mod update;
+mod versions;
 mod warnings;
 
 pub use aside::{Aside, OpenWork};
@@ -86,4 +87,5 @@ pub use tags::Tag;
 pub use take_back::{RevertPlan, Undone};
 pub use tree::{Listing, TreeFile};
 pub use unfinished::{AffectedFile, FileState, Unfinished};
+pub use versions::BranchVersions;
 pub use warnings::{Warning, half_levels};
