@@ -192,15 +192,10 @@ mod tests {
             "https://example.invalid/a:b@c/game.git",
             "D:\\Servers\\game.git",
         ] {
-            assert!(!has_password(fine), "{fine}");
+            assert!(!holds_secret(fine), "{fine}");
         }
-        assert!(has_password("https://me:word@example.invalid/game.git"));
+        assert!(holds_secret("https://me:word@example.invalid/game.git"));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn a_password_or_a_token_in_the_address_is_seen() {
