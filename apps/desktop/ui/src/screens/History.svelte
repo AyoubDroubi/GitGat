@@ -266,7 +266,7 @@
 {:else}
   <div class="screen">
     <TopBar title="History">
-      <span class="count" role="status">{countLabel}</span>
+      <span class="count" role="status" title={countLabel}>{countLabel}</span>
       {#if finder.running && finder.path === null && finder.looked > 0}
         <button type="button" class="link" onclick={() => finder.stop()}>Cancel</button>
       {/if}
@@ -461,6 +461,11 @@
     color: var(--fg-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
+    /* Gives way before the search does; its title says it in full. */
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .panes {
     flex: 1;
@@ -556,7 +561,7 @@
     align-items: center;
     gap: 8px;
     width: 280px;
-    min-width: 110px;
+    min-width: 180px;
     margin-inline-start: auto;
     padding: 7px 10px;
     background: var(--bg-2);

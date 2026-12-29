@@ -1104,7 +1104,6 @@
       grid-template-columns: 20px 20px minmax(0, 1fr) 64px 20px 116px 140px;
     }
     .with-locks .kind,
-    .with-locks .thead .change-head,
     .with-locks .word {
       position: absolute;
       width: 1px;
@@ -1114,6 +1113,13 @@
     }
   }
   /* Large text: the name is worth more than the size. */
+  @container (max-width: 860px) {
+    /* Stays in its column: the rows keep a sign there. */
+    .with-locks .thead .change-head {
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
   @container (max-width: 640px) {
     .grid {
       grid-template-columns: 20px 20px minmax(0, 1fr) 76px 104px;

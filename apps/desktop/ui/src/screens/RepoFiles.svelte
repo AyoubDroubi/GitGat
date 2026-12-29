@@ -624,7 +624,9 @@
   h1 {
     margin: 0 0 4px;
     font-family: var(--font-display);
-    font-size: var(--fs-xl);
+    font-size: var(--fs-2xl);
+    font-weight: 750;
+    line-height: 1.1;
     letter-spacing: -0.02em;
   }
   header p {
