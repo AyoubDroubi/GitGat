@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, mockAddFile, mockCalls, mockWarnings, resetMock } from "../lib/mock";
+import { failMock, MOCK_ROOT, mockAddFile, mockCalls, mockWarnings, resetMock } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { repo } from "../lib/stores/repo.svelte";
 import { toasts } from "../lib/stores/toast.svelte";
@@ -30,6 +30,16 @@ describe("Before a commit that will hurt later", () => {
     expect(text(note)).toContain("and not in Git LFS. It stays in the history for good.");
     await fireEvent.click(within(note).getByRole("button", { name: "Unstage" }));
     await waitFor(() => expect(view.queryByRole("note", { name: "Before you commit Hero.psd" })).toBeNull());
+  });
+
+  it("says when it could not look, until a look worked", async () => {
+    const view = render(Changes);
+    failMock("staged_secrets", { kind: "io", message: "the disk is gone" });
+    await changes.stage(["notes.ini"]);
+    const note = await waitFor(() => view.getByRole("note", { name: "Not checked" }));
+    expect(text(note)).toContain("The check for passwords could not run.");
+    await fireEvent.click(within(note).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.queryByRole("note", { name: "Not checked" })).toBeNull());
   });
 
   it("shows the file with conflict signs, and never blocks the commit", async () => {

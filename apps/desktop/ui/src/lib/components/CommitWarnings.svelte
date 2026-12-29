@@ -14,6 +14,15 @@
   const show = (path: string) => changes.select({ path, side: "staged" });
 </script>
 
+{#if changes.unchecked.length > 0}
+  <div class="warning" role="note" aria-label="Not checked">
+    <Icon name="alert" size={14} />
+    <span>
+      The check for {changes.unchecked.length === 2 ? "passwords, large files and conflict signs" : changes.unchecked[0] === "passwords" ? "passwords" : "large files and conflict signs"} could not run.
+      <button type="button" class="warning-act" onclick={firstClick(() => void changes.searchSecrets())}>Try again</button>
+    </span>
+  </div>
+{/if}
 {#each rules as w (w.path)}
   {@const types = w.types.slice(0, SHOWN)}
   <div class="warning" role="note" aria-label="Fewer files are protected">

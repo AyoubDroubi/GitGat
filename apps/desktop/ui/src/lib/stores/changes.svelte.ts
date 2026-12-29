@@ -61,6 +61,8 @@ class ChangesStore {
   warnings = $state<CommitWarning[]>([]);
   /** Staged contents that the person said hold no password. */
   private fine = $state<string[]>([]);
+  /** What could not be looked at in the staged files: no warning does not mean that all is well then. */
+  unchecked = $state.raw<("passwords" | "files")[]>([]);
   /** The staged contents that `suspected` is about. */
   private searched = "";
 
@@ -180,6 +182,7 @@ class ChangesStore {
     this.view = null;
     this.suspected = [];
     this.warnings = [];
+    this.unchecked = [];
     this.wholeEnough = [];
     this.searched = "";
     this.filter = "";
@@ -218,20 +221,27 @@ class ChangesStore {
     return `${path}:${this.view?.entries.find((e) => e.path === path)?.indexOid}`;
   }
 
-  /** Looks at the staged files again, only when one of them changed. A help: a failure says nothing. */
-  private async searchSecrets(): Promise<void> {
+  /** Looks at the staged files again, only when one of them changed or the last look failed. */
+  async searchSecrets(): Promise<void> {
     const staged = (this.view?.entries ?? []).filter((e) => e.staged !== null && e.staged !== "D");
     const wanted = staged.map((e) => `${e.path}:${e.indexOid}`).join("\n");
     if (wanted === this.searched) return;
     this.searched = wanted;
     this.suspected = [];
     this.warnings = [];
-    if (!wanted) return;
+    if (!wanted) {
+      this.unchecked = [];
+      return;
+    }
     const [suspected, warnings] = await Promise.allSettled([api.stagedSecrets(), api.stagedWarnings()]);
     if (this.searched !== wanted) return;
     if (suspected.status === "fulfilled") this.suspected = suspected.value;
     if (warnings.status === "fulfilled") this.warnings = warnings.value;
-    if (suspected.status === "rejected" || warnings.status === "rejected") this.searched = "";
+    this.unchecked = [
+      ...(suspected.status === "rejected" ? (["passwords"] as const) : []),
+      ...(warnings.status === "rejected" ? (["files"] as const) : []),
+    ];
+    if (this.unchecked.length > 0) this.searched = "";
   }
 
   /** The person looked at the file: quiet until its staged content changes. */
