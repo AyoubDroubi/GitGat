@@ -96,7 +96,6 @@ class SyncStore {
     this.running = op;
     this.cancelling = false;
     let ok = false;
-    let stopped = false;
     try {
       if (op === "fetch") await api.fetchRemote();
       else if (op === "pull") await api.pull();
@@ -108,7 +107,7 @@ class SyncStore {
       );
     } catch (e) {
       const err = toApiError(e);
-      stopped = err.kind === "cancelled" || err.kind === "interrupted";
+      const stopped = err.kind === "cancelled" || err.kind === "interrupted";
       // The server may have taken a push before git was ended here.
       if (stopped && op === "push") toasts.info(here.say("Push stopped. The server may have it already: fetch to see."));
       else if (err.kind === "cancelled") toasts.info(here.say(`${op[0].toUpperCase()}${op.slice(1)} cancelled`));
@@ -119,8 +118,8 @@ class SyncStore {
         this.running = null;
         this.cancelling = false;
       }
-      // A failed pull can have changed files, a stopped fetch some branches. One that failed changed nothing here.
-      if (ok || stopped || op !== "fetch") await refreshAfterGitChange();
+      // Also after a failure: a pull can have changed files by then, and a fetch some of the branches.
+      await refreshAfterGitChange();
     }
     return ok;
   }

@@ -169,13 +169,11 @@ describe("SyncButtons without an upstream", () => {
     expect(toasts.items.map((t) => t.message)).toContain("Push stopped. The server may have it already: fetch to see.");
   });
 
-  it("a failed fetch does not refresh status or history", async () => {
+  it("a failed fetch refreshes too: other branches may have moved before the one that failed", async () => {
     failMock("fetch", { kind: "process", message: "could not resolve host" });
     mockCalls.length = 0;
     await sync.run("fetch");
-    const commands = mockCalls.map((c) => c.command);
-    expect(commands).not.toContain("history_page");
-    expect(commands).not.toContain("get_status");
+    await waitFor(() => expect(mockCalls.map((c) => c.command)).toContain("get_status"));
   });
 });
 
