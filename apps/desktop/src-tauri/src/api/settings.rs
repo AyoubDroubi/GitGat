@@ -89,7 +89,7 @@ pub struct TypedMessage {
 }
 
 /// More than anybody types; what is longer stays in the window only.
-const LONGEST_MESSAGE: usize = 1024 * 1024;
+pub(super) const LONGEST_MESSAGE: usize = 1024 * 1024;
 
 /// The spelling under which the recent repository `root` is stored.
 fn recent_path(store: &Store, root: &Path) -> Result<Option<PathBuf>, StoreError> {

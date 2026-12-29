@@ -581,6 +581,23 @@ pub async fn unresolve(state: &AppState, repo: u64, path: &str) -> Result<(), Ap
     Ok(repo.git.unresolve(&path, &repo.cancel).await?)
 }
 
+/// Keeps the message that is being written for the open merge, in the `.git`
+/// folder only. It never goes to the journal or a log.
+pub async fn keep_merge_message(
+    state: &AppState,
+    repo: u64,
+    message: String,
+) -> Result<(), ApiError> {
+    if message.len() > super::settings::LONGEST_MESSAGE {
+        return Err(ApiError::invalid_input("the message is too long to keep"));
+    }
+    let repo = state.repo(repo).await?;
+    tokio::task::spawn_blocking(move || repo.git.keep_merge_message(&message))
+        .await
+        .map_err(join_error)?
+        .map_err(ApiError::from)
+}
+
 /// Gives the merge up. What somebody wrote into its files is kept like the
 /// content of a discard.
 pub async fn abort_merge(state: &AppState, repo: u64) -> Result<DiscardView, ApiError> {

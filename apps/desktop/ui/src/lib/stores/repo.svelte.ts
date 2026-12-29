@@ -51,6 +51,8 @@ class RepoStore {
     const seq = ++this.openSeq;
     const { closed } = this;
     this.opening = true;
+    // The message of a merge is kept with the repository that is still open here.
+    drafts.flush();
     try {
       const summary = await api.openRepo(path);
       // Answers of two opens can come in any order; what the backend has open
@@ -138,16 +140,14 @@ class RepoStore {
 
   /** Takes the old entry off the list. A commit message typed there goes along. */
   private async moveRecent(old: string, root: string): Promise<void> {
-    const removed = await api.removeRecent(old);
-    const typed = removed.find((r) => r.summary || r.description);
-    if (!typed) return;
+    // Both are read before anything goes: a failure here leaves the old entry as it is.
+    const [typed, kept] = [await api.typedMessage(old), await api.typedMessage(root)];
     const draft = drafts.of(root);
-    const kept = await api.typedMessage(root);
-    if (draft.summary || draft.description || kept.summary || kept.description) {
-      // The new place has a message of its own: neither of the two is thrown away.
-      await api.putBackRecent(removed);
-      return;
-    }
+    const has = (m: { summary: string; description: string }) => m.summary !== "" || m.description !== "";
+    // The new place has a message of its own: neither of the two is thrown away.
+    if (has(typed) && (has(draft) || has(kept))) return;
+    await api.removeRecent(old);
+    if (!has(typed)) return;
     draft.summary = typed.summary;
     draft.description = typed.description;
     draft.typed();

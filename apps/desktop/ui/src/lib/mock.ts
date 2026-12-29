@@ -1785,6 +1785,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return clone(state.messages.get(str(args, "root")) ?? { summary: "", description: "" }) satisfies TypedMessage;
   },
 
+  keep_merge_message(args) {
+    repoOrFail();
+    if (merging?.what === "merge") merging.typed = str(args, "message").trim() ? str(args, "message") : null;
+    return null;
+  },
+
   keep_message(args) {
     state.messages.set(str(args, "root"), clone(args!.message as TypedMessage));
     return null;
@@ -1964,7 +1970,7 @@ function enterGitCase(r: MockRepo, which: MockGitCase | null): void {
     if (which !== "conflicts") {
       const what = which === "rebase" ? "rebase" : "merge";
       const message = "Merge origin/main into feature/hero-level";
-      merging = what === "merge" ? { what, theirs: "origin/main", message, solved: [] } : { what, theirs: "", message: "", solved: [] };
+      merging = what === "merge" ? { what, theirs: "origin/main", message, typed: null, solved: [] } : { what, theirs: "", message: "", typed: null, solved: [] };
     }
     const conflict = { conflicted: true, headOid: null, indexOid: null };
     const files = [

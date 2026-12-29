@@ -66,6 +66,28 @@ async fn it_is_named_with_its_message() {
 }
 
 #[tokio::test]
+async fn a_message_that_somebody_typed_belongs_to_this_merge_only() {
+    let repo = stopped();
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let typed = async || cli.merging(&cancel).await.unwrap().unwrap().typed;
+    assert_eq!(typed().await, None);
+    // A line with `#` is a line of the person, not a comment of git.
+    let text = "دمج side\n\n#12 is done";
+    cli.keep_merge_message(text).unwrap();
+    assert_eq!(typed().await.as_deref(), Some(text));
+    cli.keep_merge_message(" ").unwrap();
+    assert_eq!(typed().await, None);
+    // What was left by another merge does not count.
+    let file = repo.work.path().join(".git/barrage-merge-message");
+    std::fs::write(&file, format!("{}\nold", "0".repeat(40))).unwrap();
+    assert_eq!(typed().await, None);
+    repo.git(&["merge", "--abort"]);
+    cli.keep_merge_message("late").unwrap();
+    assert!(!file.exists());
+}
+
+#[tokio::test]
 async fn both_versions_are_told_apart() {
     let repo = stopped();
     let cli = repo.cli().await;

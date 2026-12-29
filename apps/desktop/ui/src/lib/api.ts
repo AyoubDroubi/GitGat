@@ -298,6 +298,8 @@ export const setSetting = (key: SettingKey, value: string) => call<null>("set_se
 
 /** The commit message kept for the repository at `root`; empty when there is none. */
 export const typedMessage = (root: string) => call<TypedMessage>("typed_message", { root });
+/** For the merge that is open; an empty one is forgotten. */
+export const keepMergeMessage = (message: string) => callRepo<null>("keep_merge_message", { message });
 export const keepMessage = (root: string, message: TypedMessage) => call<null>("keep_message", { root, message });
 
 // ---- repository files ------------------------------------------------------

@@ -81,6 +81,8 @@ export interface Merging {
   /** The branch or commit that comes in; empty except in a merge. */
   theirs: string;
   message: string;
+  /** What the person made of it so far; null when it was not changed. */
+  typed: string | null;
   /** Conflicts that are solved: another choice is still possible. */
   solved: string[];
 }

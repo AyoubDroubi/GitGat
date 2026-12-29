@@ -264,6 +264,15 @@ pub async fn unresolve(
 }
 
 #[tauri::command]
+pub async fn keep_merge_message(
+    state: State<'_, AppState>,
+    repo: u64,
+    message: String,
+) -> Result<(), ApiError> {
+    changes::keep_merge_message(&state, repo, message).await
+}
+
+#[tauri::command]
 pub async fn abort_merge(state: State<'_, AppState>, repo: u64) -> Result<DiscardView, ApiError> {
     changes::abort_merge(&state, repo).await
 }
@@ -1063,6 +1072,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 118);
+        assert_eq!(seen, 119);
     }
 }

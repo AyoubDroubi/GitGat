@@ -41,6 +41,28 @@ describe("a merge that is not finished", () => {
     expect(go.title).toBe("Solve the conflicts first");
   });
 
+  it("keeps a message that was changed, over another screen and a restart", async () => {
+    const field = (view: typeof screen.view) => view.getByLabelText("Summary") as HTMLInputElement;
+    const proposed = field(screen.view).value;
+    expect(proposed).toContain("Merge origin/main");
+    await fireEvent.input(field(screen.view), { target: { value: "#12 Doors from main" } });
+    screen.view.unmount();
+    let view = render(Changes);
+    expect(field(view).value).toBe("#12 Doors from main");
+    drafts.flush();
+    await waitFor(() => expect(sent("keep_merge_message")).toHaveLength(1));
+    // As after a restart: only what was written down is left.
+    view.unmount();
+    drafts.clear();
+    await changes.refresh();
+    view = render(Changes);
+    expect(field(view).value).toBe("#12 Doors from main");
+    // The refresh after a save does not touch what is being typed.
+    await fireEvent.input(field(view), { target: { value: "Doors" } });
+    await changes.refresh();
+    expect(field(view).value).toBe("Doors");
+  });
+
   it("shows whose the two versions are, and takes the one that is chosen", async () => {
     await screen.show(MAP);
     const pane = within(screen.pane());

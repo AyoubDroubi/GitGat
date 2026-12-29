@@ -3,7 +3,7 @@
   import { tick, untrack } from "svelte";
   import CommitWarnings from "../lib/components/CommitWarnings.svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
-  import { Draft, drafts } from "../lib/stores/drafts.svelte";
+  import { drafts } from "../lib/stores/drafts.svelte";
   import DiffView, { type LineWork } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
@@ -227,7 +227,7 @@
   });
 
   async function commit(message: string): Promise<boolean> {
-    const box = merge ? mergeDraft : drafts.of(repo.summary?.root ?? "");
+    const box = draft;
     const sent = box.summary + box.description;
     const done = await changes.commit(message, confirmLeftOver);
     if (done) void commitHelp.load();
@@ -467,15 +467,11 @@
   }
 
   const merge = $derived(changes.view?.merging?.what === "merge" ? changes.view.merging : null);
-  /** The message of the merge: what the person had typed before is for another commit. */
-  const mergeDraft = new Draft();
-  const mergeMessage = $derived(merge?.message ?? null);
+  const root = $derived(repo.summary?.root ?? "");
+  /** A merge has a message of its own: what the person had typed before is for another commit. */
+  const draft = $derived(merge ? drafts.ofMerge(root, merge) : drafts.of(root));
   $effect(() => {
-    const [summary = "", ...rest] = (mergeMessage ?? "").split("\n");
-    untrack(() => {
-      mergeDraft.summary = summary;
-      mergeDraft.description = rest.join("\n").trim();
-    });
+    if (changes.view && changes.view.root === root && !merge) drafts.mergeEnded(root);
   });
   // Another file was chosen in the list: the card goes.
   $effect(() => {
@@ -777,7 +773,7 @@
         {/if}
 
         <CommitBox
-          draft={merge ? mergeDraft : drafts.of(repo.summary?.root ?? "")}
+          {draft}
           finish={merge ? "Finish merge" : null}
           stagedCount={changes.stagedTotal}
           branch={repo.summary.branch}

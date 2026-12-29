@@ -83,6 +83,7 @@ pub fn run() {
             commands::put_old_version,
             commands::unresolve,
             commands::abort_merge,
+            commands::keep_merge_message,
             commands::revert_preview,
             commands::revert,
             commands::undo_commit,

@@ -16,6 +16,10 @@ use crate::{
     update::name_files,
 };
 
+/// The message that somebody typed for the merge: the id of what comes in, then
+/// the text. It counts for that merge only.
+const TYPED: &str = "barrage-merge-message";
+
 /// No LFS pointer is larger.
 const POINTER: u64 = 1024;
 
@@ -37,6 +41,8 @@ pub struct Merging {
     pub theirs: String,
     /// The message git prepared, without its comments.
     pub message: String,
+    /// What the person made of it so far; `None` when it was not changed.
+    pub typed: Option<String>,
     /// Conflicts that somebody has already solved: another choice is possible.
     pub solved: Vec<String>,
 }
@@ -129,8 +135,36 @@ impl GitCli {
             what,
             theirs,
             message,
+            typed: self.typed_message().filter(|_| what == Running::Merge),
             solved,
         }))
+    }
+
+    fn merge_head(&self) -> Option<String> {
+        let id = std::fs::read_to_string(self.git_dir().join("MERGE_HEAD")).ok()?;
+        Some(id.trim().to_owned())
+    }
+
+    fn typed_message(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.git_dir().join(TYPED)).ok()?;
+        let (of, message) = text.split_once('\n')?;
+        (self.merge_head()? == of).then(|| message.to_owned())
+    }
+
+    /// Keeps the message that is being written for the open merge; an empty one
+    /// is forgotten. Without a merge nothing is kept.
+    pub fn keep_merge_message(&self, message: &str) -> Result<(), GitError> {
+        let failed = |e: std::io::Error| {
+            GitError::InvalidInput(format!("the message could not be kept: {e}"))
+        };
+        let file = self.git_dir().join(TYPED);
+        let Some(of) = self.merge_head().filter(|_| !message.trim().is_empty()) else {
+            return match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
+                _ => Ok(()),
+            };
+        };
+        std::fs::write(file, format!("{of}\n{message}")).map_err(failed)
     }
 
     async fn index_paths(
