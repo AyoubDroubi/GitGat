@@ -577,13 +577,60 @@ fn hold(repo: &TestRepo, path: &str) -> std::fs::File {
         .unwrap()
 }
 
+/// Found before git starts: nothing has moved, and there is nothing to put in
+/// order.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_a_program_holds_stops_a_switch_or_pull_before_it_starts() {
+    let cancel = CancellationToken::new();
+    for path in ["f.txt", "d/gone.txt"] {
+        let repo = with_side_branch();
+        let cli = repo.cli().await;
+        repo.git(&["push", "origin", "side:main"]);
+        let before = repo.git(&["rev-parse", "HEAD"]);
+        let held = hold(&repo, path);
+        for err in [
+            cli.switch("side", &cancel).await.unwrap_err(),
+            cli.pull(&cancel).await.unwrap_err(),
+        ] {
+            assert_eq!(err.kind().as_str(), "files_in_use", "{err}");
+            assert_eq!(left(&err), [(path, FileState::InUse, false)]);
+            assert!(err.to_string().contains("nothing was changed"), "{err}");
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+            assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+            assert!(!cli.git_dir().join("barrage-unfinished").exists());
+        }
+        drop(held);
+        cli.pull(&cancel).await.unwrap();
+    }
+}
+
+/// A program that lets others delete the file, and a file that stays as it is,
+/// stop nothing.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_program_that_is_not_in_the_way_stops_nothing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let repo = with_side_branch();
+    let cli = repo.cli().await;
+    let _other = hold(&repo, "README.md");
+    let _shares = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(7)
+        .open(repo.work.path().join("f.txt"))
+        .unwrap();
+    cli.switch("side", &CancellationToken::new()).await.unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn switch_reports_files_it_could_not_replace() {
     let cancel = CancellationToken::new();
     for (path, names) in [("f.txt", "`f.txt`"), ("d/gone.txt", "`d/gone.txt`")] {
         let repo = with_side_branch();
-        let cli = repo.cli().await;
+        let cli = repo.cli().await.without_look_at_open_files();
         let held = hold(&repo, path);
         let err = cli.switch("side", &cancel).await.unwrap_err();
         drop(held);
@@ -647,7 +694,7 @@ async fn pull_reports_files_it_could_not_replace_and_what_it_left() {
     let cancel = CancellationToken::new();
     // git stops at a file it cannot replace: the branch stays, some files moved.
     let repo = with_side_branch();
-    let cli = repo.cli().await;
+    let cli = repo.cli().await.without_look_at_open_files();
     repo.git(&["push", "origin", "side:main"]);
     let before = repo.git(&["rev-parse", "HEAD"]);
     let held = hold(&repo, "f.txt");
@@ -668,7 +715,7 @@ async fn pull_reports_files_it_could_not_replace_and_what_it_left() {
 
     // git finishes although a deleted file stayed: the branch did move.
     let repo = with_side_branch();
-    let cli = repo.cli().await;
+    let cli = repo.cli().await.without_look_at_open_files();
     repo.git(&["push", "origin", "side:main"]);
     let held = hold(&repo, "d/gone.txt");
     let err = cli.pull(&cancel).await.unwrap_err();
@@ -1166,7 +1213,7 @@ async fn a_failed_filter_is_reported_with_the_files_it_left() {
 async fn after_a_switch_with_a_held_file_nobody_is_told_to_commit_it() {
     let repo = with_side_branch();
     let cancel = CancellationToken::new();
-    let cli = repo.cli().await;
+    let cli = repo.cli().await.without_look_at_open_files();
     let held = hold(&repo, "f.txt");
     let err = cli.switch("side", &cancel).await.unwrap_err();
     drop(held);

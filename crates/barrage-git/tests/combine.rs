@@ -330,6 +330,7 @@ async fn a_file_that_is_open_elsewhere_is_named() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let (repo, cli) = diverged("mine.txt", "base.txt").await;
     let plan = look(&cli).await;
+    let before = picture(&repo);
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -342,8 +343,8 @@ async fn a_file_that_is_open_elsewhere_is_named() {
     drop(held);
     assert_eq!(error.kind().as_str(), "files_in_use", "{error}");
     assert!(error.to_string().contains("`base.txt`"), "{error}");
-    assert!(error.to_string().contains("did not move"), "{error}");
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), plan.ours);
+    assert!(error.to_string().contains("nothing was changed"), "{error}");
+    assert_eq!(picture(&repo), before);
     // Closed: it goes through.
     let plan = look(&cli).await;
     cli.combine(&plan.ours, &plan.theirs, &CancellationToken::new())

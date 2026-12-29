@@ -4,7 +4,10 @@
 //! Windows). `switch` then still succeeds, with the old content in place, and
 //! a fast-forward stops half way. Only stderr tells.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::Path,
+};
 
 use barrage_core::{ChangeKind, FileChange};
 use barrage_process::{CommandSpec, run};
@@ -61,6 +64,28 @@ pub(crate) fn blocked_files(stderr: &str) -> Vec<String> {
         }
     }
     files
+}
+
+/// Whether another program has the file open in a way that keeps git from
+/// replacing it.
+#[cfg(windows)]
+fn is_held(file: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 7;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const SHARING_VIOLATION: i32 = 32;
+    std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(SHARE_ALL)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(file)
+        .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+}
+
+#[cfg(not(windows))]
+fn is_held(_: &Path) -> bool {
+    false
 }
 
 /// What a message says about the files an operation left, by what is certain.
@@ -125,6 +150,10 @@ impl GitCli {
         let mut record = self.load_record();
         // git would refuse as well, but the record has to stay.
         self.refuse_lock_left(&record)?;
+        if let Some(to) = update.to {
+            self.refuse_open_files(&from, to, update.before, cancel)
+                .await?;
+        }
         let earlier = record.files.clone();
         update.operation.clone_into(&mut record.operation);
         record.running = update.to.map(|to| (from.clone(), to.to_owned()));
@@ -235,6 +264,56 @@ impl GitCli {
             }
         }
         Err(GitError::about(kind, message, files))
+    }
+
+    /// Fails while another program holds a file that differs between `from` and
+    /// `to`: found by git itself, it stops half way. What is changed here
+    /// already, `before`, git refuses by itself, with a better reason.
+    pub(crate) async fn refuse_open_files(
+        &self,
+        from: &str,
+        to: &str,
+        before: &[FileChange],
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        if !self.finds_open_files {
+            return Ok(());
+        }
+        // Only a help: without the list, git says it later.
+        let Ok(between) = self.versions_between(from, to, cancel).await else {
+            return Ok(());
+        };
+        let changed: HashSet<&str> = before.iter().map(|c| c.path.as_str()).collect();
+        let mut paths: Vec<String> = between
+            .into_iter()
+            .filter(|(path, v)| v.previous != ABSENT && !changed.contains(path.as_str()))
+            .map(|(path, _)| path)
+            .collect();
+        paths.sort_unstable();
+        let (root, stop) = (self.root().to_owned(), cancel.clone());
+        let held = tokio::task::spawn_blocking(move || {
+            paths.retain(|path| !stop.is_cancelled() && is_held(&root.join(path)));
+            paths
+        })
+        .await
+        .unwrap_or_default();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "nothing was changed. git could not replace or remove {}, probably open in another program.",
+            name_files(&held)
+        );
+        let files = held
+            .into_iter()
+            .map(|path| AffectedFile {
+                path,
+                state: FileState::InUse,
+                is_new: false,
+                staged: false,
+            })
+            .collect();
+        Err(GitError::about(GitErrorKind::FilesInUse, message, files))
     }
 
     /// The changes that are here now and were not `before`, as far as they

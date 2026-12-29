@@ -168,6 +168,8 @@ pub struct GitCli {
     pub(crate) read_limit: Duration,
     /// See [`WORK_LIMIT`].
     pub(crate) work_limit: Duration,
+    /// Before a switch or pull, not only by its failure.
+    pub(crate) finds_open_files: bool,
 }
 
 /// Parses `git version 2.53.0.windows.1` / `git version 2.45.0` into
@@ -287,6 +289,7 @@ impl GitCli {
             env: Vec::new(),
             read_limit: READ_LIMIT,
             work_limit: WORK_LIMIT,
+            finds_open_files: true,
         })
     }
 
@@ -332,6 +335,15 @@ impl GitCli {
     pub fn with_limits(mut self, read: Duration, work: Duration) -> Self {
         self.read_limit = read;
         self.work_limit = work;
+        self
+    }
+
+    /// As when a program opens a file only after Barrage looked: git finds it
+    /// half way then.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn without_look_at_open_files(mut self) -> Self {
+        self.finds_open_files = false;
         self
     }
 
@@ -1184,6 +1196,11 @@ impl GitCli {
                     None => None,
                 }
             };
+            if let (OpenWork::Aside, Some(to)) = (open, &to) {
+                // Before the work is put aside: that replaces files too.
+                let from = self.head_or_empty(cancel).await?;
+                self.refuse_open_files(&from, to, &[], cancel).await?;
+            }
             let aside = match open {
                 OpenWork::Aside => self.set_aside(&before, cancel).await?,
                 OpenWork::Refuse | OpenWork::Bring => None,
