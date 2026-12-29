@@ -17,7 +17,7 @@ use crate::{
 const LARGEST_POINTER: u64 = 1024;
 
 /// Whether git-lfs says that the server lacks a file. The others arrive then.
-fn is_not_on_the_server(stderr: &str) -> bool {
+pub(crate) fn is_not_on_the_server(stderr: &str) -> bool {
     let has_text = ["does not exist on the server", "remote missing object"]
         .iter()
         .any(|text| stderr.contains(text));

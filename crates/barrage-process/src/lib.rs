@@ -15,6 +15,7 @@ mod supervisor;
 
 use std::{
     ffi::{OsStr, OsString},
+    fs::File,
     io,
     path::PathBuf,
     process::Stdio,
@@ -97,6 +98,8 @@ pub struct CommandSpec {
     pub env: Vec<(OsString, OsString)>,
     /// Bytes written to the child's stdin. `None` means stdin is null.
     pub stdin: Option<Vec<u8>>,
+    /// See [`CommandSpec::stdout_file`].
+    pub stdout_file: Option<PathBuf>,
     pub timeout: Duration,
     /// See [`CommandSpec::stop_with_parent`].
     pub stop_with_parent: bool,
@@ -114,6 +117,7 @@ impl CommandSpec {
             cwd: cwd.into(),
             env: Vec::new(),
             stdin: None,
+            stdout_file: None,
             timeout: DEFAULT_TIMEOUT,
             stop_with_parent: false,
             on_progress: None,
@@ -148,6 +152,16 @@ impl CommandSpec {
     #[must_use]
     pub fn stdin(mut self, bytes: Vec<u8>) -> Self {
         self.stdin = Some(bytes);
+        self
+    }
+
+    /// The output goes into this new file, whatever its size, and
+    /// [`Output::stdout`] stays empty. One that exists is not overwritten.
+    /// Not together with [`CommandSpec::stop_with_parent`]: the program that
+    /// watches needs the output.
+    #[must_use]
+    pub fn stdout_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.stdout_file = Some(file.into());
         self
     }
 
@@ -310,7 +324,27 @@ fn supervisor_of(spec: &CommandSpec) -> Option<Supervision> {
     None
 }
 
-fn build_command(spec: &CommandSpec, supervisor: Option<&Supervision>) -> CommandWrap {
+/// The file for the output, if there is to be one.
+fn output_file(spec: &CommandSpec) -> Result<Option<File>, ProcessError> {
+    let Some(path) = &spec.stdout_file else {
+        return Ok(None);
+    };
+    let file = if spec.stop_with_parent {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    } else {
+        File::create_new(path)
+    };
+    file.map(Some).map_err(|source| ProcessError::Io {
+        what: format!("creating `{}`", path.display()),
+        source,
+    })
+}
+
+fn build_command(
+    spec: &CommandSpec,
+    supervisor: Option<&Supervision>,
+    out: Option<File>,
+) -> CommandWrap {
     let supervised = supervisor
         .map(|s| s.arguments(&spec.program, &spec.args, spec.stdin.as_ref().map(Vec::len)));
     let program = supervisor.map_or(&spec.program, |s| &s.program);
@@ -323,7 +357,7 @@ fn build_command(spec: &CommandSpec, supervisor: Option<&Supervision>) -> Comman
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped())
+            .stdout(out.map_or_else(Stdio::piped, Stdio::from))
             .stderr(Stdio::piped());
         // Removed first, so an explicit `spec.env` entry below still wins.
         for (key, _) in std::env::vars_os() {
@@ -531,7 +565,8 @@ pub async fn run(
 ) -> Result<Output, ProcessError> {
     // It takes the end of its stdin for the end of this process.
     let supervisor = supervisor_of(&spec);
-    let child = build_command(&spec, supervisor.as_ref())
+    let out = output_file(&spec)?;
+    let child = build_command(&spec, supervisor.as_ref(), out)
         .spawn()
         .map_err(|source| ProcessError::Spawn {
             program: spec.program.display().to_string(),

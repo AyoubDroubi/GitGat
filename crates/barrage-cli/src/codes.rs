@@ -94,7 +94,7 @@ impl Code {
                 | RejectedNonFastForward
                 | AttributesOverridden,
             ) => REFUSED,
-            Code::RemoteTimeout | Code::Git(RemoteUnavailable) => NETWORK,
+            Code::RemoteTimeout | Code::Git(RemoteUnavailable | LfsDownload) => NETWORK,
             _ => FAILED,
         }
     }
@@ -140,6 +140,13 @@ impl Code {
                 }
                 LfsNotSetUp => {
                     "Install Git LFS if it is missing, run `git lfs install --local` in the repository, then run the same command again. Never work around it: the files would stay in the history for everyone, or never reach the others."
+                }
+                LfsNotOnServer => {
+                    "Nobody sent this version, or the server dropped it. Ask the person who made the commit to push it again with `git lfs push --all origin`."
+                }
+                LfsDownload => "Check the network, then run the same command again.",
+                TempWrite => {
+                    "Check the free space on the drive of the repository, and whether its `.git` folder can be written."
                 }
                 DirtyWorktree => {
                     "Look at each changed file. Commit only what is your own work; ask a person about the rest."

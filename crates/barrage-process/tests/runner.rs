@@ -27,6 +27,41 @@ async fn runs_git_version() {
 }
 
 #[tokio::test]
+async fn output_goes_into_a_new_file_and_never_over_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("out");
+    let size = 20_000_000;
+    let spec = CommandSpec::new(helper(), cwd())
+        .args(["flood", &size.to_string(), "0"])
+        .stdout_file(&file);
+    let cancel = CancellationToken::new();
+    let out = run(spec.clone(), &cancel).await.unwrap();
+    assert_eq!((out.code, out.stdout.len()), (0, 0));
+    let written = std::fs::read(&file).unwrap();
+    assert_eq!(written.len(), size);
+    assert!(
+        written
+            .iter()
+            .enumerate()
+            .all(|(i, b)| usize::from(*b) == i % 251)
+    );
+
+    std::fs::write(&file, "somebody's").unwrap();
+    let again = run(spec.clone(), &cancel).await;
+    assert!(matches!(again, Err(ProcessError::Io { .. })), "{again:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"somebody's");
+
+    // The program that watches would write its own words into the file.
+    let other = dir.path().join("watched");
+    let watched = run(spec.stdout_file(&other).stop_with_parent(), &cancel).await;
+    assert!(
+        matches!(watched, Err(ProcessError::Io { .. })),
+        "{watched:?}"
+    );
+    assert!(!other.exists());
+}
+
+#[tokio::test]
 async fn sets_prompt_free_environment() {
     for (name, expected) in [
         ("GIT_TERMINAL_PROMPT", "0"),

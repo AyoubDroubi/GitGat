@@ -90,7 +90,7 @@ fn kind_of(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// The id of the file that a pointer stands for.
-fn id_in_pointer(text: &[u8]) -> Option<&str> {
+pub(crate) fn id_in_pointer(text: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(text).ok()?;
     let id = text.lines().find_map(|l| l.strip_prefix("oid sha256:"))?;
     (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
@@ -166,7 +166,7 @@ impl GitCli {
     }
 
     /// Where Git LFS keeps what it downloaded.
-    async fn lfs_folder(&self, cancel: &CancellationToken) -> Result<PathBuf, GitError> {
+    pub(crate) async fn lfs_folder(&self, cancel: &CancellationToken) -> Result<PathBuf, GitError> {
         let spec = self
             .command()
             .args(["config", "--type=path", "--get", "lfs.storage"]);

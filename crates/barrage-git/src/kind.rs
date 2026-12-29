@@ -58,6 +58,12 @@ kinds! {
     NestedRepository => "nested_repository",
     /// Files belong in Git LFS, but git has no filter for it.
     LfsNotSetUp => "lfs_not_set_up",
+    /// The server of Git LFS has no such file.
+    LfsNotOnServer => "lfs_not_on_server",
+    /// Git LFS did not bring the file, and it may work another time.
+    LfsDownload => "lfs_download",
+    /// A copy beside the repository could not be written.
+    TempWrite => "temp_write",
     InvalidRefName => "invalid_ref_name",
     InvalidInput => "invalid_input",
     BranchNotFound => "branch_not_found",

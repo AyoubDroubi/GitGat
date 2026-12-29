@@ -80,7 +80,7 @@ fn parse_name_status(bytes: &[u8], limit: usize) -> (Vec<CommitFile>, bool) {
 impl GitCli {
     /// First parent of commit `oid`; `None` for a root commit. A missing
     /// commit is a process error from git.
-    async fn first_parent(
+    pub(crate) async fn first_parent(
         &self,
         oid: &str,
         cancel: &CancellationToken,
