@@ -87,6 +87,7 @@ async fn only_what_is_kept_can_be_brought_back() {
 /// with an error, and what it deleted is gone all the same.
 async fn stopped_after_it_was_done<T: std::fmt::Debug>(
     repo: &TestRepo,
+    what: &str,
     work: impl AsyncFnOnce(&CancellationToken) -> Result<T, barrage_git::GitError>,
 ) {
     let mark = repo.work.path().join(".git/barrage-test-done");
@@ -103,14 +104,21 @@ async fn stopped_after_it_was_done<T: std::fmt::Debug>(
         std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let cancel = CancellationToken::new();
-    let stop = async {
+    let seen = async {
         while !mark.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        cancel.cancel();
     };
-    let (done, ()) = tokio::join!(work(&cancel), stop);
-    done.unwrap_err();
+    let mut work = std::pin::pin!(work(&cancel));
+    tokio::select! {
+        done = &mut work => panic!("{what} ended before the hook ran: {done:?}"),
+        () = seen => {}
+        () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+            panic!("{what}: the hook did not run within a minute")
+        }
+    }
+    cancel.cancel();
+    work.await.unwrap_err();
     std::fs::remove_file(repo.work.path().join(name)).unwrap();
     std::fs::remove_file(mark).unwrap();
 }
@@ -127,11 +135,20 @@ async fn what_a_stopped_deletion_took_is_still_kept() {
     let cli = repo.cli().await;
     let cancel = CancellationToken::new();
 
-    stopped_after_it_was_done(&repo, async |c| cli.delete_tag("v1", c).await).await;
-    stopped_after_it_was_done(&repo, async |c| cli.delete_branch("old", c).await).await;
+    stopped_after_it_was_done(&repo, "delete_tag", async |c| cli.delete_tag("v1", c).await).await;
+    stopped_after_it_was_done(&repo, "delete_branch", async |c| {
+        cli.delete_branch("old", c).await
+    })
+    .await;
     let older = ["older".to_owned()];
-    stopped_after_it_was_done(&repo, async |c| cli.delete_merged(&older, c).await).await;
-    stopped_after_it_was_done(&repo, async |c| cli.undo_commit(&last, c).await).await;
+    stopped_after_it_was_done(&repo, "delete_merged", async |c| {
+        cli.delete_merged(&older, c).await
+    })
+    .await;
+    stopped_after_it_was_done(&repo, "undo_commit", async |c| {
+        cli.undo_commit(&last, c).await
+    })
+    .await;
 
     assert_eq!(repo.git(&["tag"]), "");
     assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), base);
