@@ -26,7 +26,7 @@ const COMMITS: &str = "--max-count=5000";
 /// Work on another branch that is older is taken for abandoned.
 const SINCE: &str = "--since=30.days";
 
-/// Each path of `git log`, with the first commit that names it.
+/// Each path of `git log` once for a branch, with the first commit that names it.
 fn parse(text: &[u8], is_default: bool) -> Vec<Elsewhere> {
     let mut found: Vec<Elsewhere> = Vec::new();
     let mut seen = HashSet::new();
@@ -50,7 +50,7 @@ fn parse(text: &[u8], is_default: bool) -> Vec<Elsewhere> {
         let path = part.trim_start_matches('\n');
         if let Some(commit) = &commit
             && !path.is_empty()
-            && seen.insert(path.to_owned())
+            && seen.insert((path.to_owned(), commit.branch.clone()))
         {
             found.push(Elsewhere {
                 path: path.to_owned(),
@@ -128,13 +128,60 @@ impl GitCli {
             if !own.is_empty() {
                 tips.push(format!("^{own}"));
             }
-            for file in parse(&self.log_of(&tips, &[SINCE], cancel).await?, false) {
+            let others = parse(&self.log_of(&tips, &[SINCE], cancel).await?, false);
+            for file in self.not_here(others, cancel).await? {
                 found.entry(file.path.clone()).or_insert(file);
             }
         }
         let mut found: Vec<Elsewhere> = found.into_values().collect();
         found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
+    }
+
+    /// Those whose content the checked-out commit does not hold. It has it, for
+    /// example, after a squash merge, which leaves the old branch as it was.
+    async fn not_here(
+        &self,
+        files: Vec<Elsewhere>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Elsewhere>, GitError> {
+        // Others cannot be asked for by name, and stay.
+        let can_ask = |file: &Elsewhere| !file.path.contains(['\n', '\u{fffd}']);
+        let names: String = files
+            .iter()
+            .filter(|file| can_ask(file))
+            .map(|file| format!("{}:{path}\nHEAD:{path}\n", file.commit, path = file.path))
+            .collect();
+        if names.is_empty() {
+            return Ok(files);
+        }
+        let spec = self
+            .command()
+            .args(["cat-file", "--batch-check=%(objectname)"])
+            .stdin(names.into_bytes())
+            .timeout(self.read_limit);
+        let out = self.run_ok(spec, "git cat-file", cancel).await?;
+        if out.truncated {
+            return Err(GitError::Parse("truncated git cat-file output".to_owned()));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // A file that is on neither side is the same there: deleted.
+        let mut ids = text
+            .lines()
+            .map(|line| (!line.ends_with(" missing")).then_some(line));
+        let mut left = Vec::new();
+        for file in files {
+            let is_same = can_ask(&file) && {
+                let (Some(there), Some(here)) = (ids.next(), ids.next()) else {
+                    return Err(GitError::Parse("git cat-file said too little".to_owned()));
+                };
+                there == here
+            };
+            if !is_same {
+                left.push(file);
+            }
+        }
+        Ok(left)
     }
 
     async fn log_of(

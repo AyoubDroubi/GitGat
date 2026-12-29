@@ -75,6 +75,20 @@ async fn work_on_another_branch_is_named_but_main_goes_first() {
 }
 
 #[tokio::test]
+async fn work_that_came_here_in_another_commit_is_not_named() {
+    let repo = start();
+    let mate = repo.clone_second();
+    push(&mate, &["Door.uasset", "Hero.uasset"], "feature/archer");
+    repo.git(&["fetch", "-q"]);
+    assert_eq!(found(&repo).await.len(), 2);
+    // As a squash merge does it. The branch stays on the server.
+    repo.write("Hero.uasset", b"by a teammate on feature/archer");
+    repo.git(&["commit", "-q", "-am", "squashed"]);
+    let door = ("Door.uasset".to_owned(), "feature/archer".to_owned(), false);
+    assert_eq!(found(&repo).await, [door]);
+}
+
+#[tokio::test]
 async fn old_work_on_another_branch_is_left_out() {
     let repo = start();
     repo.git(&["switch", "-q", "-c", "old"]);
