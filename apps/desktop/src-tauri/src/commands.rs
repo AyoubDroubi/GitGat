@@ -1190,13 +1190,21 @@ pub async fn add_engine_folder(
     compare::add_folder(&state, &folder).await
 }
 
+#[tauri::command]
+pub async fn remove_engine_folder(
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<Vec<EngineView>, ApiError> {
+    compare::remove_folder(&state, &folder).await
+}
+
 #[cfg(test)]
 mod tests {
     /// Every command says which repository it is meant for, except those that
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 18] = [
+        const NONE: [&str; 19] = [
             "startable",
             "start_repo",
             "clone_repo",
@@ -1215,6 +1223,7 @@ mod tests {
             "licence_text",
             "unreal_engines",
             "add_engine_folder",
+            "remove_engine_folder",
         ];
         let source = include_str!("commands.rs").replace("\r\n", "\n");
         let mut seen = 0;
@@ -1224,6 +1233,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 137);
+        assert_eq!(seen, 138);
     }
 }

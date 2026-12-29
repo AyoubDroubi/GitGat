@@ -138,6 +138,7 @@ pub fn run() {
             commands::cancel_compare,
             commands::unreal_engines,
             commands::add_engine_folder,
+            commands::remove_engine_folder,
             commands::commit_file_diff,
             commands::load_assets,
             commands::assets_page,

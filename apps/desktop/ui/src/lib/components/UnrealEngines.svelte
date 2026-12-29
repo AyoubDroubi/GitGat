@@ -6,7 +6,8 @@
 
   let engines = $state.raw<Engine[] | null>(null);
   let problem = $state<string | null>(null);
-  let adding = $state(false);
+  let addButton: HTMLButtonElement | undefined = $state();
+  let busy = $state(false);
 
   const text = (e: unknown) => {
     const error = api.toApiError(e);
@@ -20,18 +21,30 @@
       .catch((e) => (problem = text(e)));
   });
 
-  async function add() {
-    if (adding) return;
-    adding = true;
+  /** `change` answers with the new list, or null when nothing was chosen. */
+  async function run(change: () => Promise<Engine[] | null>) {
+    if (busy) return;
+    busy = true;
     problem = null;
     try {
-      const folder = await api.pickFolder("Add engine folder");
-      if (folder) engines = await api.addEngineFolder(folder);
+      engines = (await change()) ?? engines;
     } catch (e) {
       problem = text(e);
     } finally {
-      adding = false;
+      busy = false;
     }
+  }
+
+  const add = () =>
+    run(async () => {
+      const folder = await api.pickFolder("Add engine folder");
+      return folder ? api.addEngineFolder(folder) : null;
+    });
+
+  async function remove(folder: string) {
+    await run(() => api.removeEngineFolder(folder));
+    // The button that had the keyboard is gone.
+    if (!problem) addButton?.focus();
   }
 </script>
 
@@ -43,6 +56,13 @@
         <div class="item">
           <dt>{engine.version}</dt>
           <dd><code><bdi dir="ltr">{engine.folder}</bdi></code></dd>
+          {#if engine.added}
+            <dd class="action">
+              <button type="button" aria-label="Remove {engine.folder}" disabled={busy} onclick={() => remove(engine.folder)}>
+                Remove
+              </button>
+            </dd>
+          {/if}
         </div>
       {/each}
     </dl>
@@ -57,7 +77,7 @@
         <span class="note">Checking…</span>
       {/if}
     </span>
-    <button type="button" onclick={add} disabled={adding}>Add engine folder…</button>
+    <button type="button" bind:this={addButton} onclick={add} disabled={busy}>Add engine folder…</button>
   </div>
   <p class="note">Compare uses the version each project asks for.<br />Saved on this computer only. A repository can't change it.</p>
 </section>
@@ -105,6 +125,10 @@
   dd {
     margin: 0;
     min-width: 0;
+  }
+  .action {
+    flex: none;
+    margin-left: auto;
   }
   code {
     font-family: var(--font-mono);

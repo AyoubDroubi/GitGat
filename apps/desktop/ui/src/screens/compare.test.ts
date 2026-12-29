@@ -94,6 +94,20 @@ describe("Unreal Editor in the settings", () => {
     expect(mockCalls.filter((c) => c.command === "add_engine_folder")).toHaveLength(1);
   });
 
+  it("takes out only a folder that the person added", async () => {
+    mockEngines([
+      { version: "5.7.4", folder: "D:\\UE_5.7", added: false },
+      { version: "5.6.1", folder: "D:\\My UE", added: true },
+    ]);
+    const view = render(Settings);
+    await waitFor(() => expect(view.getByText("5.6.1")).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Remove D:\\UE_5.7" })).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "Remove D:\\My UE" }));
+    await waitFor(() => expect(view.queryByText("5.6.1")).toBeNull());
+    expect(view.getByText("5.7.4")).toBeTruthy();
+    expect(mockCalls.at(-1)).toMatchObject({ command: "remove_engine_folder", args: { folder: "D:\\My UE" } });
+  });
+
   it("refuses a folder without an editor, and keeps the list", async () => {
     const view = render(Settings);
     await waitFor(() => expect(view.getByText("5.7.4")).toBeTruthy());

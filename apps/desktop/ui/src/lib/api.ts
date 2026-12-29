@@ -419,6 +419,7 @@ export const cancelCompare = () => callRepo<null>("cancel_compare");
 export const unrealEngines = () => call<Engine[]>("unreal_engines");
 /** Answers with the new list. */
 export const addEngineFolder = (folder: string) => call<Engine[]>("add_engine_folder", { folder });
+export const removeEngineFolder = (folder: string) => call<Engine[]>("remove_engine_folder", { folder });
 
 // ---- events and dialogs ----------------------------------------------------
 

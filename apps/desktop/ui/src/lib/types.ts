@@ -824,4 +824,6 @@ export interface CompareCheck {
 export interface Engine {
   version: string;
   folder: string;
+  /** The person added it, and can take it out again. */
+  added: boolean;
 }

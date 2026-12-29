@@ -65,6 +65,8 @@ pub struct PreparedView {
 pub struct EngineView {
     pub version: String,
     pub folder: String,
+    /// The person added it, and can take it out again.
+    pub added: bool,
 }
 
 /// One comparison is prepared at a time, and one editor open for a project.
@@ -267,6 +269,7 @@ fn view(sources: &EngineSources) -> Vec<EngineView> {
     let found = sources.installed().into_iter();
     found
         .map(|engine| EngineView {
+            added: sources.added.iter().any(|a| same_path(a, &engine.folder)),
             version: engine.version,
             folder: engine.folder.display().to_string(),
         })
@@ -289,12 +292,30 @@ pub async fn add_folder(state: &AppState, folder: &str) -> Result<Vec<EngineView
         let mut added = added_folders(&state)?;
         if !added.iter().any(|known| same_path(known, &folder)) {
             added.push(folder);
-            let list = serde_json::to_string(&added)
-                .map_err(|e| ApiError::new("non_utf8_path", e.to_string()))?;
-            let store = state.store();
-            let store = store.lock().unwrap_or_else(|p| p.into_inner());
-            store.set_setting(FOLDERS, &list)?;
+            keep_folders(&state, &added)?;
         }
+        Ok(view(&sources(&state)?))
+    })
+    .await
+    .map_err(join_error)?
+}
+
+fn keep_folders(state: &AppState, added: &[PathBuf]) -> Result<(), ApiError> {
+    let list =
+        serde_json::to_string(added).map_err(|e| ApiError::new("non_utf8_path", e.to_string()))?;
+    let store = state.store();
+    let store = store.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(store.set_setting(FOLDERS, &list)?)
+}
+
+/// Takes back [`add_folder`]: a project cannot start what lies there any more,
+/// unless the launcher or the registry names it too. Deletes nothing there.
+pub async fn remove_folder(state: &AppState, folder: &str) -> Result<Vec<EngineView>, ApiError> {
+    let (state, folder) = (state.clone(), PathBuf::from(folder));
+    tokio::task::spawn_blocking(move || {
+        let mut added = added_folders(&state)?;
+        added.retain(|known| !same_path(known, &folder));
+        keep_folders(&state, &added)?;
         Ok(view(&sources(&state)?))
     })
     .await

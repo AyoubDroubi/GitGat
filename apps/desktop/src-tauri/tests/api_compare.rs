@@ -249,7 +249,13 @@ async fn an_added_folder_is_kept_once_and_is_no_setting_of_the_window() {
         let list = open.add_engine().await;
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].version, "5.7.4");
+        assert!(list[0].added);
     }
+    let shown = open.add_engine().await.remove(0).folder;
+    let left = compare::remove_folder(&open.state, &shown).await.unwrap();
+    assert!(left.is_empty());
+    assert!(open.engines.path().is_dir(), "nothing is deleted");
+    open.add_engine().await;
     let key = "unreal_engine_folders";
     let stored = {
         let store = Store::open(&open.repo.home().join("gate.db")).unwrap();

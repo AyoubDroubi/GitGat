@@ -502,7 +502,7 @@ export function resetMock(): void {
 }
 
 const COMPARISON: CompareCheck = { engine: "5.7.4", download: null };
-const ENGINES: Engine[] = [{ version: "5.7.4", folder: "D:\\UE_5.7" }];
+const ENGINES: Engine[] = [{ version: "5.7.4", folder: "D:\\UE_5.7", added: false }];
 let comparison = COMPARISON;
 let engines = ENGINES;
 let editorOpen = false;
@@ -651,6 +651,7 @@ const NO_REPOSITORY = new Set([
   "tool_versions",
   "unreal_engines",
   "add_engine_folder",
+  "remove_engine_folder",
   "get_setting",
   "set_setting",
   "licence_text",
@@ -766,7 +767,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   cancel_compare: () => null,
   unreal_engines: () => engines,
-  add_engine_folder: ({ folder }) => (engines = [...engines, { version: "5.6.1", folder: folder as string }]),
+  add_engine_folder: ({ folder }) => (engines = [...engines, { version: "5.6.1", folder: folder as string, added: true }]),
+  remove_engine_folder: ({ folder }) => (engines = engines.filter((e) => e.folder !== folder)),
   open_repo(args) {
     const path = str(args, "path").replace(/[\\/]+$/, "");
     const r = [...state.repos.values()].find(
