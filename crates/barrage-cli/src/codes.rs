@@ -170,6 +170,9 @@ impl Code {
                 IndexLocked => {
                     "Another Git program is using this repository. Wait and try again. If none is running, a person has to remove the `index.lock` it left behind."
                 }
+                RefLocked => {
+                    "Another Git program is using this repository. Wait and try again. If none is running, a person has to remove the file that the message names."
+                }
                 PathNotFound => {
                     "Paths start at the root of the repository. Copy them from `barrage status`."
                 }

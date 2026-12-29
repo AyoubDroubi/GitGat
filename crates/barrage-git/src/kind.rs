@@ -1,5 +1,7 @@
 //! Stable names for every way a git operation fails, for programs to act on.
 
+use std::path::Path;
+
 use barrage_process::ProcessError;
 
 use crate::GitError;
@@ -42,6 +44,9 @@ kinds! {
     NothingToCommit => "nothing_to_commit",
     IdentityUnknown => "identity_unknown",
     IndexLocked => "index_locked",
+    /// A lock of a branch, a tag or their list is there: another git runs, or
+    /// one that was stopped left it.
+    RefLocked => "ref_locked",
     PathNotFound => "path_not_found",
     /// No commit has this name, or more than one starts like it.
     CommitNotFound => "commit_not_found",
@@ -92,6 +97,23 @@ pub(crate) fn is_too_long(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         (line.starts_with("fatal: ") || line.starts_with("error: "))
             && line.trim_end().ends_with(": Filename too long")
+    })
+}
+
+/// The lock file that kept git from writing a ref, unless it is `index.lock`.
+/// A fetch names only the ref, so the file is looked for in `common_dir`.
+pub(crate) fn left_ref_lock(stderr: &str, common_dir: &Path) -> Option<String> {
+    stderr.lines().find_map(|line| {
+        if let Some((_, rest)) = line.split_once("Unable to create '") {
+            let (file, _) = rest.split_once("': File exists")?;
+            return (file.ends_with(".lock") && !file.ends_with("index.lock"))
+                .then(|| file.to_owned());
+        }
+        let (_, rest) = line.split_once("fetching ref ")?;
+        let (name, _) = rest.split_once(" failed: reference already exists")?;
+        let file = common_dir.join(format!("{name}.lock"));
+        file.exists()
+            .then(|| file.to_string_lossy().replace('\\', "/"))
     })
 }
 
@@ -385,6 +407,31 @@ mod tests {
         for (what, stderr, expected) in table {
             assert_eq!(kind(what, stderr), expected, "{stderr}");
         }
+    }
+
+    #[test]
+    fn the_lock_of_a_ref_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = |stderr: &str| left_ref_lock(stderr, dir.path());
+        assert_eq!(
+            left("error: could not delete reference refs/tags/v1: Unable to create 'C:/r/.git/packed-refs.lock': File exists.\n\nAnother git process seems to be running")
+                .as_deref(),
+            Some("C:/r/.git/packed-refs.lock")
+        );
+        assert_eq!(
+            left("fatal: Unable to create 'C:/r/.git/index.lock': File exists."),
+            None
+        );
+        let fetch = "error: fetching ref refs/remotes/origin/main failed: reference already exists";
+        assert_eq!(left(fetch), None);
+        let refs = dir.path().join("refs/remotes/origin");
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(refs.join("main.lock"), b"").unwrap();
+        assert!(
+            left(fetch)
+                .unwrap()
+                .ends_with("refs/remotes/origin/main.lock")
+        );
     }
 
     #[test]

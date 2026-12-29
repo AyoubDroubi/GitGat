@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AffectedFile, FileState, GitError, GitErrorKind, OpenWork,
     diff::{DEFAULT_MAX_LINES, DIFF_CONFIG, DIFF_PREFIXES, DiffKind, FileDiff, parse_unified},
-    kind::is_too_long,
+    kind::{is_too_long, left_ref_lock},
     porcelain::{Status, parse_status},
     restaged::Entries,
     selection::{Selection, renamed_from},
@@ -460,7 +460,21 @@ impl GitCli {
         what: &str,
         cancel: &CancellationToken,
     ) -> Result<Output, GitError> {
-        Ok(run(spec, cancel).await?.ensure_success(what)?)
+        let failed = match run(spec, cancel).await?.ensure_success(what) {
+            Ok(out) => return Ok(out),
+            Err(e) => e,
+        };
+        if let ProcessError::Failed { stderr, .. } = &failed
+            && let Some(file) = left_ref_lock(stderr, &self.common_dir)
+        {
+            return Err(GitError::specific(
+                GitErrorKind::RefLocked,
+                format!(
+                    "git can't change its branches and tags while the file `{file}` is there. If no other Git program is running, one that was stopped left it: delete that file, then try again."
+                ),
+            ));
+        }
+        Err(failed.into())
     }
 
     /// Runs an index- or worktree-writing operation. A timeout, a

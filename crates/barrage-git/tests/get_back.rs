@@ -145,3 +145,16 @@ async fn what_a_stopped_deletion_took_is_still_kept() {
     assert_eq!(of(|k| k.branch.as_ref()), ["old", "older"]);
     assert!(kept.iter().any(|k| k.commit == last));
 }
+
+#[tokio::test]
+async fn a_lock_that_git_left_is_named() {
+    let repo = TestRepo::new();
+    commit(&repo, "base");
+    repo.git(&["tag", "v1"]);
+    repo.write(".git/packed-refs.lock", b"");
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+    let error = cli.delete_tag("v1", &cancel).await.unwrap_err();
+    assert_eq!(error.kind().as_str(), "ref_locked");
+    assert!(error.to_string().contains("packed-refs.lock"), "{error}");
+}
