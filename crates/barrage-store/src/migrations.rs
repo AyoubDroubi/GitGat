@@ -68,6 +68,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         summary     TEXT NOT NULL,
         description TEXT NOT NULL
      );",
+    // v4: the locks taken in this clone. The lock service knows the person, not
+    // the computer.
+    "CREATE TABLE own_grant (
+        repo_root  TEXT NOT NULL,
+        lock_id    TEXT NOT NULL,
+        taken_with TEXT NOT NULL,
+        PRIMARY KEY (repo_root, lock_id)
+     );",
 ];
 
 use crate::StoreError;

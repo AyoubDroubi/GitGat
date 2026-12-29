@@ -65,6 +65,20 @@ pub struct KeeperLink {
     pub repo_id: Option<String>,
 }
 
+/// The program that took a lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakenWith {
+    Gate,
+    Cli,
+}
+
+/// A lock that was taken in this clone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnGrant {
+    pub lock_id: String,
+    pub taken_with: TakenWith,
+}
+
 /// A commit message that is being written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypedMessage {
@@ -391,6 +405,7 @@ impl Store {
         {
             forget_locks(&tx, before.repo_id.as_deref())?;
             forget_locks(&tx, link.repo_id.as_deref())?;
+            forget_own_grants(&tx, root)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO keeper_link (repo_root, address, repo_id)
@@ -408,6 +423,7 @@ impl Store {
         };
         let tx = self.conn.unchecked_transaction()?;
         forget_locks(&tx, link.repo_id.as_deref())?;
+        forget_own_grants(&tx, root)?;
         tx.execute(
             "DELETE FROM keeper_link WHERE repo_root = ?1",
             [utf8(root)?],
@@ -415,6 +431,58 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
+
+    /// The locks taken in the clone at `root`, also those that ended since.
+    pub fn own_grants(&self, root: &Path) -> Result<Vec<OwnGrant>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT lock_id, taken_with FROM own_grant WHERE repo_root = ?1 ORDER BY lock_id",
+        )?;
+        let rows = stmt.query_map([utf8(root)?], |r| {
+            Ok(OwnGrant {
+                lock_id: r.get(0)?,
+                // Anything unknown gets the more careful treatment.
+                taken_with: match r.get::<_, String>(1)?.as_str() {
+                    "cli" => TakenWith::Cli,
+                    _ => TakenWith::Gate,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn add_own_grants(&self, root: &Path, grants: &[OwnGrant]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for grant in grants {
+            let taken_with = match grant.taken_with {
+                TakenWith::Gate => "gate",
+                TakenWith::Cli => "cli",
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO own_grant (repo_root, lock_id, taken_with)
+                 VALUES (?1, ?2, ?3)",
+                params![utf8(root)?, grant.lock_id, taken_with],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_own_grants(&self, root: &Path, ids: &[&str]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                "DELETE FROM own_grant WHERE repo_root = ?1 AND lock_id = ?2",
+                params![utf8(root)?, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn forget_own_grants(conn: &Connection, root: &Path) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM own_grant WHERE repo_root = ?1", [utf8(root)?])?;
+    Ok(())
 }
 
 fn forget_locks(conn: &Connection, repo_id: Option<&str>) -> Result<(), StoreError> {

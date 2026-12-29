@@ -29,12 +29,12 @@ fn migrations_set_user_version_and_do_not_rerun() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("g.db");
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 3);
+    assert_eq!(version(&s), 4);
     s.set_setting("k", "v").unwrap();
     drop(s);
     // Reopen: a re-run of `CREATE TABLE` would fail; data must survive.
     let s = Store::open(&db).unwrap();
-    assert_eq!(version(&s), 3);
+    assert_eq!(version(&s), 4);
     assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
 }
 
@@ -294,7 +294,7 @@ fn a_copy_that_cannot_be_written_does_not_stop_the_start() {
     std::fs::create_dir(backup_path(&db, 1)).unwrap();
     std::fs::write(backup_path(&db, 1).join("x"), b"").unwrap();
     let store = Store::open(&db).unwrap();
-    assert_eq!(version(&store), 3);
+    assert_eq!(version(&store), 4);
     assert!(store.backup_error().is_some());
     // The next start migrates nothing, so it has nothing to say.
     drop(store);
@@ -315,7 +315,7 @@ fn two_programs_can_open_an_old_database_at_once() {
             };
             let opened: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
             for store in opened {
-                assert_eq!(store.join().unwrap().unwrap(), 3);
+                assert_eq!(store.join().unwrap().unwrap(), 4);
             }
         });
         let old = Connection::open(backup_path(&db, 1)).unwrap();
@@ -341,6 +341,41 @@ fn a_repository_is_linked_to_one_keeper() {
     assert!(s.remove_keeper_link(game).unwrap());
     assert!(!s.remove_keeper_link(game).unwrap());
     assert_eq!(s.keeper_link(game).unwrap(), None);
+}
+
+#[test]
+fn each_clone_remembers_the_locks_it_took() {
+    let s = Store::open_in_memory().unwrap();
+    let (game, other) = (Path::new("C:/game"), Path::new("C:/other"));
+    let grant = |lock_id: &str, taken_with| OwnGrant {
+        lock_id: lock_id.into(),
+        taken_with,
+    };
+    let (one, two) = (
+        grant("0001", TakenWith::Gate),
+        grant("0002", TakenWith::Cli),
+    );
+    s.add_own_grants(game, &[one.clone(), two.clone()]).unwrap();
+    s.add_own_grants(game, &[one.clone()]).unwrap();
+    assert_eq!(s.own_grants(game).unwrap(), [one.clone(), two.clone()]);
+    assert_eq!(s.own_grants(other).unwrap(), []);
+    s.remove_own_grants(other, &["0001"]).unwrap();
+    s.remove_own_grants(game, &["0001", "0003"]).unwrap();
+    assert_eq!(s.own_grants(game).unwrap(), [two]);
+
+    // Another Keeper gave none of them.
+    let link = |address: &str| KeeperLink {
+        address: address.into(),
+        repo_id: Some("0001".into()),
+    };
+    s.set_keeper_link(game, &link("https://one.example.com"))
+        .unwrap();
+    s.set_keeper_link(game, &link("https://two.example.com"))
+        .unwrap();
+    assert_eq!(s.own_grants(game).unwrap(), []);
+    s.add_own_grants(game, &[one]).unwrap();
+    s.remove_keeper_link(game).unwrap();
+    assert_eq!(s.own_grants(game).unwrap(), []);
 }
 
 /// Another Keeper has other locks, also for the same repository.
