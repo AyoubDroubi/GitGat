@@ -69,6 +69,41 @@ pub enum Command {
         #[arg(long, value_name = "COMMIT", conflicts_with = "staged")]
         commit: Option<String>,
     },
+    /// List the locked files and who holds them
+    #[command(hide = true)]
+    Locks {
+        /// Only your own, also those taken on another computer
+        #[arg(long)]
+        mine: bool,
+        /// Only below this folder
+        #[arg(long, value_name = "PATH")]
+        folder: Option<String>,
+        #[command(flatten)]
+        list: Limit<1000>,
+    },
+    /// Lock files, so that nobody else changes them meanwhile. All of them or none
+    #[command(hide = true)]
+    Lock {
+        /// Paths from the root of the repository
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// What you are doing with them, for the others
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Give back locks that were taken in this folder. All of them or none
+    #[command(hide = true)]
+    Unlock {
+        /// Paths from the root of the repository
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Also those that were taken in the window of Barrage Gate
+        #[arg(long)]
+        taken_in_gate: bool,
+        /// Although your changes are not on the default branch yet
+        #[arg(long)]
+        before_merge: bool,
+    },
     /// List commits of the current branch, newest first
     Log {
         /// Leave out this many of the newest commits
@@ -378,8 +413,8 @@ impl Access {
             | "branch create" | "branch delete" | "tag create" | "files create" | "skill" => {
                 Access::Local
             }
-            "compare" | "fetch" | "pull" | "combine" | "push" | "tag push" | "tag delete"
-            | "doctor" => Access::Network,
+            "compare" | "locks" | "lock" | "unlock" | "fetch" | "pull" | "combine" | "push"
+            | "tag push" | "tag delete" | "doctor" => Access::Network,
             _ => return None,
         })
     }

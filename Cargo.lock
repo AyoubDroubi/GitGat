@@ -174,10 +174,13 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "barrage-cli"
 version = "0.1.4"
 dependencies = [
+ "async-trait",
  "barrage-core",
  "barrage-git",
  "barrage-lfs",
+ "barrage-locks",
  "barrage-process",
+ "barrage-store",
  "barrage-unreal",
  "chrono",
  "clap",
@@ -186,6 +189,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

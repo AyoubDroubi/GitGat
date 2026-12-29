@@ -23,7 +23,7 @@ use crate::{
     compare::compare,
     describe::describe,
     doctor::doctor,
-    files,
+    files, locks,
     output::{Reply, clean, note, reply},
     skill::skill,
 };
@@ -53,6 +53,23 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
                 Some(commit) => commit_diff(&repo, &path, &commit, list.limit).await,
                 None => diff(&repo, &path, staged, list.limit).await,
             }
+        }
+        Command::Locks { mine, folder, list } => {
+            locks::locks(&open(&[]).await?, mine, folder, list.count()).await
+        }
+        Command::Lock { paths, note } => {
+            locks::lock(&open(&[Network]).await?, &paths, note.as_deref()).await
+        }
+        Command::Unlock {
+            paths,
+            taken_in_gate,
+            before_merge,
+        } => {
+            let allowed = locks::Allowed {
+                taken_in_gate,
+                before_merge,
+            };
+            locks::unlock(&open(&[Network]).await?, &paths, allowed).await
         }
         Command::Compare {
             path,

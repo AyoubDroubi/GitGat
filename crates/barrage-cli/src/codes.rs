@@ -33,6 +33,18 @@ pub enum Code {
     EngineNotFound,
     EngineNotTrusted,
     EditorNotStarted,
+    NotLinked,
+    SignInNeeded,
+    Locked,
+    LockElsewhere,
+    TakenInGate,
+    UnmergedWork,
+    OldCopy,
+    NotProtected,
+    LocksChanged,
+    LockRefused,
+    LocksUnavailable,
+    OutcomeUnknown,
     Io,
     Internal,
 }
@@ -64,6 +76,18 @@ impl Code {
                 Code::EngineNotFound,
                 Code::EngineNotTrusted,
                 Code::EditorNotStarted,
+                Code::NotLinked,
+                Code::SignInNeeded,
+                Code::Locked,
+                Code::LockElsewhere,
+                Code::TakenInGate,
+                Code::UnmergedWork,
+                Code::OldCopy,
+                Code::NotProtected,
+                Code::LocksChanged,
+                Code::LockRefused,
+                Code::LocksUnavailable,
+                Code::OutcomeUnknown,
                 Code::Io,
                 Code::Internal,
             ])
@@ -85,9 +109,41 @@ impl Code {
             Code::EngineNotFound => "engine_not_found",
             Code::EngineNotTrusted => "engine_not_trusted",
             Code::EditorNotStarted => "editor_not_started",
+            Code::NotLinked => "not_linked",
+            Code::SignInNeeded => "sign_in_needed",
+            Code::Locked => "locked",
+            Code::LockElsewhere => "lock_elsewhere",
+            Code::TakenInGate => "taken_in_gate",
+            Code::UnmergedWork => "unmerged_work",
+            Code::OldCopy => "old_copy",
+            Code::NotProtected => "not_protected",
+            Code::LocksChanged => "locks_changed",
+            Code::LockRefused => "lock_refused",
+            Code::LocksUnavailable => "locks_unavailable",
+            Code::OutcomeUnknown => "outcome_unknown",
             Code::Io => "io",
             Code::Internal => "internal",
         }
+    }
+
+    /// Only the lock commands report it, which `describe` leaves out as long as
+    /// they work for nobody.
+    pub fn is_hidden(self) -> bool {
+        matches!(
+            self,
+            Code::NotLinked
+                | Code::SignInNeeded
+                | Code::Locked
+                | Code::LockElsewhere
+                | Code::TakenInGate
+                | Code::UnmergedWork
+                | Code::OldCopy
+                | Code::NotProtected
+                | Code::LocksChanged
+                | Code::LockRefused
+                | Code::LocksUnavailable
+                | Code::OutcomeUnknown
+        )
     }
 
     pub fn exit(self) -> u8 {
@@ -97,6 +153,11 @@ impl Code {
             Code::Busy
             | Code::LeftOverStaged
             | Code::AlreadyExists
+            | Code::Locked
+            | Code::LockElsewhere
+            | Code::TakenInGate
+            | Code::UnmergedWork
+            | Code::OldCopy
             | Code::Git(
                 DirtyWorktree
                 | WouldOverwrite
@@ -113,7 +174,10 @@ impl Code {
                 | RejectedNonFastForward
                 | AttributesOverridden,
             ) => REFUSED,
-            Code::RemoteTimeout | Code::Git(RemoteUnavailable | LfsDownload) => NETWORK,
+            Code::RemoteTimeout
+            | Code::LocksUnavailable
+            | Code::OutcomeUnknown
+            | Code::Git(RemoteUnavailable | LfsDownload) => NETWORK,
             _ => FAILED,
         }
     }
@@ -152,6 +216,42 @@ impl Code {
             }
             Code::EditorNotStarted => {
                 "The message says why. A person checks that the project opens in Unreal Editor."
+            }
+            Code::NotLinked => {
+                "This repository has no lock service. Work as usual, and agree with the others who changes which file."
+            }
+            Code::SignInNeeded => {
+                "A person signs in once in Barrage Gate. `barrage` never asks for a sign-in."
+            }
+            Code::Locked => {
+                "Do not change these files. Ask the person who holds them, or work on others. `barrage locks` lists every lock."
+            }
+            Code::LockElsewhere => {
+                "The work may be on that computer only. Give the lock back there, or run `barrage lock` here to move it here, once the work is pushed."
+            }
+            Code::TakenInGate => {
+                "A person may be working under this lock. Ask them first, then add --taken-in-gate."
+            }
+            Code::UnmergedWork => {
+                "The next person would start from the version without your changes. Get them merged first. Only a person may decide to give the lock back earlier, with --before-merge."
+            }
+            Code::OldCopy => {
+                "Run `barrage pull` first, on another branch bring it up to date with the default branch, then lock again. Work on an old copy could not be merged."
+            }
+            Code::NotProtected => {
+                "Leave these files out: anybody may change them. `barrage rules` lists what is protected."
+            }
+            Code::LocksChanged => {
+                "Somebody took or gave back one of these locks meanwhile. Look at `barrage locks`, then decide again."
+            }
+            Code::LockRefused => {
+                "The message says why. The same command again gives the same answer."
+            }
+            Code::LocksUnavailable => {
+                "Nothing was changed. Try again later, and do not change protected files until then."
+            }
+            Code::OutcomeUnknown => {
+                "Run the same command again: that is safe, and settles it. Do not change the files before."
             }
             Code::Io => "Check that the file exists and can be read or written.",
             Code::Internal => "This is a bug in barrage. Check `barrage status` before you go on.",

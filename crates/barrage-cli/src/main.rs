@@ -7,6 +7,8 @@ mod compare;
 mod describe;
 mod doctor;
 mod files;
+mod link;
+mod locks;
 mod output;
 mod skill;
 

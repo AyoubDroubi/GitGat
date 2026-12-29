@@ -107,7 +107,9 @@ fn argument(arg: &Arg) -> Argument {
 
 /// Every command that can be run; one that only groups others is not listed.
 fn collect(command: &Command, prefix: &str, out: &mut Vec<CommandInfo>) {
-    for sub in command.get_subcommands() {
+    // What is not ready is hidden, and works for nobody yet.
+    let shown = command.get_subcommands().filter(|sub| !sub.is_hide_set());
+    for sub in shown {
         let name = format!("{prefix}{}", sub.get_name());
         if sub.has_subcommands() {
             collect(sub, &format!("{name} "), out);
@@ -150,6 +152,7 @@ fn description() -> Description {
         global_arguments: root.get_arguments().map(argument).collect(),
         commands,
         errors: Code::all()
+            .filter(|c| !c.is_hidden())
             .map(|c| ErrorInfo {
                 code: c.as_str(),
                 exit: c.exit(),
@@ -204,6 +207,7 @@ mod tests {
                 "status",
                 "assets",
                 "diff",
+                "compare",
                 "log",
                 "show",
                 "branches",
