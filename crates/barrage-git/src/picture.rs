@@ -37,16 +37,6 @@ impl PictureAt {
             _ => Err(GitError::InvalidInput(format!("`{text}` is no version"))),
         }
     }
-
-    /// Its names in git, the first that exists counts. None for the folder.
-    fn objects(&self, path: &RepoPath) -> Vec<String> {
-        match self {
-            Self::Folder => Vec::new(),
-            // In a conflict the index has no version of its own, but ours.
-            Self::Index => vec![format!(":{path}"), format!(":2:{path}")],
-            Self::Commit(id) => vec![format!("{id}:{path}")],
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,7 +164,11 @@ impl GitCli {
         at: &PictureAt,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, GitError> {
-        for name in at.objects(path) {
+        if let PictureAt::Commit(name) = at {
+            return self.object_in(name, path, cancel).await;
+        }
+        // In a conflict the index has no version of its own, but ours.
+        for name in [format!(":{path}"), format!(":2:{path}")] {
             let spec = self
                 .command()
                 .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
@@ -188,6 +182,46 @@ impl GitCli {
             }
         }
         Ok(None)
+    }
+
+    /// The same in a commit. One that git cannot read, or whose folders it
+    /// cannot read, is an error.
+    async fn object_in(
+        &self,
+        name: &str,
+        path: &RepoPath,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        let Some(commit) = self.commit_of(name, cancel).await? else {
+            // Before the first commit there is no HEAD, and nothing before the
+            // first one.
+            let child = name.strip_suffix('^');
+            let is_first = match child {
+                Some(child) => self.commit_of(child, cancel).await?.is_some(),
+                None => name == "HEAD",
+            };
+            return if is_first {
+                Ok(None)
+            } else {
+                Err(GitError::InvalidInput(format!(
+                    "git cannot read the commit `{name}`"
+                )))
+            };
+        };
+        // Unlike `rev-parse` it fails when a folder is lost.
+        let spec = self
+            .command()
+            .args(["ls-tree", "-z", "--full-tree", &commit, "--"])
+            .arg(path.as_str());
+        let out = self.run_ok(spec, "git ls-tree", cancel).await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // `<mode> <type> <id>\t<path>`
+        let about = text.split('\0').find_map(|entry| entry.split_once('\t'));
+        let mut words = about.map_or("", |(about, _)| about).split(' ').skip(1);
+        Ok(match (words.next(), words.next()) {
+            (Some("blob"), Some(id)) => Some(id.to_owned()),
+            _ => None,
+        })
     }
 
     /// The picture that `bytes` are, or that they are a pointer to.

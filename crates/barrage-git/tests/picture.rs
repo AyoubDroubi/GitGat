@@ -58,15 +58,19 @@ async fn every_place_has_its_own_version() {
 #[tokio::test]
 async fn what_cannot_be_read_is_not_said_to_be_deleted() {
     let repo = TestRepo::new();
-    let path = RepoPath::parse("Stone.png").unwrap();
-    repo.write("Stone.png", &png("first"));
+    let path = RepoPath::parse("Art/Stone.png").unwrap();
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let at = PictureAt::parse("HEAD").unwrap();
+    // Before the first commit nothing is wrong.
+    let nothing = cli.picture(&path, &at, &cancel).await.unwrap();
+    assert_eq!(nothing, Picture::None);
+    repo.write("Art/Stone.png", &png("first"));
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-q", "-m", "first"]);
-    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
-        let file = repo.work.path().join("Stone.png");
+        let file = repo.work.path().join("Art/Stone.png");
         let held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
@@ -77,7 +81,7 @@ async fn what_cannot_be_read_is_not_said_to_be_deleted() {
             .unwrap_err();
         drop(held);
     }
-    std::fs::remove_file(repo.work.path().join("Stone.png")).unwrap();
+    std::fs::remove_file(repo.work.path().join("Art/Stone.png")).unwrap();
     assert_eq!(
         cli.picture(&path, &PictureAt::Folder, &cancel)
             .await
@@ -85,13 +89,25 @@ async fn what_cannot_be_read_is_not_said_to_be_deleted() {
         Picture::None
     );
 
-    // The commit names a content that git has lost.
-    let id = repo.git(&["rev-parse", "HEAD:Stone.png"]);
-    let (folder, name) = id.trim().split_at(2);
-    let objects = repo.work.path().join(".git/objects").join(folder);
-    std::fs::rename(objects.join(name), repo.work.path().join("lost")).unwrap();
-    let at = PictureAt::parse("HEAD").unwrap();
-    cli.picture(&path, &at, &cancel).await.unwrap_err();
+    // Git has lost the content, then the folder, then the commit.
+    for (nr, name) in ["HEAD:Art/Stone.png", "HEAD:Art", "HEAD"]
+        .iter()
+        .enumerate()
+    {
+        let id = repo.git(&["rev-parse", name]).trim().to_owned();
+        let (folder, name) = id.split_at(2);
+        let object = repo
+            .work
+            .path()
+            .join(".git/objects")
+            .join(folder)
+            .join(name);
+        let whole = PictureAt::parse(repo.git(&["rev-parse", "HEAD"]).trim()).unwrap();
+        std::fs::rename(&object, repo.home().join(format!("lost{nr}"))).unwrap();
+        let answer = cli.picture(&path, &whole, &cancel).await;
+        assert!(answer.is_err(), "{nr}: {answer:?}");
+        std::fs::rename(repo.home().join(format!("lost{nr}")), &object).unwrap();
+    }
 }
 
 #[tokio::test]
