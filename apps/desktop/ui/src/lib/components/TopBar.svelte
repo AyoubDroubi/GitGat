@@ -39,6 +39,32 @@
 
   const detachedAt = $derived(repo.summary?.detachedAt ?? null);
   const upstreamRemote = $derived(repo.head?.upstream?.split("/")[0] ?? null);
+  /** Null for a branch that has nothing to count against. */
+  const counts = $derived(
+    repo.head && upstreamRemote && !repo.head.gone
+      ? {
+          ahead: repo.head.ahead,
+          behind: repo.head.behind,
+          words: `${repo.head.ahead} ahead · ${repo.head.behind} behind ${upstreamRemote}`,
+        }
+      : null,
+  );
+
+  let words: HTMLElement | undefined = $state();
+  /** The words do not fit: signs stand in their place. */
+  let tight = $state(false);
+  $effect(() => {
+    void counts?.words;
+    const el = words;
+    if (!el) return;
+    // What does not fit goes to a second line, which is cut off.
+    const look = () => (tight = el.scrollHeight > el.clientHeight * 1.5);
+    look();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(look);
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
 </script>
 
 <header class="topbar">
@@ -66,19 +92,19 @@
       <span class="spinner" aria-hidden="true"></span>
       Switching to <bdi class="mono">{branches.switching}</bdi>…
     </span>
-  {:else if repo.head}
+  {:else if counts}
     <span
-      class={["status", upstreamRemote && !repo.head.gone && repo.head.ahead > 0 && repo.head.behind > 0 && "both"]}
-      title={upstreamRemote && !repo.head.gone ? "As of the last fetch" : undefined}
+      class={["status", "counts", counts.ahead > 0 && counts.behind > 0 && "both", tight && "tight"]}
+      title={`${counts.words}, as of the last fetch`}
     >
-      {#if repo.head.gone}
-        Upstream gone
-      {:else if upstreamRemote}
-        {repo.head.ahead} ahead · {repo.head.behind} behind {upstreamRemote}
-      {:else}
-        Not published
-      {/if}
+      <span class="words" bind:this={words}>{counts.words}</span>
+      <span class="short" aria-hidden="true">
+        {#if counts.ahead > 0}<span>↑{counts.ahead}</span>{/if}
+        {#if counts.behind > 0}<span class="behind">↓{counts.behind}</span>{/if}
+      </span>
     </span>
+  {:else if repo.head}
+    <span class="status">{repo.head.gone ? "Upstream gone" : "Not published"}</span>
   {/if}
   <div class="grow"></div>
   {@render children?.()}
@@ -141,6 +167,36 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* Both forms lie on one another: the signs keep their width, the words take what is left. */
+  .status.counts {
+    display: grid;
+    min-width: auto;
+    overflow: visible;
+  }
+  .words,
+  .short {
+    grid-area: 1 / 1;
+  }
+  /* May break anywhere: a single line would never get narrower than its text. */
+  .words {
+    height: 1lh;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .short {
+    display: flex;
+    gap: 6px;
+    color: var(--fg-2);
+  }
+  .behind {
+    color: var(--warn-text);
+  }
+  /* Not hidden from a screen reader. */
+  .tight .words,
+  .counts:not(.tight) .short {
+    opacity: 0;
   }
   .switching {
     display: inline-flex;

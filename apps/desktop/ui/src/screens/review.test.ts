@@ -244,7 +244,7 @@ describe("Branches", () => {
     await openIn(null);
     const { container } = render(Branches);
     expect(text(container)).toContain("Not fetched yet this session: ahead and behind are from the last fetch");
-    expect(render(TopBar).getAllByTitle("As of the last fetch").length).toBeGreaterThan(0);
+    expect(render(TopBar).getAllByTitle(/as of the last fetch$/).length).toBeGreaterThan(0);
   });
 
   it("has one main button when the list can't be read", async () => {
