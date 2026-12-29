@@ -2,7 +2,8 @@
 //!
 //! A repository can name a folder. What lies there is started only if this
 //! computer knows it as an engine too: from the launcher, from the registry, or
-//! because the person added it.
+//! because the person added it. A name that leads to another computer is not
+//! even looked at before that: Windows would offer the person's sign-in there.
 
 use std::{
     cmp::Reverse,
@@ -54,6 +55,19 @@ impl Engine {
 /// The engine in a folder that the person chose.
 pub fn check_engine_folder(folder: &Path) -> Result<Engine, CompareError> {
     Engine::at(folder, "").ok_or(CompareError::NotAnEngine)
+}
+
+/// `\\host\share` and the like, also spelled with `/`.
+fn leaves_the_drives(folder: &Path) -> bool {
+    let text = folder.as_os_str().as_encoded_bytes();
+    let is_slash = |at: usize| matches!(text.get(at), Some(b'/' | b'\\'));
+    is_slash(0) && is_slash(1)
+}
+
+/// As text, so without a look at the folder.
+fn spelled(folder: &Path) -> String {
+    let text = folder.to_string_lossy().replace('/', "\\");
+    text.trim_end_matches('\\').to_lowercase()
 }
 
 /// Where engines are written down.
@@ -112,6 +126,17 @@ impl EngineSources {
         found
     }
 
+    fn names(&self, folder: &Path) -> bool {
+        let launched = self.launched();
+        let mut known = launched
+            .iter()
+            .map(|(_, folder)| folder)
+            .chain(self.builds.values())
+            .chain(&self.added);
+        let folder = spelled(folder);
+        known.any(|known| spelled(known) == folder)
+    }
+
     /// The engine that `project` asks for. Never another version instead.
     pub fn engine_for(&self, project: &Project) -> Result<Engine, CompareError> {
         let missing = |version| CompareError::EngineNotFound { version };
@@ -128,7 +153,14 @@ impl EngineSources {
                     .and_then(|(_, folder)| Engine::at(folder, ""))
                     .ok_or_else(|| missing(None));
             }
-            EngineChoice::Folder(folder) => Some(home.join(folder)),
+            EngineChoice::Folder(folder) => {
+                if leaves_the_drives(folder) && !self.names(folder) {
+                    return Err(CompareError::EngineNotTrusted {
+                        folder: folder.clone(),
+                    });
+                }
+                Some(home.join(folder))
+            }
             EngineChoice::InParents => home.ancestors().find_map(|folder| {
                 let has = |name: &str| folder.join("Engine").join(name).is_dir();
                 (has("Binaries") && has("Build")).then(|| folder.to_owned())

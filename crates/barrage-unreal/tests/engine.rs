@@ -209,6 +209,30 @@ fn an_engine_that_only_the_repository_names_is_not_trusted() {
 }
 
 #[test]
+fn a_name_that_leads_to_another_computer_is_not_looked_at() {
+    let mut computer = Computer::new();
+    // Nothing is there: whoever looked would answer that it was not found.
+    let away = [
+        r"\\127.0.0.1\no share\UE",
+        "//127.0.0.1/no share/UE",
+        r"\/127.0.0.1\no share\UE",
+        r"\\?\UNC\127.0.0.1\no share\UE",
+    ];
+    for name in away {
+        let answer = computer.ask("Game", name);
+        let is_refused = matches!(&answer, Err(CompareError::EngineNotTrusted { .. }));
+        assert!(is_refused, "{name}: {answer:?}");
+    }
+    // One that the person added is asked for.
+    computer.sources.added.push(PathBuf::from(away[0]));
+    let answer = computer.ask("Game", "//127.0.0.1/No Share/UE/");
+    assert!(
+        matches!(answer, Err(CompareError::EngineNotFound { .. })),
+        "{answer:?}"
+    );
+}
+
+#[test]
 fn each_engine_is_listed_once_and_a_folder_without_the_editor_is_none() {
     let mut computer = Computer::new();
     computer.sources.added.push(computer.at("UE_5.7"));
