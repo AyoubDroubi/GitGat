@@ -369,9 +369,10 @@ pub async fn fetch(state: &AppState, repo: u64) -> Result<(), ApiError> {
 }
 
 /// A fetch that nobody clicked. It is not recorded: one every few minutes
-/// would push the person's own operations out of the journal.
+/// would push the person's own operations out of the journal. Whatever else
+/// needs the network ends it (`cancelled`).
 pub async fn check_server(state: &AppState, repo: u64) -> Result<(), ApiError> {
-    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let (repo, _busy) = state.operate(repo, Network, crate::state::CHECK).await?;
     Ok(repo.git.fetch(&repo.cancel).await?)
 }
 

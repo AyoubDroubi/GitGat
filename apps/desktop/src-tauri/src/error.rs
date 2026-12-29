@@ -43,7 +43,7 @@ impl ApiError {
     /// the running operation (or its busy slot) in words the UI can show as is.
     pub fn busy(operation: &str) -> Self {
         let message = match operation {
-            "network" | "push" => "Another sync is running".to_owned(),
+            "network" | "push" | "check" => "Another sync is running".to_owned(),
             "switch" => "A branch switch is in progress".to_owned(),
             "pull" => "A pull is updating the working tree".to_owned(),
             "commit" => "A commit is in progress".to_owned(),

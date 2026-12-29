@@ -340,6 +340,9 @@ impl Inner {
         operation: &'static str,
     ) -> Result<(OpenRepo, BusyGuard<'_>), ApiError> {
         let mut repo = self.repo(generation).await?;
+        if slot == OperationSlot::Network && operation != CHECK {
+            self.end_check(slot_dir(slot, &repo.git)).await;
+        }
         let cancel = CancellationToken::new();
         let busy = self
             .hold(slot, slot_dir(slot, &repo.git), operation, cancel.clone())?
@@ -355,6 +358,23 @@ impl Inner {
                 .with_progress(OnProgress::new(move |p| *lock(&heard) = Some(p)));
         }
         Ok((repo, busy))
+    }
+
+    /// Stops the check of the server that runs for the repository at `dir`, and
+    /// waits until its git has ended: what a person clicked goes first.
+    async fn end_check(&self, dir: &Path) {
+        // Long enough for a slow disk; after that the caller is told `busy`.
+        for _ in 0..1000 {
+            let running = lock(&self.busy)
+                .iter()
+                .find(|h| h.slot == OperationSlot::Network && h.dir == dir && h.operation == CHECK)
+                .map(|h| h.cancel.cancel())
+                .is_some();
+            if !running {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     /// The generation for an open that starts now.
@@ -610,6 +630,10 @@ impl Inner {
         }
     }
 }
+
+/// [`Inner::operate`] for the check of the server that nobody clicked. It gives
+/// way to every other operation.
+pub(crate) const CHECK: &str = "check";
 
 /// Cheap-to-clone handle to the shared application state (an `Arc`), so a
 /// background task can outlive the command that started it.

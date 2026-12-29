@@ -75,7 +75,6 @@
     const here = repo.here();
     loading = side;
     try {
-      if (sync.isChecking) await sync.makeWay();
       await api.fetchPicture(at[side]);
       await load();
     } catch (e) {

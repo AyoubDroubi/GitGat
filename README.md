@@ -20,6 +20,7 @@ To update, close Gate and run the newer installer. When it says that an older ve
 2. **Changes** lists what you changed. Click a file to see its diff. For an asset you see its old and new size.
 3. Choose **Stage file** on the files that belong together, write a message, and commit.
 4. **Pull** gets the work of others, **Push** sends yours. Gate never forces a push and never merges by itself: when both sides have new commits, it shows what combining them would do, and combines them only when you say so. Files that both sides changed are still for a person to merge with Git.
+   Gate also asks the server for new commits by itself: when a repository opens, when you come back to its window after 5 minutes, and every 10 minutes while the window is in front. It runs `git fetch --prune origin`: your files and branches stay as they are, and `origin/…` names of branches that are gone on the server are removed here. It never asks you to sign in, ends when you start something else that needs the server, and stops after two failures until a fetch works. While it runs, `barrage pull` in a terminal can answer `busy_elsewhere` for a moment. Turn it off in **Settings**: **Check the server for new commits**.
 5. **Assets** lists the protected files with their kind and size. **History** and **Branches** show the rest.
 
 ## What it does not do yet

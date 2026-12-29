@@ -213,7 +213,7 @@
       <label class="item">
         <span class="item-text">
           <span class="item-label">Check the server for new commits</span>
-          <span class="note">When a repository opens, and every 10 minutes while this window is in front. It changes none of your files.</span>
+          <span class="note">When a repository opens, when you come back to this window after 5 minutes, and every 10 minutes while it is in front. It changes none of your files.</span>
         </span>
         <input type="checkbox" bind:checked={view.checks} />
       </label>

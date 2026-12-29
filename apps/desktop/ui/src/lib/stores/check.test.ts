@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { MOCK_ROOT, failMock, holdMock, mockCalls, resetMock } from "../mock";
 import { view } from "../view.svelte";
 import { repo } from "./repo.svelte";
@@ -43,15 +43,16 @@ describe("Checking the server by itself", () => {
     expect(sync.offlineSince).toBeNull();
   });
 
-  it("ends for a pull that the person clicks", async () => {
+  it("does not keep a pull waiting, and being ended for it is no failure", async () => {
+    failMock("check_server", { kind: "cancelled", message: "ended" });
     const release = holdMock("check_server");
     const checking = sync.check();
-    const pull = sync.run("pull");
-    await vi.waitFor(() => expect(mockCalls.some((c) => c.command === "cancel_network")).toBe(true));
-    expect(mockCalls.some((c) => c.command === "pull")).toBe(false);
-    release();
-    await Promise.all([checking, pull]);
+    await sync.run("pull");
     expect(mockCalls.some((c) => c.command === "pull")).toBe(true);
+    release();
+    await checking;
+    expect(sync.offlineSince).toBeNull();
+    expect(toasts.items.filter((i) => i.tone !== "success")).toEqual([]);
   });
 
   it("leaves a running fetch alone", async () => {

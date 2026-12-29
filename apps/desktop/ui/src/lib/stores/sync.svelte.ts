@@ -109,7 +109,8 @@ class SyncStore {
 
   /**
    * Asks the server for new commits, without a word: no message, no sign-in,
-   * and never while something else runs. `after`: only when the last time is
+   * and never while something else runs. The program ends it for whatever the
+   * person clicks. `after`: only when the last time is
    * so many ms ago.
    */
   check(after = 0): Promise<void> {
@@ -155,17 +156,6 @@ class SyncStore {
     };
   }
 
-  /** Ends a check: what the person clicked goes first. Call it only when `isChecking`. */
-  async makeWay(): Promise<void> {
-    const { checking } = this;
-    if (!checking) return;
-    await api.cancelNetwork().catch(() => {});
-    await checking;
-  }
-  get isChecking(): boolean {
-    return this.checking !== null;
-  }
-
   /** Asks how far the operation is that starts now, until the returned function is called. */
   private follow(): () => void {
     const here = repo.here();
@@ -202,7 +192,6 @@ class SyncStore {
     const stop = this.follow();
     let ok = false;
     try {
-      if (this.checking) await this.makeWay();
       if (op === "fetch") await api.fetchRemote();
       else if (op === "pull") await api.pull();
       else await api.push(target!, upstream);
@@ -242,7 +231,6 @@ class SyncStore {
     const here = repo.here();
     this.detecting = true;
     try {
-      if (this.checking) await this.makeWay();
       const branch = await api.detectDefaultBranch();
       if (here.isOpen()) repo.summary = { ...repo.summary, defaultBranch: branch };
       toasts.success(here.say(`Default branch is ${branch}`));
@@ -312,7 +300,6 @@ class SyncStore {
     this.cancelling = false;
     const stop = this.follow();
     try {
-      if (this.checking) await this.makeWay();
       const { notBack, failed } = await api.pullChoosing(paths, side);
       if (notBack.length > 0) {
         const files = notBack.length === 1 ? splitPath(notBack[0]).name : `${notBack.length} files`;
@@ -354,7 +341,6 @@ class SyncStore {
     const stop = this.follow();
     let ok = false;
     try {
-      if (this.checking) await this.makeWay();
       const choices = $state.snapshot(this.choices);
       if (from) await api.updateFrom(from, plan.ours, plan.theirs, choices);
       else await api.combine(plan.ours, plan.theirs, choices);
@@ -393,7 +379,6 @@ class SyncStore {
     this.cancelling = false;
     const stop = this.follow();
     try {
-      if (this.checking) await this.makeWay();
       const lacking = await api.downloadMissing();
       if (lacking.length === 0) toasts.success(here.say("Downloaded the missing assets"));
       return here.isOpen() ? lacking : null;

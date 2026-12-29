@@ -518,6 +518,32 @@ impl HangingRemote {
     }
 }
 
+/// Nobody started the check, so nobody may have to wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_hangs_ends_for_what_a_person_clicks() {
+    let (repo, state) = opened().await;
+    repo.write("later.txt", b"later\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "later"]);
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let remote = HangingRemote::start();
+    repo.git(&["remote", "set-url", "origin", &remote.url()]);
+    let id = state.current_generation();
+    let check = tokio::spawn({
+        let state = state.clone();
+        async move { branches::check_server(&state, id).await }
+    });
+    remote.wait_for_connection().await;
+    assert_eq!(
+        branches::check_server(&state, id).await.unwrap_err().kind,
+        "busy"
+    );
+
+    branches::revert(&state, id, &head, &head).await.unwrap();
+    assert!(!repo.work.path().join("later.txt").exists());
+    assert_eq!(check.await.unwrap().unwrap_err().kind, "cancelled");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_network_operation_is_busy_and_cancel_ends_the_first() {
     let (repo, state) = opened().await;
