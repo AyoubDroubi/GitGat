@@ -49,7 +49,11 @@ impl From<Refusal> for NotTaken {
 }
 
 /// Locks all of `paths` or none, and only copies that are not old. `held`
-/// names those that are locked here already: they stay so whatever happens.
+/// names those that this person holds already, here or on another computer:
+/// they stay locked whatever happens, because work may depend on them.
+///
+/// Locking moves a lock of the same person here, so files that are `held` are
+/// compared before that too. Refused then, nothing has moved.
 ///
 /// The lock comes first and the comparison second. The other way round,
 /// somebody could merge a new version between the two.
@@ -66,6 +70,18 @@ pub async fn take(
     let open = open.map_err(Refusal::NotCompared)?;
     if !open.is_empty() {
         return Err(Refusal::NotProtected(open).into());
+    }
+    let before: Vec<RepoPath> = paths
+        .iter()
+        .filter(|path| held.contains(path))
+        .cloned()
+        .collect();
+    if !before.is_empty() {
+        let old = old_copies(git, &before, cancel).await;
+        let old = old.map_err(Refusal::NotCompared)?;
+        if !old.is_empty() {
+            return Err(Refusal::OldCopy(old).into());
+        }
     }
     let taken = settled(|| client.lock(repo, paths, note)).await;
     let taken = taken.map_err(Refusal::from)?;

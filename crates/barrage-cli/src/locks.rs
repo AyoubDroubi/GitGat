@@ -227,6 +227,9 @@ struct Locked {
     locked: Vec<Lock>,
     /// Those of `paths` that this clone had locked before.
     already_locked: Vec<Lock>,
+    /// Those of `locked` that the same person had locked on another computer or
+    /// in another clone. What was not pushed there is not here.
+    moved_here: Vec<String>,
 }
 
 pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> Answer {
@@ -236,6 +239,7 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
     let known = Known::ask(&link, &client).await?;
     let holders = known.holders();
     let (mut before, mut wanted, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
+    let mut elsewhere = HashSet::new();
     for path in paths {
         match holders.of(&path) {
             Holder::Here(lock) => before.push(lock),
@@ -243,6 +247,7 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
                 // Locking again moves it here, under a new id.
                 if let Holder::Elsewhere(lock) = holder {
                     replaced.push(lock.id);
+                    elsewhere.insert(path.clone());
                 }
                 wanted.push(path);
             }
@@ -257,7 +262,7 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
             &repo.git,
             &wanted,
             note_text,
-            &HashSet::new(),
+            &elsewhere,
             repo.cancel,
         )
         .await;
@@ -267,15 +272,25 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
         }
     };
     if let Err(failure) = link.remember(&taken, &replaced).await {
-        // Without that, no clone could use or release them.
-        let released = give_back(&client, link.repo_id, &taken).await;
-        return Err(match released {
-            Ok(()) => failure,
-            Err(_) => Failure::new(
-                failure.code,
-                format!("{}. The locks are held all the same", failure.message),
+        // Without that, no clone could use or release them. But one that was held
+        // elsewhere guards work there.
+        let (mut held, new): (Vec<_>, Vec<_>) = taken
+            .into_iter()
+            .partition(|lock| elsewhere.contains(&lock.path));
+        if !new.is_empty() && give_back(&client, link.repo_id, &new).await.is_err() {
+            held.extend(new);
+        }
+        if held.is_empty() {
+            return Err(failure);
+        }
+        return Err(Failure::new(
+            failure.code,
+            format!(
+                "{}. These are locked all the same: {}",
+                failure.message,
+                names(held.iter().map(|lock| &lock.path))
             ),
-        });
+        ));
     }
     let open: Vec<RepoPath> = before
         .iter()
@@ -287,6 +302,11 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
     let answer = Locked {
         locked: here(&taken),
         already_locked: here(&before),
+        moved_here: taken
+            .iter()
+            .filter(|lock| elsewhere.contains(&lock.path))
+            .map(|lock| lock.path.as_str().to_owned())
+            .collect(),
     };
     Ok(reply(answer, |l| {
         let mut text = text_of(&l.locked);
@@ -296,6 +316,11 @@ pub async fn lock(repo: &Repo<'_>, raw: &[String], note_text: Option<&str>) -> A
             }
             text += "Already locked here:\n";
             text += &text_of(&l.already_locked);
+        }
+        if !l.moved_here.is_empty() {
+            text += "\nMoved here from another computer or clone. What was not pushed there is not here:\n";
+            let moved: Vec<String> = l.moved_here.iter().map(|path| clean(path)).collect();
+            text += &moved.join("\n");
         }
         text
     }))

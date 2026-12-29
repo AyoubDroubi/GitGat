@@ -30,6 +30,8 @@ const DOOR: &str = "Content/Door.uasset";
 struct Keeper {
     locks: Vec<Value>,
     next: u128,
+    /// A database to break once a lock was granted.
+    breaks: Option<PathBuf>,
 }
 
 impl Keeper {
@@ -84,6 +86,9 @@ impl Keeper {
                     .iter()
                     .map(|path| self.grant(path, ME, &body["note"]))
                     .collect();
+                if let Some(file) = &self.breaks {
+                    std::fs::write(file, "no database ".repeat(400)).unwrap();
+                }
                 (200, json!({ "locks": locks }))
             }
             "DELETE" => {
@@ -298,8 +303,35 @@ fn a_lock_from_another_computer_is_moved_only_by_locking() {
     linked.grant(HERO, ME);
     assert_eq!(linked.held(), [pair(HERO, "elsewhere")]);
     linked.fails(&["unlock", HERO], 3, "lock_elsewhere");
-    linked.ok(&["lock", HERO]);
-    assert_eq!(linked.held(), [pair(HERO, "here")]);
+    let answer = linked.ok(&["lock", HERO, DOOR]);
+    assert_eq!(answer["movedHere"], json!([HERO]));
+    assert_eq!(linked.held().len(), 2);
+    assert!(linked.held().iter().all(|(_, held)| held == "here"));
+}
+
+#[test]
+fn a_lock_from_another_computer_is_never_lost_on_the_way() {
+    let linked = Linked::new();
+    let other = linked.repo.clone_second();
+    other.write(HERO, b"newer\n");
+    other.git(&["commit", "-qam", "newer"]);
+    other.git(&["push", "-q", "origin", "main"]);
+    linked.grant(HERO, ME);
+    linked.fails(&["lock", DOOR, HERO], 3, "old_copy");
+    assert_eq!(linked.held(), [pair(HERO, "elsewhere")]);
+    assert_eq!(linked.keeper.lock().unwrap().next, 1, "nothing was moved");
+
+    // The lock cannot be written down here: only the new one is given back.
+    linked.ok(&["pull"]);
+    linked.keeper.lock().unwrap().breaks = Some(linked.store_file());
+    let message = linked.fails(&["lock", DOOR, HERO], 1, "io");
+    assert!(
+        message.contains(HERO) && !message.contains(DOOR),
+        "{message}"
+    );
+    let keeper = linked.keeper.lock().unwrap();
+    assert_eq!(keeper.locks.len(), 1);
+    assert_eq!(keeper.locks[0]["path"], HERO);
 }
 
 #[test]
