@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MOCK_ROOT, failMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
+import { MOCK_ROOT, MOCK_TOOLS_ROOT, failMock, holdMock, mockCalls, mockGitCase, resetMock } from "../lib/mock";
 import type { MockGitCase } from "../lib/mock";
 import { changes } from "../lib/stores/changes.svelte";
 import { drafts } from "../lib/stores/drafts.svelte";
@@ -61,6 +61,21 @@ describe("a merge that is not finished", () => {
     await fireEvent.input(field(view), { target: { value: "Doors" } });
     await changes.refresh();
     expect(field(view).value).toBe("Doors");
+  });
+
+  it("never sends the message to the repository that is opened meanwhile", async () => {
+    const first = repo.summary!.generation;
+    const type = (value: string) => fireEvent.input(screen.view.getByLabelText("Summary"), { target: { value } });
+    const release = holdMock("open_repo");
+    const opening = repo.open(MOCK_TOOLS_ROOT);
+    await type("Doors from main");
+    release();
+    await opening;
+    expect(repo.summary!.generation).not.toBe(first);
+    drafts.flush();
+    const calls = () => mockCalls.filter((c) => c.command === "keep_merge_message");
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(calls()[0]).toMatchObject({ repo: first, args: { message: "Doors from main" } });
   });
 
   it("shows whose the two versions are, and takes the one that is chosen", async () => {

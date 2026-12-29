@@ -469,7 +469,7 @@
   const merge = $derived(changes.view?.merging?.what === "merge" ? changes.view.merging : null);
   const root = $derived(repo.summary?.root ?? "");
   /** A merge has a message of its own: what the person had typed before is for another commit. */
-  const draft = $derived(merge ? drafts.ofMerge(root, merge) : drafts.of(root));
+  const draft = $derived(merge && repo.summary ? drafts.ofMerge(repo.summary, merge) : drafts.of(root));
   $effect(() => {
     if (changes.view && changes.view.root === root && !merge) drafts.mergeEnded(root);
   });

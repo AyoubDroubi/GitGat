@@ -16,8 +16,8 @@ use crate::{
     update::name_files,
 };
 
-/// The message that somebody typed for the merge: the id of what comes in, then
-/// the text. It counts for that merge only.
+/// The message that somebody typed for the merge: which one it is, then the
+/// text. It counts for that merge only.
 const TYPED: &str = "barrage-merge-message";
 
 /// No LFS pointer is larger.
@@ -123,9 +123,11 @@ impl GitCli {
             return Ok(None);
         };
         let (mut theirs, mut message, mut solved) = (String::new(), String::new(), Vec::new());
+        let mut typed = None;
         if what == Running::Merge {
             theirs = self.name_of_theirs(cancel).await?;
             let text = std::fs::read(self.git_dir().join("MERGE_MSG")).unwrap_or_default();
+            typed = self.typed_message(cancel).await?;
             message = without_comments(&String::from_utf8_lossy(&text));
             let open = self.index_paths("--unmerged", cancel).await?;
             solved = self.index_paths("--resolve-undo", cancel).await?;
@@ -135,36 +137,59 @@ impl GitCli {
             what,
             theirs,
             message,
-            typed: self.typed_message().filter(|_| what == Running::Merge),
+            typed,
             solved,
         }))
     }
 
-    fn merge_head(&self) -> Option<String> {
-        let id = std::fs::read_to_string(self.git_dir().join("MERGE_HEAD")).ok()?;
-        Some(id.trim().to_owned())
+    /// Which merge is open: where it began and what comes in. The same branch can
+    /// be merged into two others, one after the other.
+    async fn this_merge(&self, cancel: &CancellationToken) -> Result<Option<String>, GitError> {
+        let Ok(theirs) = std::fs::read_to_string(self.git_dir().join("MERGE_HEAD")) else {
+            return Ok(None);
+        };
+        let theirs: Vec<&str> = theirs.split_whitespace().collect();
+        let head = self.commit_of("HEAD", cancel).await?;
+        Ok(head.map(|head| format!("{head} {}", theirs.join(" "))))
     }
 
-    fn typed_message(&self) -> Option<String> {
-        let text = std::fs::read_to_string(self.git_dir().join(TYPED)).ok()?;
-        let (of, message) = text.split_once('\n')?;
-        (self.merge_head()? == of).then(|| message.to_owned())
+    async fn typed_message(&self, cancel: &CancellationToken) -> Result<Option<String>, GitError> {
+        let Ok(text) = std::fs::read_to_string(self.git_dir().join(TYPED)) else {
+            return Ok(None);
+        };
+        let Some((of, message)) = text.split_once('\n') else {
+            return Ok(None);
+        };
+        let is_this = self.this_merge(cancel).await?.as_deref() == Some(of);
+        Ok(is_this.then(|| message.to_owned()))
     }
 
     /// Keeps the message that is being written for the open merge; an empty one
     /// is forgotten. Without a merge nothing is kept.
-    pub fn keep_merge_message(&self, message: &str) -> Result<(), GitError> {
+    pub async fn keep_merge_message(
+        &self,
+        message: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         let failed = |e: std::io::Error| {
             GitError::InvalidInput(format!("the message could not be kept: {e}"))
         };
         let file = self.git_dir().join(TYPED);
-        let Some(of) = self.merge_head().filter(|_| !message.trim().is_empty()) else {
+        let of = match message.trim() {
+            "" => None,
+            _ => self.this_merge(cancel).await?,
+        };
+        let Some(of) = of else {
             return match std::fs::remove_file(file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
                 _ => Ok(()),
             };
         };
-        std::fs::write(file, format!("{of}\n{message}")).map_err(failed)
+        // Whole or not at all, also when the program ends in the middle.
+        let new = file.with_extension("new");
+        std::fs::write(&new, format!("{of}\n{message}"))
+            .and_then(|()| std::fs::rename(&new, file))
+            .map_err(failed)
     }
 
     async fn index_paths(

@@ -592,10 +592,7 @@ pub async fn keep_merge_message(
         return Err(ApiError::invalid_input("the message is too long to keep"));
     }
     let repo = state.repo(repo).await?;
-    tokio::task::spawn_blocking(move || repo.git.keep_merge_message(&message))
-        .await
-        .map_err(join_error)?
-        .map_err(ApiError::from)
+    Ok(repo.git.keep_merge_message(&message, &repo.cancel).await?)
 }
 
 /// Gives the merge up. What somebody wrote into its files is kept like the

@@ -70,7 +70,9 @@ export class Draft {
 
 /** The message of a merge that is not finished. It is kept with that merge, so it goes when the merge goes. */
 class MergeDraft extends Draft {
+  /** `repo`: which open it is for. The text must never reach the repository that is opened next. */
   constructor(
+    public repo: number,
     readonly proposed: string,
     message: string,
   ) {
@@ -81,7 +83,7 @@ class MergeDraft extends Draft {
   }
 
   protected async keep({ summary, description }: TypedMessage): Promise<void> {
-    await api.keepMergeMessage(description ? `${summary}\n\n${description}` : summary);
+    await api.keepMergeMessage(this.repo, description ? `${summary}\n\n${description}` : summary);
   }
 }
 
@@ -108,13 +110,15 @@ class Drafts {
   }
 
   /** For the merge that is open in `root`: what the person made of its message, or what git proposed. */
-  ofMerge(root: string, merging: Merging): Draft {
+  ofMerge({ root, generation }: { root: string; generation: number }, merging: Merging): Draft {
     this.listen();
     let draft = this.merges.get(root);
     if (draft?.proposed !== merging.message) {
-      draft = new MergeDraft(merging.message, merging.typed ?? merging.message);
+      draft = new MergeDraft(generation, merging.message, merging.typed ?? merging.message);
       this.merges.set(root, draft);
     }
+    // The same folder may have been opened again.
+    draft.repo = generation;
     return draft;
   }
 
