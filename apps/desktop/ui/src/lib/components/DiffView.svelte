@@ -108,6 +108,8 @@
     actions,
     notice,
     instead,
+    renamedFrom = null,
+    compare,
     lineWork: lines = null,
     onspaces,
     pictures = null,
@@ -128,6 +130,10 @@
     notice?: Snippet;
     /** Shown where the diff would be, for a file that has none. */
     instead?: Snippet;
+    /** Its name before, when the change is a new name. */
+    renamedFrom?: string | null;
+    /** What can be done with the two versions of a file that is not text. */
+    compare?: Snippet;
     /** `null`: this file goes as a whole. */
     lineWork?: LineWork | null;
     /** Asks for the diff again, after `view.ignoreSpaces` changed. */
@@ -148,6 +154,9 @@
   const parts = $derived(shownPath ? splitPath(shownPath) : null);
   const text = $derived(diff?.kind.type === "text" ? diff.kind : null);
   const binary = $derived(diff?.kind.type === "binary" ? diff.kind : null);
+  const isOneVersion = $derived(
+    binary !== null && !renamedFrom && (binary.oldSize === null) !== (binary.newSize === null),
+  );
   const isDrawn = $derived(binary !== null && !!pictures && !instead && isPicture(pictures.now.path));
   const unified = $derived(text ? unifiedRows(text.hunks) : []);
   const split = $derived(text && mode === "split" ? splitRows(text.hunks) : []);
@@ -554,7 +563,9 @@
           {#if binary.isLfs}<span class="tag">Git LFS</span>{/if}
         </div>
         <div class="sizes">
-          {#if binary.oldSize === null && binary.newSize !== null}
+          {#if renamedFrom && binary.oldSize === null && binary.newSize !== null}
+            Renamed from <bdi class="old-name" dir="ltr">{renamedFrom}</bdi> · {formatBytes(binary.newSize)}
+          {:else if binary.oldSize === null && binary.newSize !== null}
             New file · {formatBytes(binary.newSize)}
           {:else if binary.newSize === null && binary.oldSize !== null}
             Deleted · was {formatBytes(binary.oldSize)}
@@ -564,7 +575,13 @@
             Size unknown
           {/if}
         </div>
-        <div class="hint">Binary content can't be shown or merged line by line.</div>
+        {#if compare && isOneVersion}
+          <div class="hint">There is only one version, so there is nothing to compare.</div>
+        {:else if compare}
+          {@render compare()}
+        {:else}
+          <div class="hint">Binary content can't be shown or merged line by line.</div>
+        {/if}
       </div>
     </div>
   {:else if text}
@@ -916,6 +933,10 @@
     font-family: var(--font-mono);
     font-size: var(--fs-sm);
     color: var(--fg-1);
+  }
+  .old-name {
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
   }
   .hint {
     font-size: var(--fs-sm);

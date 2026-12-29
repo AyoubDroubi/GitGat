@@ -6,6 +6,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  CompareCheck,
+  CompareTarget,
+  Engine,
   CombineView,
   Ignored,
   IgnoreReason,
@@ -405,6 +408,18 @@ export function setWindowTitle(title: string): void {
   void getCurrentWindow().setTitle(title).catch(() => {});
 }
 
+// ---- Unreal Editor ---------------------------------------------------------
+
+export const compareCheck = (target: CompareTarget) => callRepo<CompareCheck>("compare_check", { target });
+/** Gets both versions ready. The id is good for one `compareOpen`. */
+export const comparePrepare = (target: CompareTarget) => callRepo<{ id: string; engine: string }>("compare_prepare", { target });
+export const compareOpen = (id: string) => callRepo<null>("compare_open", { id });
+/** Stops the preparing, if any. */
+export const cancelCompare = () => callRepo<null>("cancel_compare");
+export const unrealEngines = () => call<Engine[]>("unreal_engines");
+/** Answers with the new list. */
+export const addEngineFolder = (folder: string) => call<Engine[]>("add_engine_folder", { folder });
+
 // ---- events and dialogs ----------------------------------------------------
 
 /** Subscribes to `repo-changed` events of the repository on screen. Returns an unsubscribe. */
@@ -415,6 +430,15 @@ export async function onRepoChanged(handler: () => void): Promise<() => void> {
   };
   if (isMock()) return (await loadMock()).mockListenRepoChanged(heard);
   return listen<number>("repo-changed", (e) => heard(e.payload));
+}
+
+/** An editor that Gate started for the repository on screen has ended. */
+export async function onCompareClosed(handler: () => void): Promise<() => void> {
+  const heard = (generation: number) => {
+    if (generation === open) handler();
+  };
+  if (isMock()) return (await loadMock()).mockListenCompareClosed(heard);
+  return listen<number>("compare-closed", (e) => heard(e.payload));
 }
 
 /** The person closes the window: it stays for a moment, for what is not written down yet. */

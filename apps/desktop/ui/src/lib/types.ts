@@ -811,3 +811,17 @@ export interface Elsewhere {
   /** Unix seconds. */
   time: number;
 }
+
+/** Which two versions of an asset are compared. */
+export type CompareTarget = { type: "unstaged" | "staged"; path: string } | { type: "commit"; id: string; path: string };
+
+/** What a comparison needs. `download`: bytes that Git LFS has to get first. */
+export interface CompareCheck {
+  engine: string;
+  download: number | null;
+}
+
+export interface Engine {
+  version: string;
+  folder: string;
+}

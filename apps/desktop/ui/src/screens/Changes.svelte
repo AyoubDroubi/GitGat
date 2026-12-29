@@ -4,6 +4,7 @@
   import CommitWarnings from "../lib/components/CommitWarnings.svelte";
   import CommitBox from "../lib/components/CommitBox.svelte";
   import { drafts } from "../lib/stores/drafts.svelte";
+  import CompareCard from "../lib/components/CompareCard.svelte";
   import DiffView, { type LineWork } from "../lib/components/DiffView.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
@@ -334,6 +335,14 @@
 
   /** For `@` in the message: what is staged goes first. */
   const namedPaths = $derived([...(changes.view?.entries ?? [])].sort((a, b) => Number(b.staged !== null) - Number(a.staged !== null)).map((e) => e.path));
+
+  /** An asset that Unreal Editor can compare. */
+  const compared = $derived.by(() => {
+    // Asked again whenever the diff was read again.
+    void changes.diff;
+    const sel = changes.selected;
+    return sel && /\.uasset$/i.test(sel.path) ? { type: sel.side, path: sel.path } : null;
+  });
 
   /** The two versions that the diff compares. */
   const pictures = $derived.by(() => {
@@ -1048,6 +1057,9 @@
             </div>
           </div>
         {:else if changes.selected}
+          {#snippet comparison()}
+            {#if compared}<CompareCard target={compared} />{/if}
+          {/snippet}
           <DiffView
             bind:this={diffView}
             bind:mode={view.diff}
@@ -1062,6 +1074,8 @@
             {lineWork}
             onspaces={() => void changes.loadDiff(changes.diffFull)}
             {pictures}
+            renamedFrom={changes.selected.side === "staged" ? selectedEntry?.renamedFrom : null}
+            compare={compared ? comparison : undefined}
           >
             {#snippet actions()}
               {#if merge && selectedEntry && merge.solved.includes(selectedEntry.path)}

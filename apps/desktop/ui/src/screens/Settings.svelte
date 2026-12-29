@@ -4,6 +4,7 @@
   import * as api from "../lib/api";
   import { isRefused, toApiError } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
+  import UnrealEngines from "../lib/components/UnrealEngines.svelte";
   import { keysDialog } from "../lib/components/KeysDialog.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
@@ -182,6 +183,8 @@
         </div>
       </dl>
     </section>
+
+    <UnrealEngines />
 
     <section class="card" aria-labelledby="appearance-title">
       <h2 id="appearance-title">Appearance</h2>

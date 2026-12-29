@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import CommitDetails from "../lib/components/CommitDetails.svelte";
+  import CompareCard from "../lib/components/CompareCard.svelte";
   import DiffView from "../lib/components/DiffView.svelte";
   import FoundList from "../lib/components/FoundList.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -196,10 +197,16 @@
   }
 
   /** The versions that the diff of the open file compares. */
+  const renamedFrom = $derived(history.files?.files.find((f) => f.path === history.selectedFile)?.renamedFrom ?? null);
+  /** An asset that Unreal Editor can compare. */
+  const compared = $derived.by(() => {
+    const { selectedFile: path, selected } = history;
+    return path && selected && /\.uasset$/i.test(path) ? { type: "commit" as const, id: selected.id, path } : null;
+  });
   const pictures = $derived.by(() => {
     const { selectedFile: path, selected } = history;
     if (!path || !selected) return null;
-    const old = history.files?.files.find((f) => f.path === path)?.renamedFrom ?? path;
+    const old = renamedFrom ?? path;
     return { before: { path: old, at: `${selected.id}^` }, now: { path, at: selected.id } };
   });
 
@@ -392,6 +399,9 @@
         {/if}
         {#if history.selectedFile}
           <section class="diff-panel" aria-label="Diff of {history.selectedFile}">
+            {#snippet comparison()}
+              {#if compared}<CompareCard target={compared} />{/if}
+            {/snippet}
             <DiffView
               bind:this={diffView}
               bind:mode={view.diff}
@@ -402,6 +412,8 @@
               onshowfull={() => void history.showFullFileDiff()}
               onspaces={() => void history.reloadFileDiff()}
               {pictures}
+              {renamedFrom}
+              compare={compared ? comparison : undefined}
               failed={history.fileDiffFailed}
               onretry={() => history.selectedFile && void history.selectFile(history.selectedFile)}
             >

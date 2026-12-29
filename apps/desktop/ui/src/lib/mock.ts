@@ -8,6 +8,8 @@ import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
+  CompareCheck,
+  Engine,
   Elsewhere,
   PictureView,
   FoundCommit,
@@ -494,6 +496,23 @@ export function resetMock(): void {
   networks.clear();
   pictures.clear();
   elsewhere = [];
+  comparison = COMPARISON;
+  engines = ENGINES;
+  editorOpen = false;
+}
+
+const COMPARISON: CompareCheck = { engine: "5.7.4", download: null };
+const ENGINES: Engine[] = [{ version: "5.7.4", folder: "D:\\UE_5.7" }];
+let comparison = COMPARISON;
+let engines = ENGINES;
+let editorOpen = false;
+/** What `compare_check` answers (tests). */
+export function mockCompare(check: CompareCheck): void {
+  comparison = check;
+}
+/** The engines of this computer (tests). */
+export function mockEngines(list: Engine[]): void {
+  engines = list;
 }
 
 let elsewhere: Elsewhere[] = [];
@@ -630,6 +649,8 @@ const NO_REPOSITORY = new Set([
   "remove_recent",
   "put_back_recent",
   "tool_versions",
+  "unreal_engines",
+  "add_engine_folder",
   "get_setting",
   "set_setting",
   "licence_text",
@@ -734,6 +755,18 @@ function tipsSignature(r: MockRepo): string {
 }
 
 const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+  compare_check: () => {
+    if (editorOpen) fail("compare_running", "");
+    return comparison;
+  },
+  compare_prepare: () => ({ id: "prepared", engine: comparison.engine }),
+  compare_open: () => {
+    editorOpen = true;
+    return null;
+  },
+  cancel_compare: () => null,
+  unreal_engines: () => engines,
+  add_engine_folder: ({ folder }) => (engines = [...engines, { version: "5.6.1", folder: folder as string }]),
   open_repo(args) {
     const path = str(args, "path").replace(/[\\/]+$/, "");
     const r = [...state.repos.values()].find(
@@ -2234,6 +2267,19 @@ export function mockListenRepoChanged(handler: (generation: number) => void): ()
 /** Emits `repo-changed` as the watcher of an open would (tests). */
 export function mockEmitRepoChanged(generation = state.generation): void {
   for (const h of repoChangedListeners) h(generation);
+}
+
+const compareListeners = new Set<(generation: number) => void>();
+
+export function mockListenCompareClosed(handler: (generation: number) => void): () => void {
+  compareListeners.add(handler);
+  return () => compareListeners.delete(handler);
+}
+
+/** The editor that was started is closed (tests). */
+export function mockEmitCompareClosed(generation = state.generation): void {
+  editorOpen = false;
+  for (const h of compareListeners) h(generation);
 }
 
 const closingListeners = new Set<() => void>();
