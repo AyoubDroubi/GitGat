@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import * as api from "./lib/api";
   import CloneDialog from "./lib/components/CloneDialog.svelte";
   import CombineDialog from "./lib/components/CombineDialog.svelte";
   import DropFolder from "./lib/components/DropFolder.svelte";
   import StartRepoDialog from "./lib/components/StartRepoDialog.svelte";
+  import OlderCopyDialog from "./lib/components/OlderCopyDialog.svelte";
   import KeysDialog, { keysDialog } from "./lib/components/KeysDialog.svelte";
   import Rail from "./lib/components/Rail.svelte";
   import Toast from "./lib/components/Toast.svelte";
@@ -12,8 +13,9 @@
   import { letterOf } from "./lib/keys";
   import { route, routes } from "./lib/route.svelte";
   import { changes } from "./lib/stores/changes.svelte";
+  import { elsewhere } from "./lib/stores/elsewhere.svelte";
   import { repo } from "./lib/stores/repo.svelte";
-  import { watchExternalChanges } from "./lib/stores/sync.svelte";
+  import { sync, watchExternalChanges } from "./lib/stores/sync.svelte";
   import { toasts } from "./lib/stores/toast.svelte";
   import Assets from "./screens/Assets.svelte";
   import RepoFiles from "./screens/RepoFiles.svelte";
@@ -58,6 +60,13 @@
     } else return;
     e.preventDefault();
   }
+
+  // After an open, a switch, a fetch and a pull; other changes come through `watchExternalChanges`.
+  $effect(() => {
+    void repo.summary?.branch;
+    void sync.lastFetched;
+    if (repo.summary?.generation !== undefined && !runtimeMissing) untrack(() => void elsewhere.load());
+  });
 
   /** Tells two windows apart, also in the taskbar and Alt+Tab. */
   const title = $derived(
@@ -130,6 +139,7 @@
 </div>
 <CloneDialog />
 <CombineDialog />
+<OlderCopyDialog />
 <KeysDialog />
 <DropFolder />
 <StartRepoDialog />

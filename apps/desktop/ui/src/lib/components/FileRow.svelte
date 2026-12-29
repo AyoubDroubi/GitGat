@@ -10,7 +10,8 @@
 
 <script lang="ts">
   import { splitPath } from "../format";
-  import type { Side } from "../types";
+  import { elsewhereHint, elsewhereText } from "../stores/elsewhere.svelte";
+  import type { Elsewhere, Side } from "../types";
   import LockBadge from "./LockBadge.svelte";
 
   let {
@@ -21,6 +22,7 @@
     selected,
     many = false,
     lock = null,
+    changed = null,
     disabledReason = null,
     renamedFrom = null,
     mark = null,
@@ -37,6 +39,8 @@
     /** Several files are selected: then Space is about all of them. */
     many?: boolean;
     lock?: RowLock | null;
+    /** Somebody changed it on another branch. */
+    changed?: Elsewhere | null;
     /** Set when staging is blocked; becomes the checkbox label. */
     disabledReason?: string | null;
     renamedFrom?: string | null;
@@ -130,7 +134,9 @@
       {/if}
     </span>
   </button>
-  {#if lock}
+  {#if changed && (!lock || lock.state === "lockable")}
+    <span class="newer" title={elsewhereHint(changed)}>{elsewhereText(changed)}<span class="sr-only">, {elsewhereHint(changed)}</span></span>
+  {:else if lock}
     <LockBadge state={lock.state} owner={lock.owner} age={lock.age} />
   {/if}
 </div>
@@ -156,6 +162,19 @@
   .row.selected {
     background: var(--volt-soft);
     box-shadow: inset 0 0 0 1px var(--volt-line);
+  }
+  .newer {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    padding: 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn-text);
+    font-size: var(--fs-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   input[type="checkbox"] {
     flex: none;

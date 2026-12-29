@@ -2,6 +2,7 @@ import * as api from "../api";
 import { toApiError } from "../api";
 import { branches } from "./branches.svelte";
 import { changes } from "./changes.svelte";
+import { elsewhere } from "./elsewhere.svelte";
 import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
 import { splitPath } from "../format";
@@ -34,6 +35,7 @@ export function watchExternalChanges(): () => void {
     void repo.refreshHead();
     if (branches.loaded) void branches.refresh();
     void history.revalidate();
+    void elsewhere.load();
   });
 }
 

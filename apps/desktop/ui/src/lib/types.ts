@@ -798,3 +798,15 @@ export interface PictureAt {
   path: string;
   at: string;
 }
+
+/** A protected file that somebody changed on another branch (`changed_elsewhere`). */
+export interface Elsewhere {
+  path: string;
+  branch: string;
+  /** It is on the default branch. */
+  newer: boolean;
+  commit: string;
+  author: string;
+  /** Unix seconds. */
+  time: number;
+}

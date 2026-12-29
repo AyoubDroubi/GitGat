@@ -4,6 +4,7 @@ import { byFolder, filesIn, type FolderRow } from "../folders";
 import { shortId } from "../format";
 import type { AffectedFile, ChangeEntry, CommitWarning, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
 import { drafts } from "./drafts.svelte";
+import { elsewhere } from "./elsewhere.svelte";
 import { repo } from "./repo.svelte";
 import { toasts } from "./toast.svelte";
 
@@ -546,8 +547,18 @@ class ChangesStore {
     void this.loadDiff(false, true);
   }
 
-  stage(paths: string[]): Promise<void> {
+  async stage(paths: string[]): Promise<void> {
+    const may = this.mayStage(paths);
+    if (may !== true && !(await may)) return;
     return this.mutate(async () => this.offerStaged(await api.stagePaths(paths)));
+  }
+
+  /**
+   * A merge brings the newer versions in itself, so nothing is asked in one.
+   * `true` comes at once: a wait would let a later unstage go first.
+   */
+  private mayStage(paths: string[]): true | Promise<boolean> {
+    return this.view?.merging ? true : elsewhere.mayStage(paths);
   }
 
   /** The replaced versions may exist nowhere else. */
@@ -569,7 +580,9 @@ class ChangesStore {
    * do repositories inside this one, which git refuses together with the rest,
    * and files left over by a switch or pull that did not finish.
    */
-  stageAll(entries: ChangeEntry[]): Promise<void> {
+  async stageAll(entries: ChangeEntry[]): Promise<void> {
+    const may = this.mayStage(entries.filter((e) => !e.conflicted).map((e) => e.path));
+    if (may !== true && !(await may)) return;
     return this.mutate(async () => {
       const paths = entries.filter((e) => !e.conflicted).map((e) => e.path);
       const found = paths.length > 0 ? await api.stageAll(paths) : { conflicts: [], nested: [], leftOver: [], replaced: [] };

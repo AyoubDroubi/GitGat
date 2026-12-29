@@ -32,6 +32,7 @@
   import { isRestorable, leftOverStep } from "../lib/messages";
   import { recentMenu } from "../lib/recentMenu";
   import { route } from "../lib/route.svelte";
+  import { elsewhere } from "../lib/stores/elsewhere.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import type { Selection } from "../lib/stores/changes.svelte";
   import { historyItem } from "../lib/stores/finder.svelte";
@@ -330,6 +331,9 @@
     if (done && !typedOn && (active === document.body || active?.closest("form[aria-label=Commit]"))) await focusSelected(changes.selected);
     return done;
   }
+
+  /** For `@` in the message: what is staged goes first. */
+  const namedPaths = $derived([...(changes.view?.entries ?? [])].sort((a, b) => Number(b.staged !== null) - Number(a.staged !== null)).map((e) => e.path));
 
   /** The two versions that the diff compares. */
   const pictures = $derived.by(() => {
@@ -876,6 +880,7 @@
                       selected={isSelected(item.side, item.entry.path)}
                       many={several.size > 0}
                       lock={lockOf(item.entry)}
+                      changed={elsewhere.files.get(item.entry.path)}
                       renamedFrom={item.entry.renamedFrom}
                       depth={item.depth}
                       mark={markOf(item.entry.path)}
@@ -911,6 +916,7 @@
           help={commitHelp.value}
           onidentity={(name, email) => commitHelp.saveIdentity(name, email)}
           oncommit={commit}
+          paths={namedPaths}
         >
           {#snippet status()}
             {#if repo.summary?.detachedAt}

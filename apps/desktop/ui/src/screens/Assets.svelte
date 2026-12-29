@@ -7,6 +7,7 @@
   import LockBadge from "../lib/components/LockBadge.svelte";
   import LockabilityBanner from "../lib/components/LockabilityBanner.svelte";
   import VirtualList from "../lib/components/VirtualList.svelte";
+  import { elsewhere, elsewhereHint, elsewhereText } from "../lib/stores/elsewhere.svelte";
   import { copyKey, copyPath, copyText, pathItems } from "../lib/copy";
   import { formatBytes, splitPath } from "../lib/format";
   import { letterOf } from "../lib/keys";
@@ -496,11 +497,13 @@
                           {#if linked}<span role="gridcell"></span><span role="gridcell"></span>{/if}
                         {:else}
                           {const { name, folder } = $derived(splitPath(item.path))}
+                          {const there = $derived(elsewhere.files.get(item.path))}
                           <span class="icon" aria-hidden="true"><Icon name="kind-{item.kind}" size={16} /></span>
                           <span class="file" role="gridcell" title={item.path}>
                             <span class="name">
                               <bdi dir="ltr">{name}</bdi>
                               {#if item.isNew}<span class="tag" title="Not on {summary.source} yet">New</span>{/if}
+                              {#if there}<span class="tag newer" title={elsewhereHint(there)}>{elsewhereText(there)}</span>{/if}
                               {#if item.actors}
                                 <span class="actors">
                                   {actorsText(item.actors.count)}{item.actors.changed
@@ -1026,6 +1029,11 @@
     border-radius: var(--r-xs);
     padding: 0 5px;
     color: var(--fg-1);
+  }
+  .tag.newer {
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+    background: var(--warn-soft);
+    color: var(--warn-text);
   }
   .folder {
     color: var(--fg-2);

@@ -8,6 +8,7 @@ import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
+  Elsewhere,
   PictureView,
   FoundCommit,
   SearchPage,
@@ -492,6 +493,13 @@ export function resetMock(): void {
   assetsLoaded = null;
   networks.clear();
   pictures.clear();
+  elsewhere = [];
+}
+
+let elsewhere: Elsewhere[] = [];
+/** What `changed_elsewhere` answers (tests). */
+export function mockElsewhere(files: Elsewhere[]): void {
+  elsewhere = files;
 }
 
 /** A grey square. */
@@ -1451,6 +1459,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   network_progress() {
     repoOrFail();
     return null;
+  },
+
+  changed_elsewhere() {
+    repoOrFail();
+    return clone(elsewhere);
   },
 
   read_picture(args) {

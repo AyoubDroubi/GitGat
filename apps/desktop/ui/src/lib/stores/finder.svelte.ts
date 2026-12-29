@@ -63,6 +63,18 @@ class FinderStore {
     return this.readFile(this.seq);
   }
 
+  /** Finds one commit, on whatever branch, and shows it. */
+  async openCommit(id: string): Promise<void> {
+    this.begin();
+    this.path = null;
+    this.text = id;
+    history.pick(null);
+    this.running = true;
+    const seq = this.seq;
+    await this.look(seq);
+    if (seq === this.seq) this.select(0);
+  }
+
   /** The next page of the file's commits. */
   async more(): Promise<void> {
     if (this.path !== null && this.hasMore && !this.running) await this.readFile(this.seq);
