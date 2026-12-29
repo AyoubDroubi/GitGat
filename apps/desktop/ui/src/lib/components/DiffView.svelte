@@ -374,22 +374,6 @@
   {:else}
     <div class="grow"></div>
   {/if}
-  {#if text && changes.length > 0}
-    <div class="steps" role="group" aria-label="Changes in this file">
-      <span aria-live="polite">Change {now + 1} of {changes.length}</span>
-      <button type="button" title="Previous change (Shift+F7)" disabled={now === 0} onclick={() => step(-1)}>Previous</button>
-      <button type="button" title="Next change (F7)" disabled={now >= changes.length - 1} onclick={() => step(1)}>Next</button>
-      <button
-        type="button"
-        aria-pressed={wraps}
-        disabled={!canWrap}
-        title={canWrap ? undefined : "This diff is too long to wrap its lines"}
-        onclick={() => (look.wrap = !look.wrap)}>Wrap lines</button
-      >
-      {@render spaces()}
-      <button type="button" title={chosen.size > 0 ? "Copy the chosen lines" : "Copy this change, without line numbers and signs"} onclick={copy}>Copy</button>
-    </div>
-  {/if}
   {#if text}
     <div class="toggle" role="group" aria-label="Diff layout">
       <button type="button" aria-pressed={mode === "unified"} onclick={() => (mode = "unified")}
@@ -400,6 +384,23 @@
   {/if}
   {@render actions?.()}
 </header>
+{#if text && changes.length > 0}
+  <div class="steps" role="group" aria-label="Changes in this file">
+    <span aria-live="polite">Change {now + 1} of {changes.length}</span>
+    <button type="button" title="Previous change (Shift+F7)" disabled={now === 0} onclick={() => step(-1)}>Previous</button>
+    <button type="button" title="Next change (F7)" disabled={now >= changes.length - 1} onclick={() => step(1)}>Next</button>
+    <span class="gap"></span>
+    <button
+      type="button"
+      aria-pressed={wraps}
+      disabled={!canWrap}
+      title={canWrap ? undefined : "This diff is too long to wrap its lines"}
+      onclick={() => (look.wrap = !look.wrap)}>Wrap lines</button
+    >
+    {@render spaces()}
+    <button type="button" title={chosen.size > 0 ? "Copy the chosen lines" : "Copy this change, without line numbers and signs"} onclick={copy}>Copy</button>
+  </div>
+{/if}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="body" bind:this={body} role="group" aria-label="The changes of the file" tabindex="-1" aria-busy={loading} onkeydown={onBodyKeydown}>
@@ -511,9 +512,12 @@
   }
   .steps {
     display: flex;
+    flex: none;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+    padding: 7px 20px;
+    border-bottom: 1px solid var(--line);
     color: var(--fg-1);
     font-size: var(--fs-sm);
   }
@@ -533,8 +537,13 @@
     color: var(--fg-2);
     cursor: not-allowed;
   }
+  .steps .gap {
+    flex: 1;
+  }
   .steps button[aria-pressed="true"] {
+    background: var(--volt-soft);
     border-color: var(--volt-text);
+    color: var(--volt-text);
   }
   .toggle {
     display: flex;
