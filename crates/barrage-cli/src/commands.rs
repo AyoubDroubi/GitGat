@@ -8,9 +8,9 @@ use std::{
 
 use barrage_core::{AssetKind, ChangeKind, FileChange, RepoPath};
 use barrage_git::{
-    AffectedFile, Branch, CommitFile, CommitSummary, DiffKind, FileDiff, FileState, GitCli,
-    GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret, Side,
-    Suspect, Unfinished, Warning, standard::UnrealChoice,
+    AffectedFile, Branch, ChangedOnBoth, CommitFile, CommitSummary, DiffKind, FileDiff, FileState,
+    GitCli, GitError, GitErrorKind, LineKind, OperationGuard, OperationSlot, RefEntry, Secret,
+    Side, Suspect, Unfinished, Warning, standard::UnrealChoice,
 };
 use barrage_lfs::{Asset, LockRules, UnlistedFile};
 use chrono::DateTime;
@@ -113,6 +113,20 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
         }
         Command::Fetch => fetch(&open(&[Network]).await?).await,
         Command::Pull => pull(&open(&[Network, Worktree]).await?).await,
+        Command::Combine {
+            from,
+            mine,
+            theirs,
+            write,
+        } => {
+            // Files that come can be with LFS on the server.
+            let slots: &'static [OperationSlot] = match write {
+                Some(_) => &[Network, Worktree],
+                None => &[],
+            };
+            let choices = sides(&mine, &theirs)?;
+            combine(&open(slots).await?, from.as_deref(), &choices, write).await
+        }
         Command::Push {
             branch,
             set_upstream,
@@ -1442,6 +1456,226 @@ async fn pull(repo: &Repo<'_>) -> Answer {
             }
         },
     ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Combined {
+    /// The new tip of the branch; `null` when this only shows what would happen.
+    commit: Option<String>,
+    branch: String,
+    /// `origin/main`
+    from: String,
+    ours: String,
+    /// The id for --write.
+    theirs: String,
+    ours_count: usize,
+    theirs_count: usize,
+    /// The newest ones that come.
+    commits: Vec<Commit>,
+    /// Files that change in the folder. Empty while a version is not chosen.
+    files: Vec<String>,
+    /// Changed on both sides, and no version is chosen.
+    both: Vec<OnBoth>,
+    /// `false` when choosing versions cannot solve `both`.
+    choosable: bool,
+    /// Files with changes that are not committed, which would have to change.
+    in_the_way: Vec<OnBoth>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OnBoth {
+    path: String,
+    /// How it is written here, when only that differs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yours: Option<String>,
+    /// Who changed it last on the other side; empty when that is not known.
+    author: String,
+}
+
+impl From<ChangedOnBoth> for OnBoth {
+    fn from(f: ChangedOnBoth) -> Self {
+        OnBoth {
+            path: f.path,
+            yours: f.yours,
+            author: f.author_name,
+        }
+    }
+}
+
+/// The version that stays for each named file.
+fn sides(mine: &[String], theirs: &[String]) -> Result<BTreeMap<String, Side>, Failure> {
+    let mut out = BTreeMap::new();
+    let named = mine.iter().map(|path| (path, Side::Mine));
+    for (path, side) in named.chain(theirs.iter().map(|path| (path, Side::Theirs))) {
+        let path = parse_path(path)?.as_str().to_owned();
+        if out.get(&path).is_some_and(|other| *other != side) {
+            return Err(Failure::new(
+                Code::Usage,
+                format!("`{path}` has both --mine and --theirs"),
+            ));
+        }
+        out.insert(path, side);
+    }
+    Ok(out)
+}
+
+async fn combine(
+    repo: &Repo<'_>,
+    from: Option<&str>,
+    choices: &BTreeMap<String, Side>,
+    write: Option<String>,
+) -> Answer {
+    let look = async |choices: &BTreeMap<String, Side>| {
+        repo.git.preview_choosing(from, choices, repo.cancel).await
+    };
+    let mut plan = look(&BTreeMap::new()).await?;
+    if let Some(path) = choices
+        .keys()
+        .find(|p| plan.both.iter().all(|f| f.path != **p))
+    {
+        return Err(Failure::new(
+            Code::Git(GitErrorKind::InvalidInput),
+            format!("`{path}` was not changed on both sides: there is no version to choose"),
+        ));
+    }
+    let mut commit = None;
+    if let Some(id) = write {
+        if id.len() < SHORT_ID || !plan.theirs.starts_with(&id) {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::InvalidInput),
+                format!(
+                    "`{}` is at {} now, not at `{id}`. Look at the preview again",
+                    plan.upstream,
+                    short(&plan.theirs)
+                ),
+            ));
+        }
+        let open: Vec<&str> = plan
+            .both
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|path| !choices.contains_key(*path))
+            .collect();
+        if plan.choosable && !open.is_empty() {
+            return Err(Failure::new(
+                Code::Git(GitErrorKind::Conflicts),
+                format!(
+                    "changed on both sides, and no version is chosen: {}",
+                    open.join(", ")
+                ),
+            ));
+        }
+        if !choices.is_empty() {
+            plan = look(choices).await?;
+        }
+        let (ours, theirs) = (&plan.ours, &plan.theirs);
+        let made = match from {
+            Some(from) => {
+                let work = repo
+                    .git
+                    .update_from(from, ours, theirs, choices, repo.cancel);
+                work.await
+            }
+            None => {
+                let work = repo
+                    .git
+                    .combine_choosing(ours, theirs, choices, repo.cancel);
+                work.await
+            }
+        };
+        commit = Some(made.map_err(Failure::from_network)?);
+    } else if !choices.is_empty() {
+        let chosen = look(choices).await?;
+        // While one is missing, only those that are still to be chosen are named.
+        plan.both.retain(|f| !choices.contains_key(&f.path));
+        if plan.both.is_empty() {
+            plan = chosen;
+        }
+    }
+    Ok(reply(
+        Combined {
+            commit,
+            branch: plan.branch,
+            from: plan.upstream,
+            ours: plan.ours,
+            theirs: plan.theirs,
+            ours_count: plan.ours_count,
+            theirs_count: plan.theirs_count,
+            commits: plan
+                .commits
+                .into_iter()
+                .map(|c| Commit::new(c, None))
+                .collect(),
+            files: plan.files,
+            both: plan.both.into_iter().map(Into::into).collect(),
+            choosable: plan.choosable,
+            in_the_way: plan.in_the_way.into_iter().map(Into::into).collect(),
+        },
+        combined_text,
+    ))
+}
+
+fn combined_text(c: &Combined) -> String {
+    let (branch, from) = (clean(&c.branch), clean(&c.from));
+    if let Some(id) = &c.commit {
+        return format!(
+            "{branch} is at {} now, with {} new commits of {from}. Nothing is pushed.",
+            short(id),
+            c.theirs_count
+        );
+    }
+    let mut out = format!(
+        "Nothing has changed yet. {branch} has {} commits of its own, {from} has {} new ones.",
+        c.ours_count, c.theirs_count
+    );
+    for commit in &c.commits {
+        let _ = write!(out, "\n  {}", commit.text());
+    }
+    if c.commits.len() < c.theirs_count {
+        let _ = write!(
+            out,
+            "\n  and {} older ones",
+            c.theirs_count - c.commits.len()
+        );
+    }
+    let mut list = |title: &str, files: &[OnBoth]| {
+        if !files.is_empty() {
+            let _ = write!(out, "\n{title}");
+        }
+        for f in files {
+            let _ = write!(out, "\n  {}", clean(&f.path));
+            if let Some(yours) = &f.yours {
+                let _ = write!(out, ", here {}", clean(yours));
+            }
+            if !f.author.is_empty() {
+                let _ = write!(out, " ({})", clean(&f.author));
+            }
+        }
+    };
+    list("Changed on both sides:", &c.both);
+    list("In the way, changed here and not committed:", &c.in_the_way);
+    if !c.files.is_empty() {
+        out.push_str("\nFiles that change:");
+        for path in &c.files {
+            let _ = write!(out, "\n  {}", clean(path));
+        }
+    }
+    if !c.both.is_empty() {
+        out.push_str(if c.choosable {
+            "\nChoose a version for each: --mine <path> or --theirs <path>."
+        } else {
+            "\nChoosing a version does not solve this. A person has to look at these files."
+        });
+    } else if c.in_the_way.is_empty() {
+        let _ = write!(
+            out,
+            "\nThe same command with --write {} does it.",
+            short(&c.theirs)
+        );
+    }
+    out
 }
 
 #[derive(Serialize)]

@@ -45,6 +45,7 @@ barrage files                                                    lists files suc
 barrage stage | unstage | commit | switch | branch               local changes
 barrage undo-commit | revert | resolve                           take back a commit, choose a version in a conflict
 barrage fetch | pull | push                                      network
+barrage combine                                                  joins both sides in one commit: shows it first, does it with --write
 barrage doctor                                                   checks git, git-lfs, the remote and the rules
 barrage describe [command]                                       every command, argument and error code, as JSON
 barrage skill --install | --remove                               teaches Claude Code to use it

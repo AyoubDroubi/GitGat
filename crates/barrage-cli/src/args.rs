@@ -148,6 +148,21 @@ pub enum Command {
     Fetch,
     /// Update the current branch from its upstream, fast-forward only
     Pull,
+    /// Join your commits and the new ones of the server in one commit. Shows what it would do; only --write does it
+    Combine {
+        /// Bring in this other branch instead, such as `main` or `origin/main`
+        #[arg(long, value_name = "BRANCH")]
+        from: Option<String>,
+        /// Changed on both sides: your version of this file stays, whole. A person decides that
+        #[arg(long, value_name = "PATH")]
+        mine: Vec<String>,
+        /// Changed on both sides: the other version of this file stays, whole. A person decides that
+        #[arg(long, value_name = "PATH")]
+        theirs: Vec<String>,
+        /// Do it. Takes the id that the preview names, so that nothing newer comes in unseen
+        #[arg(long, value_name = "ID")]
+        write: Option<String>,
+    },
     /// Send a branch to origin. Never forced
     Push {
         /// Branch to send (default: the current branch)
@@ -317,7 +332,7 @@ impl Access {
             | "files list" | "why" | "try-rule" => Access::ReadOnly,
             "stage" | "unstage" | "commit" | "undo-commit" | "revert" | "resolve" | "switch"
             | "branch create" | "branch delete" | "files create" | "skill" => Access::Local,
-            "fetch" | "pull" | "push" | "doctor" => Access::Network,
+            "fetch" | "pull" | "combine" | "push" | "doctor" => Access::Network,
             _ => return None,
         })
     }

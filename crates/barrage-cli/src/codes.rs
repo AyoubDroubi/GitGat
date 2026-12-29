@@ -163,7 +163,7 @@ impl Code {
                 NoUpstream => "Run `barrage push --set-upstream` first.",
                 UntrackedDiscard => "Untracked files are never deleted.",
                 Conflicts => {
-                    "Two people changed the same file. A person decides which version stays: `barrage resolve <path> --use mine` or `--use theirs` takes one whole. A file put right by hand is staged by name."
+                    "Two people changed the same file. A person decides which version stays: `barrage resolve <path> --use mine` or `--use theirs` takes one whole. A file put right by hand is staged by name. In `barrage combine` it is `--mine <path>` or `--theirs <path>`."
                 }
                 NothingToCommit => "Stage something first with `barrage stage`.",
                 IdentityUnknown => "Set `user.name` and `user.email` in the Git configuration.",
@@ -192,7 +192,9 @@ impl Code {
                     "The branch is checked out, here or in another worktree. Switch away from it first."
                 }
                 NotFullyMerged => "Merge the branch first. Barrage never deletes unmerged work.",
-                Diverged => "A person has to merge or rebase. Barrage only fast-forwards.",
+                Diverged => {
+                    "`barrage pull` only fast-forwards. `barrage combine` shows what joining both sides would do. Show that to a person, who decides."
+                }
                 RejectedNonFastForward => {
                     "The remote has newer commits. Run `barrage pull` first. Barrage never forces a push."
                 }

@@ -223,6 +223,7 @@ mod tests {
                 "branch delete",
                 "fetch",
                 "pull",
+                "combine",
                 "push",
                 "doctor",
                 "describe",

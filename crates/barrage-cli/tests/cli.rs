@@ -601,6 +601,88 @@ fn a_conflict_is_solved_with_one_version() {
     );
 }
 
+/// Both sides have a new commit that changes README.md; the server's also adds a file.
+fn both_changed() -> TestRepo {
+    let repo = TestRepo::new();
+    let other = repo.clone_second();
+    other.write("README.md", b"theirs\n");
+    other.write("new.txt", b"new\n");
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-qm", "from the server"]);
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.write("README.md", b"mine\n");
+    repo.git(&["commit", "-qam", "from here"]);
+    ok(&repo, &["fetch"]);
+    repo
+}
+
+#[test]
+fn a_combine_is_shown_first_and_wants_a_version_for_each_file() {
+    let repo = both_changed();
+    let read = |name: &str| std::fs::read(repo.work.path().join(name)).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let plan = ok(&repo, &["combine"]);
+    assert_eq!(plan["commit"], Value::Null);
+    assert_eq!(
+        (&plan["oursCount"], &plan["theirsCount"]),
+        (&1.into(), &1.into())
+    );
+    assert_eq!(plan["commits"][0]["summary"], "from the server");
+    assert_eq!(plan["both"][0]["path"], "README.md");
+    assert_eq!(plan["choosable"], true);
+    let id = plan["theirs"].as_str().unwrap();
+
+    fails(&repo, &["combine", "--write", id], 3, "conflicts");
+    let absent = ["combine", "--mine", "new.txt"];
+    fails(&repo, &absent, 2, "invalid_input");
+    let twice = ["combine", "--mine", "README.md", "--theirs", "README.md"];
+    fails(&repo, &twice, 2, "usage");
+    let chosen = ok(&repo, &["combine", "--mine", "README.md"]);
+    assert_eq!(strings(&chosen["files"]), ["new.txt"]);
+    assert_eq!(chosen["both"].as_array().unwrap().len(), 0);
+    // Not the commit that was shown, or too little of its id.
+    for wrong in [head.trim(), &id[..3]] {
+        let args = ["combine", "--mine", "README.md", "--write", wrong];
+        fails(&repo, &args, 2, "invalid_input");
+    }
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+    let done = ok(
+        &repo,
+        &["combine", "--mine", "README.md", "--write", &id[..7]],
+    );
+    assert_eq!(done["commit"], repo.git(&["rev-parse", "HEAD"]).trim());
+    assert_eq!(
+        (read("README.md"), read("new.txt")),
+        (b"mine\n".to_vec(), b"new\n".to_vec())
+    );
+    let parents = repo.git(&["log", "-1", "--format=%P"]);
+    assert_eq!(parents.trim(), format!("{} {id}", head.trim()));
+    // Nothing went to the server.
+    assert_eq!(repo.git(&["rev-parse", "origin/main"]).trim(), id);
+}
+
+#[test]
+fn a_combine_brings_in_another_branch() {
+    let repo = TestRepo::new();
+    repo.git(&["switch", "-q", "-c", "side"]);
+    repo.write("side.txt", b"side\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "side"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit_at("mine", 1_700_000_000);
+    let plan = ok(&repo, &["combine", "--from", "side"]);
+    assert_eq!(
+        (&plan["from"], &plan["files"][0]),
+        (&"side".into(), &"side.txt".into())
+    );
+    let id = plan["theirs"].as_str().unwrap();
+    ok(&repo, &["combine", "--from", "side", "--write", id]);
+    assert!(repo.work.path().join("side.txt").exists());
+    fails(&repo, &["combine", "--from", "side"], 2, "invalid_input");
+}
+
 #[test]
 fn unstaging_a_rename_takes_back_both_halves() {
     let repo = TestRepo::new();

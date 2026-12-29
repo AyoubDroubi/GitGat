@@ -90,6 +90,17 @@ impl GitCli {
         Ok(plan.combine)
     }
 
+    /// The same with a chosen version for each file that was changed on both
+    /// sides: which files would change then. `from` is `None` for the upstream.
+    pub async fn preview_choosing(
+        &self,
+        from: Option<&str>,
+        choices: &BTreeMap<String, Side>,
+        cancel: &CancellationToken,
+    ) -> Result<Combine, GitError> {
+        Ok(self.plan_combine(from, choices, cancel).await?.combine)
+    }
+
     /// Brings the new commits of another branch, `main` or `origin/main`, into
     /// the one that is checked out: like a combine, or without a new commit when
     /// the branch has none of its own.
