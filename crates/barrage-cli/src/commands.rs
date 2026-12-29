@@ -529,13 +529,35 @@ async fn status(repo: &Repo<'_>, limit: usize) -> Answer {
 
 // ---- assets and rules ---------------------------------------------------
 
+/// A change that is not in the checked-out commit, as of the last fetch.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ElsewhereLine {
+    branch: String,
+    commit: String,
+    author: String,
+    /// In seconds since 1970.
+    time: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetLine {
+    #[serde(flatten)]
+    asset: Asset,
+    /// Somebody changed it on the default branch.
+    newer_on: Option<ElsewhereLine>,
+    /// Somebody changed it on another branch in the last 30 days.
+    also_changed_on: Option<ElsewhereLine>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Assets {
     source: String,
     /// How many of the matching assets there are of each kind.
     counts: BTreeMap<&'static str, usize>,
-    assets: Vec<Asset>,
+    assets: Vec<AssetLine>,
     total: usize,
     truncated: bool,
     /// Files whose names cannot be used: whether they are protected is not
@@ -562,6 +584,36 @@ async fn assets(
         *counts.entry(a.kind.as_str()).or_insert(0) += 1;
     }
     assets.truncate(limit);
+    let mut elsewhere: BTreeMap<String, barrage_git::Elsewhere> = repo
+        .git
+        .changed_elsewhere(repo.cancel)
+        .await?
+        .into_iter()
+        .map(|e| (e.path.clone(), e))
+        .collect();
+    let assets: Vec<AssetLine> = assets
+        .into_iter()
+        .map(|asset| {
+            let found = elsewhere.remove(asset.path.as_str());
+            let is_default = found.as_ref().is_some_and(|e| e.is_default);
+            let line = found.map(|e| ElsewhereLine {
+                branch: e.branch,
+                commit: e.commit,
+                author: e.author,
+                time: e.time,
+            });
+            let (newer_on, also_changed_on) = if is_default {
+                (line, None)
+            } else {
+                (None, line)
+            };
+            AssetLine {
+                asset,
+                newer_on,
+                also_changed_on,
+            }
+        })
+        .collect();
     let unlisted_total = list.unlisted.len();
     let mut unlisted = list.unlisted;
     unlisted.truncate(limit);
@@ -578,16 +630,33 @@ async fn assets(
         |l| {
             let mut out = format!("{} protected files ({})", l.total, clean(&l.source));
             for a in &l.assets {
-                let size = a
+                let asset = &a.asset;
+                let size = asset
                     .size
                     .map_or_else(|| "?".to_owned(), |bytes| bytes.to_string());
                 let _ = write!(
                     out,
                     "\n{:<10} {size:>12} {}{}",
-                    a.kind.as_str(),
-                    clean(a.path.as_str()),
-                    if a.is_new { " [new]" } else { "" }
+                    asset.kind.as_str(),
+                    clean(asset.path.as_str()),
+                    if asset.is_new { " [new]" } else { "" }
                 );
+                if let Some(e) = &a.newer_on {
+                    let _ = write!(
+                        out,
+                        " [newer on {}, by {}]",
+                        clean(&e.branch),
+                        clean(&e.author)
+                    );
+                }
+                if let Some(e) = &a.also_changed_on {
+                    let _ = write!(
+                        out,
+                        " [also on {}, by {}]",
+                        clean(&e.branch),
+                        clean(&e.author)
+                    );
+                }
             }
             out.push_str(&cut_note(l.assets.len(), l.total));
             if l.unlisted_total > 0 {

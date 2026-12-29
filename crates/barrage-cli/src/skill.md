@@ -22,7 +22,7 @@ It gives the branch, what changed, which files are protected (`lockable`), and u
 | Command | Does |
 |---|---|
 | `barrage status` | Branch, changed files, leftovers |
-| `barrage assets --kind blueprint --search hero` | Finds protected files by kind and name |
+| `barrage assets --kind blueprint --search hero` | Finds protected files by kind and name. `newerOn` and `alsoChangedOn` say who changed one on another branch, as of the last fetch: do not edit a file that is newer on the default branch before a pull |
 | `barrage diff <path>` | The lines of one file, `--staged` for what is staged, `--commit <id>` for what a commit changed |
 | `barrage log` | Commits, newest first, `--body` with their whole messages, `--search "<words>"` in message and author, `--path <path>` for one file |
 | `barrage show <id>` | One commit: its whole message and its files |

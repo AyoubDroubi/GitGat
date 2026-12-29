@@ -333,6 +333,30 @@ fn assets_are_filtered_and_say_when_they_were_cut() {
     assert_eq!(strings(&ok(&repo, &["rules"])["patterns"]), ["*.uasset"]);
 }
 
+#[test]
+fn assets_name_who_changed_them_on_another_branch() {
+    let repo = with_rules();
+    let path = ok(&repo, &["assets"])["assets"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mate = repo.clone_second();
+    mate.write(&path, b"by a teammate");
+    mate.git(&["commit", "-q", "-am", "newer"]);
+    mate.git(&["push", "-q", "origin", "HEAD:refs/heads/feature/archer"]);
+    repo.git(&["fetch", "-q"]);
+    let asset = &ok(&repo, &["assets"])["assets"][0];
+    assert_eq!(asset["newerOn"], Value::Null);
+    assert_eq!(asset["alsoChangedOn"]["branch"], "feature/archer");
+    assert_eq!(asset["alsoChangedOn"]["author"], "Barrage Test B");
+
+    mate.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    repo.git(&["fetch", "-q"]);
+    let asset = &ok(&repo, &["assets"])["assets"][0];
+    assert_eq!(asset["newerOn"]["branch"], "main");
+    assert_eq!(asset["alsoChangedOn"], Value::Null);
+}
+
 /// A name git holds and Barrage cannot use must not hide the other files.
 #[test]
 fn assets_report_the_names_that_cannot_be_used() {
