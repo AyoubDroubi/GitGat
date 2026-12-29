@@ -587,6 +587,9 @@ struct Assets {
     /// known. Never filtered, cut at the same limit.
     unlisted: Vec<UnlistedFile>,
     unlisted_total: usize,
+    /// `false`: the other branches could not be read, so nothing is said about
+    /// changes there.
+    other_branches_known: bool,
 }
 
 async fn assets(
@@ -607,13 +610,14 @@ async fn assets(
         *counts.entry(a.kind.as_str()).or_insert(0) += 1;
     }
     assets.truncate(limit);
-    let mut elsewhere: BTreeMap<String, barrage_git::Elsewhere> = repo
-        .git
-        .changed_elsewhere(repo.cancel)
-        .await?
-        .into_iter()
-        .map(|e| (e.path.clone(), e))
-        .collect();
+    // Only a hint: without it the list is still right.
+    let (elsewhere, other_branches_known) = match repo.git.changed_elsewhere(repo.cancel).await {
+        Ok(found) => (found, true),
+        Err(e) if repo.cancel.is_cancelled() => return Err(e.into()),
+        Err(_) => (Vec::new(), false),
+    };
+    let mut elsewhere: BTreeMap<String, barrage_git::Elsewhere> =
+        elsewhere.into_iter().map(|e| (e.path.clone(), e)).collect();
     let assets: Vec<AssetLine> = assets
         .into_iter()
         .map(|asset| {
@@ -649,6 +653,7 @@ async fn assets(
             truncated: total > limit,
             unlisted,
             unlisted_total,
+            other_branches_known,
         },
         |l| {
             let mut out = format!("{} protected files ({})", l.total, clean(&l.source));
@@ -682,6 +687,9 @@ async fn assets(
                 }
             }
             out.push_str(&cut_note(l.assets.len(), l.total));
+            if !l.other_branches_known {
+                out.push_str("\nwarning: the other branches could not be read, so changes there are not named");
+            }
             if l.unlisted_total > 0 {
                 let _ = write!(
                     out,

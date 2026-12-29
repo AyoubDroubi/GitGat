@@ -357,6 +357,18 @@ fn assets_name_who_changed_them_on_another_branch() {
     assert_eq!(asset["alsoChangedOn"], Value::Null);
 }
 
+#[test]
+fn assets_are_listed_when_other_branches_cannot_be_read() {
+    let repo = with_rules();
+    assert_eq!(ok(&repo, &["assets"])["otherBranchesKnown"], true);
+    let refs = repo.work.path().join(".git/refs/remotes/origin");
+    std::fs::create_dir_all(&refs).unwrap();
+    std::fs::write(refs.join("broken"), "1".repeat(40) + "\n").unwrap();
+    let answer = ok(&repo, &["assets"]);
+    assert_eq!(answer["otherBranchesKnown"], false);
+    assert_ne!(answer["total"], 0);
+}
+
 /// A name git holds and Barrage cannot use must not hide the other files.
 #[test]
 fn assets_report_the_names_that_cannot_be_used() {
