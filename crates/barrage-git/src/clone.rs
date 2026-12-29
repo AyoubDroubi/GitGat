@@ -9,7 +9,7 @@ use std::{
 use barrage_process::{CommandSpec, OnProgress, run};
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError, cli::QUIET_FETCH};
+use crate::{GitCli, GitError, cli::QUIET_FETCH, secrets::begins_like_a_token};
 
 /// What to clone, and where to.
 #[derive(Debug, Clone)]
@@ -62,14 +62,15 @@ fn refused(why: impl Into<String>) -> GitError {
     GitError::InvalidInput(why.into())
 }
 
-/// Whether `address` holds a password. git would write it into the folder as
-/// plain text.
-fn has_password(address: &str) -> bool {
+/// Whether `address` holds a password or a token. git would write it into the
+/// folder as plain text. A token in place of the name is known by its first
+/// letters only: without them it looks like any name, which has to stay allowed.
+fn holds_secret(address: &str) -> bool {
     address
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next())
         .and_then(|host| host.rsplit_once('@'))
-        .is_some_and(|(user, _)| user.contains(':'))
+        .is_some_and(|(user, _)| user.contains(':') || begins_like_a_token(user))
 }
 
 impl NewClone {
@@ -82,9 +83,9 @@ impl NewClone {
             return Err(refused("the address is empty or not one line"));
         }
         barrage_process::mask_address(address);
-        if has_password(address) {
+        if holds_secret(address) {
             return Err(refused(
-                "the address holds a password, and git would keep it in the folder as plain text. Leave it out: git asks for it",
+                "the address holds a password or a token, and git would keep it in the folder as plain text. Leave it out: git asks for it",
             ));
         }
         let parent = match (self.folder.is_absolute(), self.folder.parent()) {
@@ -194,5 +195,30 @@ mod tests {
             assert!(!has_password(fine), "{fine}");
         }
         assert!(has_password("https://me:word@example.invalid/game.git"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_or_a_token_in_the_address_is_seen() {
+        for bad in [
+            "https://me:word@example.invalid/a.git",
+            "https://ghp_abc123@github.com/team/game.git",
+            "https://github_pat_abc@github.com/team/game.git",
+            "https://glpat-abc@gitlab.com/team/game.git",
+        ] {
+            assert!(holds_secret(bad), "{bad}");
+        }
+        for fine in [
+            "https://github.com/team/ghp_tools.git",
+            "https://team@dev.azure.com/team/Game/_git/Game",
+            "ssh://git@github.com/team/game.git",
+            "git@github.com:team/game.git",
+        ] {
+            assert!(!holds_secret(fine), "{fine}");
+        }
     }
 }

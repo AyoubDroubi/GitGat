@@ -25,7 +25,8 @@ To update, close Gate and run the newer installer. When it says that an older ve
 ## What it does not do yet
 
 - Lock a file, or stop anybody from changing an asset that somebody else is working on.
-- Clone a repository, sign in, or show pull requests. Git asks for your sign-in itself, as it does without Gate.
+- Sign in, or show pull requests. Git asks for your sign-in itself, as it does without Gate.
+- Know every token. An address for **Clone…** that holds a password, or a token of GitHub or GitLab, is refused, because Git would keep it in the folder as plain text. Other tokens in place of the name look like a name and are not recognised.
 - Merge two versions of one file, or fetch one side for you. Settle the file in its own program or with Git, then mark it as resolved in Gate.
 - Update itself. The installer is not signed.
 - It was tried with made-up repositories on Windows 11. A real Unreal project, Azure DevOps and Windows 10 were not tried.

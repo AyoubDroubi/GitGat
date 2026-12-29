@@ -186,10 +186,12 @@ fn in_line(line: &str) -> Option<Secret> {
 }
 
 /// Starts of keys that services hand out, and how much follows at least.
-const TOKENS: [(&str, usize); 12] = [
+const TOKENS: [(&str, usize); 14] = [
     ("ghp_", 36),
     ("gho_", 36),
     ("ghs_", 36),
+    ("ghu_", 36),
+    ("ghr_", 36),
     ("github_pat_", 50),
     ("glpat-", 20),
     ("AKIA", 16),
@@ -200,6 +202,11 @@ const TOKENS: [(&str, usize); 12] = [
     ("sk-ant-", 40),
     ("npm_", 36),
 ];
+
+/// Whether `name` begins as such a key does, whatever its length.
+pub(crate) fn begins_like_a_token(name: &str) -> bool {
+    TOKENS.iter().any(|(start, _)| name.starts_with(start))
+}
 
 fn has_token(line: &str) -> bool {
     let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
