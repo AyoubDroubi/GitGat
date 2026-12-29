@@ -152,7 +152,7 @@ export function compareText(state: CompareState): string {
   switch (state.s) {
     case "checking":
     case "ready":
-      return "Opens both versions in Unreal Editor. Some asset types open as text instead. The editor opens this project and runs its own code. What you save there changes its files.";
+      return "Opens both versions in Unreal Editor; some asset types open as text. This runs the project’s own code, and what you save there changes its files.";
     case "downloading":
       return `Getting the previous version from Git LFS… ${formatBytes(state.bytes)}`;
     case "opening":
