@@ -242,6 +242,7 @@ export const deleteTag = (name: string) => callRepo<null>("delete_tag", { name }
 export const switchBranch = (name: string) => callRepo<null>("switch_branch", { name });
 export const deleteBranch = (name: string) => callRepo<null>("delete_branch", { name });
 /** `fetch` command (named so it does not shadow the global `fetch`). */
+export const checkServer = () => callRepo<null>("check_server");
 export const fetchRemote = () => callRepo<null>("fetch");
 export const pull = () => callRepo<null>("pull");
 /** What a combine will do; changes nothing. */

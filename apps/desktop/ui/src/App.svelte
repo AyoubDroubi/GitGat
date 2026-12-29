@@ -68,6 +68,10 @@
     if (repo.summary?.generation !== undefined && !runtimeMissing) untrack(() => void elsewhere.load());
   });
 
+  $effect(() => {
+    if (repo.summary?.generation !== undefined && !runtimeMissing) untrack(() => void sync.check());
+  });
+
   /** Tells two windows apart, also in the taskbar and Alt+Tab. */
   const title = $derived(
     [repo.summary?.name, repo.summary?.branch ?? repo.summary?.detachedAt?.slice(0, 7), "Barrage Gate"]
@@ -81,6 +85,7 @@
   onMount(() => {
     if (runtimeMissing) return;
     const stopExternal = watchExternalChanges();
+    const stopChecking = sync.startChecking();
     void changes.startWatching();
     api.startWarning().then(
       (warning) => warning && toasts.error(warning),
@@ -99,6 +104,7 @@
     }
     return () => {
       stopExternal();
+      stopChecking();
       changes.stopWatching();
     };
   });

@@ -9,6 +9,7 @@ interface Kept {
   files?: number;
   details?: number;
   folders?: boolean;
+  checks?: boolean;
 }
 
 function read(): Record<string, unknown> {
@@ -37,6 +38,7 @@ class ViewStore {
       files: width(kept.files) ?? undefined,
       details: width(kept.details) ?? undefined,
       folders: kept.folders === true || undefined,
+      checks: kept.checks === false ? false : undefined,
     };
   }
 
@@ -80,6 +82,14 @@ class ViewStore {
     this.keep({ folders: folders || undefined });
   }
 
+  /** Gate asks the server for new commits by itself. */
+  get checks(): boolean {
+    return this.kept.checks !== false;
+  }
+  set checks(checks: boolean) {
+    this.keep({ checks: checks ? undefined : false });
+  }
+
   /** Width of the commit details in History; `null`: what fits the window. */
   get details(): number | null {
     return this.kept.details ?? null;
@@ -90,7 +100,7 @@ class ViewStore {
 
   reset(): void {
     this.ignoreSpaces = false;
-    this.keep({ screen: undefined, diff: undefined, files: undefined, details: undefined, folders: undefined });
+    this.keep({ screen: undefined, diff: undefined, files: undefined, details: undefined, folders: undefined, checks: undefined });
   }
 }
 

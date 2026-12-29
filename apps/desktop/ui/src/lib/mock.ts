@@ -1299,6 +1299,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  check_server() {
+    repoOrFail();
+    return null;
+  },
+
   pull() {
     const r = repoOrFail();
     const head = headBranch(r);

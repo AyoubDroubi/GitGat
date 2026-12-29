@@ -7,6 +7,7 @@
   import { keysDialog } from "../lib/components/KeysDialog.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { toasts } from "../lib/stores/toast.svelte";
+  import { view } from "../lib/view.svelte";
   import { theme } from "../lib/theme.svelte";
   import type { Theme, ToolVersions } from "../lib/types";
   // Read at build time; a test keeps it equal to the app's own version.
@@ -209,6 +210,13 @@
 
     <section class="card" aria-labelledby="repo-title">
       <h2 id="repo-title">Repository</h2>
+      <label class="item">
+        <span class="item-text">
+          <span class="item-label">Check the server for new commits</span>
+          <span class="note">When a repository opens, and every 10 minutes while this window is in front. It changes none of your files.</span>
+        </span>
+        <input type="checkbox" bind:checked={view.checks} />
+      </label>
       <div class="item column">
         <div class="row">
           <span class="item-text">

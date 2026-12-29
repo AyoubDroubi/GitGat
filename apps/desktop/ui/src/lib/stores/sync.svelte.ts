@@ -7,11 +7,19 @@ import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
 import { splitPath } from "../format";
 import type { CombineView, SyncProgress } from "../types";
+import { view } from "../view.svelte";
 import { toasts } from "./toast.svelte";
 
 export type SyncOp = "fetch" | "pull" | "push";
 
 export const PROGRESS_EVERY_MS = 500;
+
+/** While the window is in front. */
+export const CHECK_EVERY_MS = 10 * 60_000;
+/** When the person comes back to the window. */
+export const CHECK_ON_RETURN_MS = 5 * 60_000;
+/** After so many failures only a click asks the server again. */
+const FAILURES = 2;
 
 export const RUNNING_LABEL: Record<SyncOp, string> = {
   fetch: "Fetching…",
@@ -65,6 +73,12 @@ class SyncStore {
   /** Which version stays, by path, for the files of `plan.both`. */
   choices = $state<Record<string, "mine" | "theirs">>({});
 
+  /** Since when the server did not answer a check (Unix ms); null while it does. */
+  offlineSince = $state<number | null>(null);
+  private checking: Promise<void> | null = null;
+  private failures = 0;
+  private lastChecked = 0;
+
   /** What a sync button has to wait for, in words; null when nothing runs. */
   get waiting(): string | null {
     if (this.running) return `Wait until the ${this.running} is done`;
@@ -86,7 +100,70 @@ class SyncStore {
       this.plan = null;
       this.combining = false;
       this.downloading = false;
+      this.offlineSince = null;
+      this.failures = 0;
+      this.lastChecked = 0;
+      this.checking = null;
     });
+  }
+
+  /**
+   * Asks the server for new commits, without a word: no message, no sign-in,
+   * and never while something else runs. `after`: only when the last time is
+   * so many ms ago.
+   */
+  check(after = 0): Promise<void> {
+    if (!view.checks || this.checking || this.waiting || this.failures >= FAILURES) return Promise.resolve();
+    if (!repo.summary?.remote || Date.now() - Math.max(this.lastChecked, this.lastFetched ?? 0) < after) return Promise.resolve();
+    const here = repo.here();
+    this.lastChecked = Date.now();
+    const ask = async () => {
+      try {
+        await api.checkServer();
+        if (!here.isOpen()) return;
+        this.answered();
+        this.lastFetched = Date.now();
+        await Promise.all([repo.refreshHead(), branches.loaded ? branches.refresh() : null, history.revalidate()]);
+      } catch (e) {
+        // Ended for something that the person clicked, or git is at work somewhere else.
+        if (!here.isOpen() || ["cancelled", "interrupted", "busy", "busy_elsewhere"].includes(toApiError(e).kind)) return;
+        this.failures++;
+        this.offlineSince ??= Date.now();
+      }
+    };
+    const checking = ask().finally(() => {
+      if (this.checking === checking) this.checking = null;
+    });
+    this.checking = checking;
+    return checking;
+  }
+
+  private answered(): void {
+    this.failures = 0;
+    this.offlineSince = null;
+  }
+
+  /** Checks at intervals until the returned function is called. */
+  startChecking(): () => void {
+    const inFront = () => document.visibilityState === "visible" && document.hasFocus();
+    const timer = setInterval(() => inFront() && void this.check(CHECK_EVERY_MS), 60_000);
+    const back = () => void this.check(CHECK_ON_RETURN_MS);
+    window.addEventListener("focus", back);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", back);
+    };
+  }
+
+  /** Ends a check: what the person clicked goes first. Call it only when `isChecking`. */
+  async makeWay(): Promise<void> {
+    const { checking } = this;
+    if (!checking) return;
+    await api.cancelNetwork().catch(() => {});
+    await checking;
+  }
+  get isChecking(): boolean {
+    return this.checking !== null;
   }
 
   /** Asks how far the operation is that starts now, until the returned function is called. */
@@ -125,10 +202,12 @@ class SyncStore {
     const stop = this.follow();
     let ok = false;
     try {
+      if (this.checking) await this.makeWay();
       if (op === "fetch") await api.fetchRemote();
       else if (op === "pull") await api.pull();
       else await api.push(target!, upstream);
       ok = true;
+      if (here.isOpen()) this.answered();
       if (op !== "push" && here.isOpen()) this.lastFetched = Date.now();
       toasts.success(
         here.say(op === "fetch" ? "Fetched from origin" : op === "pull" ? "Pulled from origin" : `Pushed ${target}`),
@@ -163,6 +242,7 @@ class SyncStore {
     const here = repo.here();
     this.detecting = true;
     try {
+      if (this.checking) await this.makeWay();
       const branch = await api.detectDefaultBranch();
       if (here.isOpen()) repo.summary = { ...repo.summary, defaultBranch: branch };
       toasts.success(here.say(`Default branch is ${branch}`));
@@ -232,6 +312,7 @@ class SyncStore {
     this.cancelling = false;
     const stop = this.follow();
     try {
+      if (this.checking) await this.makeWay();
       const { notBack, failed } = await api.pullChoosing(paths, side);
       if (notBack.length > 0) {
         const files = notBack.length === 1 ? splitPath(notBack[0]).name : `${notBack.length} files`;
@@ -273,6 +354,7 @@ class SyncStore {
     const stop = this.follow();
     let ok = false;
     try {
+      if (this.checking) await this.makeWay();
       const choices = $state.snapshot(this.choices);
       if (from) await api.updateFrom(from, plan.ours, plan.theirs, choices);
       else await api.combine(plan.ours, plan.theirs, choices);
@@ -311,6 +393,7 @@ class SyncStore {
     this.cancelling = false;
     const stop = this.follow();
     try {
+      if (this.checking) await this.makeWay();
       const lacking = await api.downloadMissing();
       if (lacking.length === 0) toasts.success(here.say("Downloaded the missing assets"));
       return here.isOpen() ? lacking : null;
