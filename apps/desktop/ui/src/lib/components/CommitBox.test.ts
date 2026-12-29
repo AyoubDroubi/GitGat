@@ -106,6 +106,15 @@ describe("CommitBox with a dialog open", () => {
     expect(summary.value).toBe("the next one");
   });
 
+  it("Ctrl+Enter from outside the box asks for the summary when there is none", async () => {
+    const oncommit = vi.fn();
+    const { getByLabelText } = render(CommitBox, { stagedCount: 2, branch: "main", oncommit });
+    expect(document.activeElement).toBe(document.body);
+    await fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    expect(document.activeElement).toBe(getByLabelText("Summary"));
+    expect(oncommit).not.toHaveBeenCalled();
+  });
+
   it("Ctrl+Enter does not commit while a <dialog> is open", async () => {
     const oncommit = vi.fn().mockResolvedValue(true);
     const dialog = document.createElement("dialog");
