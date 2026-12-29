@@ -5,10 +5,12 @@ import { changes } from "./changes.svelte";
 import { history } from "./history.svelte";
 import { repo } from "./repo.svelte";
 import { splitPath } from "../format";
-import type { CombineView } from "../types";
+import type { CombineView, SyncProgress } from "../types";
 import { toasts } from "./toast.svelte";
 
 export type SyncOp = "fetch" | "pull" | "push";
+
+export const PROGRESS_EVERY_MS = 500;
 
 export const RUNNING_LABEL: Record<SyncOp, string> = {
   fetch: "Fetching…",
@@ -44,6 +46,8 @@ class SyncStore {
   running = $state<SyncOp | null>(null);
   /** The running operation was asked to stop. */
   cancelling = $state(false);
+  /** How far the running operation is, once git says so. */
+  progress = $state.raw<SyncProgress | null>(null);
   /** Unix ms of the last successful fetch or pull this session. */
   lastFetched = $state<number | null>(null);
   /** "Detect default branch" is running (holds the backend's network slot). */
@@ -73,6 +77,7 @@ class SyncStore {
   constructor() {
     repo.onOpen(() => {
       this.running = null;
+      this.progress = null;
       this.cancelling = false;
       this.detecting = false;
       this.lastFetched = null;
@@ -80,6 +85,26 @@ class SyncStore {
       this.combining = false;
       this.downloading = false;
     });
+  }
+
+  /** Asks how far the operation is that starts now, until the returned function is called. */
+  private follow(): () => void {
+    const here = repo.here();
+    let ended = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    this.progress = null;
+    const ask = async () => {
+      const progress = await api.networkProgress().catch(() => null);
+      if (ended || !here.isOpen()) return;
+      this.progress = progress;
+      timer = setTimeout(ask, PROGRESS_EVERY_MS);
+    };
+    timer = setTimeout(ask, PROGRESS_EVERY_MS);
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+      if (here.isOpen()) this.progress = null;
+    };
   }
 
   /**
@@ -95,6 +120,7 @@ class SyncStore {
     const here = repo.here();
     this.running = op;
     this.cancelling = false;
+    const stop = this.follow();
     let ok = false;
     try {
       if (op === "fetch") await api.fetchRemote();
@@ -114,6 +140,7 @@ class SyncStore {
       else if (err.kind === "interrupted") toasts.info(here.say(err.message));
       else if (!here.isOpen() || !(await this.explain(op, err.kind))) here.failed(err);
     } finally {
+      stop();
       if (here.isOpen()) {
         this.running = null;
         this.cancelling = false;
@@ -201,6 +228,7 @@ class SyncStore {
     this.plan = null;
     this.running = "pull";
     this.cancelling = false;
+    const stop = this.follow();
     try {
       const { notBack, failed } = await api.pullChoosing(paths, side);
       if (notBack.length > 0) {
@@ -224,6 +252,7 @@ class SyncStore {
       if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say(err.message));
       else here.failed(err);
     } finally {
+      stop();
       if (here.isOpen()) {
         this.running = null;
         this.cancelling = false;
@@ -239,6 +268,7 @@ class SyncStore {
     const here = repo.here();
     this.combining = true;
     this.cancelling = false;
+    const stop = this.follow();
     let ok = false;
     try {
       const choices = $state.snapshot(this.choices);
@@ -259,6 +289,7 @@ class SyncStore {
       if (err.kind === "cancelled" || err.kind === "interrupted") toasts.info(here.say(err.message));
       else here.failed(err);
     } finally {
+      stop();
       if (here.isOpen()) {
         this.combining = false;
         this.cancelling = false;
@@ -276,6 +307,7 @@ class SyncStore {
     const here = repo.here();
     this.downloading = true;
     this.cancelling = false;
+    const stop = this.follow();
     try {
       const lacking = await api.downloadMissing();
       if (lacking.length === 0) toasts.success(here.say("Downloaded the missing assets"));
@@ -286,6 +318,7 @@ class SyncStore {
       else here.failed(err);
       return null;
     } finally {
+      stop();
       if (here.isOpen()) {
         this.downloading = false;
         this.cancelling = false;

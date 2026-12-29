@@ -17,6 +17,8 @@ import type {
   RulePreview,
   SuggestOptions,
   Suspect,
+  SyncProgress,
+  Cloned,
   AffectedFile,
   ApiErrorData,
   AssetQuery,
@@ -259,6 +261,8 @@ export const combineVersions = (ours: string, theirs: string, path: string) =>
 export const pushSize = (branch: string) => callRepo<PushSize>("push_size", { branch });
 export const push = (branch: string, setUpstream = false) =>
   callRepo<null>("push", { branch, setUpstream });
+/** `null`: nothing runs, or git has not said yet. */
+export const networkProgress = () => callRepo<SyncProgress | null>("network_progress");
 export const cancelNetwork = () => callRepo<null>("cancel_network");
 /** `git remote set-head origin --auto`; resolves with the default branch (`origin/main`). */
 export const detectDefaultBranch = () => callRepo<string>("detect_default_branch");
@@ -334,6 +338,10 @@ export const canUndoRepoFile = (id: RepoFileId, text: string, added: boolean) =>
   callRepo<boolean>("can_undo_repo_file", { id, text, added });
 /** Null where no repository can start: only an Unreal project without Git is offered one. */
 export const startable = (path: string) => call<Startable | null>("startable", { path });
+/** An error means that the folder is not there. */
+export const cloneRepo = (address: string, path: string) => call<Cloned>("clone_repo", { address, path });
+export const cloneProgress = () => call<SyncProgress | null>("clone_progress");
+export const cancelClone = () => call<null>("cancel_clone");
 export const startRepo = (path: string, leaveOut: boolean, protect: boolean) =>
   call<string[]>("start_repo", { path, leaveOut, protect });
 export const licenceText = (id: LicenceId, year: number, holder: string) =>
@@ -427,11 +435,11 @@ export async function mockAutoOpen(): Promise<string | null> {
 }
 
 /** Folder picker; `null` when the user cancels. */
-export async function pickFolder(): Promise<string | null> {
+export async function pickFolder(title = "Open repository"): Promise<string | null> {
   try {
     if (isMock()) return (await loadMock()).mockPickFolder();
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const picked = await open({ directory: true, multiple: false, title: "Open repository" });
+    const picked = await open({ directory: true, multiple: false, title });
     return typeof picked === "string" ? picked : null;
   } catch (e) {
     throw toApiError(e);

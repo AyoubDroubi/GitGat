@@ -1,5 +1,6 @@
 <script lang="ts">
   import { firstClick } from "../lib/clicks";
+  import { cloneDialog } from "../lib/components/CloneDialog.svelte";
   import EmptyState from "../lib/components/EmptyState.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import { relativeTime } from "../lib/format";
@@ -28,8 +29,9 @@
   <header class="head">
     <div class="titles">
       <h1>Repositories</h1>
-      <p>Open a local Git repository. Cloning from Azure DevOps comes with sign-in.</p>
+      <p>Open a Git repository on this computer, or clone one from its server.</p>
     </div>
+    <button type="button" class="second" disabled={repo.opening} onclick={() => (cloneDialog.open = true)}>Clone…</button>
     <button type="button" class="primary" disabled={repo.opening} onclick={() => void repo.pickAndOpen()}>
       <Icon name="folder" size={14} />
       <span>Open folder…</span>
@@ -127,6 +129,17 @@
   .titles p {
     margin: 0;
     color: var(--fg-2);
+  }
+  .second {
+    padding: 8px 16px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+  }
+  .second:hover:not(:disabled) {
+    background: var(--bg-4);
+    border-color: var(--line-3);
   }
   .primary {
     display: flex;

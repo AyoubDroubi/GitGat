@@ -51,6 +51,26 @@ describe("SyncButtons", () => {
     });
   });
 
+  it("says how far a push is, step by step, and nothing of it afterwards", async () => {
+    const release = holdMock("push");
+    const { getByRole, findByRole } = render(SyncButtons);
+    answerMock("network_progress")({ step: "preparing", percent: null, done: 5, total: null, bytes: null });
+    await fireEvent.click(getByRole("button", { name: "Push 2" }));
+    expect(getByRole("button", { name: "Pushing…" })).toBeTruthy();
+    await findByRole("button", { name: "Preparing…" });
+    answerMock("network_progress")({ step: "sendingAssets", percent: 45, done: 1, total: 2, bytes: 12 * 1024 * 1024 });
+    await findByRole("button", { name: "Sending large files 45% · 12.0 MB" });
+    failMock("network_progress", { kind: "internal", message: "gone" });
+    await findByRole("button", { name: "Pushing…" });
+    release();
+    await findByRole("button", { name: "Push" });
+    expect(sync.progress).toBeNull();
+    const asked = () => mockCalls.filter((c) => c.command === "network_progress").length;
+    const before = asked();
+    await new Promise((done) => setTimeout(done, 700));
+    expect(asked()).toBe(before);
+  });
+
   it("does not call a size a limit when some of it is not known", async () => {
     const { getByRole } = render(SyncButtons);
     answerMock("push_size")({ commits: 2, files: 3, bytes: 2048, unmeasured: 1 });

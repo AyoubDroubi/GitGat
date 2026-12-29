@@ -5,6 +5,7 @@
   import { exactTime, formatBytes, historyDate, splitPath } from "../format";
   import { route } from "../route.svelte";
   import { changes } from "../stores/changes.svelte";
+  import { howFar } from "../progress";
   import { sync } from "../stores/sync.svelte";
   import { toasts } from "../stores/toast.svelte";
   import type { CombineView, FileVersion, MergeVersions } from "../types";
@@ -179,7 +180,7 @@
         Cancel
       </button>
       <button type="button" class="go" disabled={sync.combining || open > 0} onclick={() => void sync.combine()}>
-        {sync.combining ? doing : verb}
+        {sync.combining ? (sync.progress ? howFar(sync.progress) : doing) : verb}
       </button>
     </div>
   {:else if plan && stops}
@@ -309,7 +310,7 @@
         Cancel
       </button>
       <button type="button" class="go" disabled={sync.combining} onclick={() => void sync.combine()}>
-        {sync.combining ? doing : verb}
+        {sync.combining ? (sync.progress ? howFar(sync.progress) : doing) : verb}
       </button>
     </div>
   {/if}

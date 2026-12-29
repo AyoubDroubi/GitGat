@@ -603,6 +603,9 @@ function nameLeftOver(files: AffectedFile[]): string {
 const NO_REPOSITORY = new Set([
   "startable",
   "start_repo",
+  "clone_repo",
+  "clone_progress",
+  "cancel_clone",
   "open_repo",
   "start_warning",
   "recent_repos",
@@ -1435,6 +1438,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return null;
   },
 
+  network_progress() {
+    repoOrFail();
+    return null;
+  },
+
   cancel_network() {
     networks.get(repoOrFail())?.();
     return null;
@@ -1685,6 +1693,18 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   startable(args) {
     return projectsWithoutGit.get(str(args, "path")) ?? null;
+  },
+
+  clone_repo() {
+    return { lacking: [], failed: null };
+  },
+
+  clone_progress() {
+    return null;
+  },
+
+  cancel_clone() {
+    return null;
   },
 
   start_repo(args) {

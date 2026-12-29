@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as api from "../api";
   import { formatBytes } from "../format";
+  import { howFar } from "../progress";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
   import { RUNNING_LABEL, sync } from "../stores/sync.svelte";
@@ -94,7 +95,7 @@
       onclick={() => void sync.run(op)}
     >
       {#if sync.running === op}<span class="spinner" aria-hidden="true"></span>{/if}
-      {sync.running === op ? RUNNING_LABEL[op] : labels[op]}
+      {sync.running !== op ? labels[op] : sync.progress ? howFar(sync.progress) : RUNNING_LABEL[op]}
     </button>
   {/each}
   {#if sync.running}
@@ -121,6 +122,7 @@
     padding: 7px 14px;
     color: var(--fg-0);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .btn:hover:not(:disabled) {
     background: var(--bg-4);

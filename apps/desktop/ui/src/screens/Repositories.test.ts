@@ -1,5 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
+import { cloneDialog } from "../lib/components/CloneDialog.svelte";
 import { resetMock } from "../lib/mock";
 import { repo } from "../lib/stores/repo.svelte";
 import { route } from "../lib/route.svelte";
@@ -30,6 +31,13 @@ describe("Repositories screen", () => {
     await fireEvent.click(getByRole("button", { name: /ShafaqGame/ }));
     await waitFor(() => expect(route.current).toBe("changes"));
     expect(repo.summary?.name).toBe("ShafaqGame");
+  });
+
+  it("Clone… opens its dialog", async () => {
+    const { getByRole } = render(Repositories);
+    await fireEvent.click(getByRole("button", { name: "Clone…" }));
+    expect(cloneDialog.open).toBe(true);
+    cloneDialog.open = false;
   });
 
   it("shows the Open folder action", () => {

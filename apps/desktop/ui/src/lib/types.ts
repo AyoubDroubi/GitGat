@@ -763,3 +763,22 @@ export interface IgnoreReason {
   rule: IgnoreRule | null;
   tracked: boolean;
 }
+
+/** How far the running pull, push or switch is. */
+export interface SyncProgress {
+  step: "preparing" | "receiving" | "receivingAssets" | "sending" | "sendingAssets" | "unpacking" | "files";
+  percent: number | null;
+  /** Objects or files. */
+  done: number;
+  total: number | null;
+  /** Transferred so far. */
+  bytes: number | null;
+}
+
+/** What a clone that is there lacks (`clone_repo`). */
+export interface Cloned {
+  /** Files of LFS that the server does not have either. */
+  lacking: string[];
+  /** Why the files of LFS did not all arrive. */
+  failed: ApiErrorData | null;
+}

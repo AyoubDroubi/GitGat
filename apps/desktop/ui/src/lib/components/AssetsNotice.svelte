@@ -4,6 +4,7 @@
   import { setOpen } from "../dialog";
   import { changes } from "../stores/changes.svelte";
   import { repo } from "../stores/repo.svelte";
+  import { howFar } from "../progress";
   import { sync } from "../stores/sync.svelte";
   import { toasts } from "../stores/toast.svelte";
   import Icon from "./Icon.svelte";
@@ -71,6 +72,7 @@
       {missing.length === 1 ? "was" : "were"} not downloaded. Unreal can’t open {missing.length === 1 ? "it" : "them"}.
     </span>
     {#if sync.downloading}
+      {#if sync.progress}<span>{howFar(sync.progress)}</span>{/if}
       <button type="button" disabled={sync.cancelling} onclick={() => void sync.cancel()}>Cancel</button>
     {:else}
       <button type="button" disabled={sync.waiting !== null} title={sync.waiting ?? undefined} onclick={() => void download()}>

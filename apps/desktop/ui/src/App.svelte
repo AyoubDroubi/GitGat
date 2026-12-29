@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
+  import CloneDialog from "./lib/components/CloneDialog.svelte";
   import CombineDialog from "./lib/components/CombineDialog.svelte";
   import DropFolder from "./lib/components/DropFolder.svelte";
   import StartRepoDialog from "./lib/components/StartRepoDialog.svelte";
@@ -127,6 +128,7 @@
     {/if}
   </main>
 </div>
+<CloneDialog />
 <CombineDialog />
 <KeysDialog />
 <DropFolder />
