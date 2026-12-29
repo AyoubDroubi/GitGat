@@ -15,6 +15,7 @@ mod commit_help;
 mod config;
 mod diff;
 mod discarded;
+mod elsewhere;
 mod error;
 mod get_back;
 mod history;
@@ -57,6 +58,7 @@ pub use commit_help::Identity;
 pub use config::LocalSetting;
 pub use diff::{DEFAULT_MAX_LINES, DiffKind, DiffLine, FileDiff, Hunk, LineKind, parse_unified};
 pub use discarded::{Discarded, Kept};
+pub use elsewhere::Elsewhere;
 pub use error::GitError;
 pub use get_back::KeptCommit;
 pub use history::{

@@ -19,6 +19,7 @@ use crate::{
             ProgressView, PullView, PushSize, RemoteBranchView, RevertView, TagView,
         },
         changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
+        elsewhere::{self, ElsewhereView},
         files::{
             self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
             SuggestOptions, SuspectView,
@@ -662,6 +663,14 @@ pub async fn commit_description(
 }
 
 #[tauri::command]
+pub async fn changed_elsewhere(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Vec<ElsewhereView>, ApiError> {
+    elsewhere::load(&state, repo).await
+}
+
+#[tauri::command]
 pub async fn read_picture(
     state: State<'_, AppState>,
     repo: u64,
@@ -1154,6 +1163,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 129);
+        assert_eq!(seen, 130);
     }
 }
