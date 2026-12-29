@@ -185,6 +185,10 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
         if has(&[
             "could not resolve host",
             "operation too slow",
+            // The connection ended in the middle. `RPC failed; HTTP 413` is an
+            // answer of the server.
+            "rpc failed; curl",
+            "unexpected disconnect",
             "unable to access",
             "failed to connect",
             "connection refused",
@@ -346,6 +350,11 @@ mod tests {
                 "git fetch",
                 "git@host: Permission denied (publickey,password).\nfatal: Could not read from remote repository.",
                 AuthenticationFailed,
+            ),
+            (
+                "git pull",
+                "error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: early EOF",
+                RemoteUnavailable,
             ),
             (
                 "git pull",
