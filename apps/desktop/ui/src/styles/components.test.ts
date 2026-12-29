@@ -67,11 +67,47 @@ describe("Repository files at 150% and in light", () => {
   const read = (...parts: string[]) => readFileSync(join(SRC, ...parts), "utf8");
 
   // The dialog scrolls when the window is low: its buttons must not scroll away.
-  it.each(["CreateFileDialog", "AddRulesDialog", "LicenceDialog"])("%s keeps its buttons in sight", (name) => {
+  it.each([
+    "AddRulesDialog",
+    "AssetsNotice",
+    "CloneDialog",
+    "CopyRulesDialog",
+    "CreateFileDialog",
+    "EmptyFoldersDialog",
+    "FreshCopyDialog",
+    "LicenceDialog",
+    "ProtectDialog",
+    "RuleCheckDialog",
+    "StartRepoDialog",
+    "WhyIgnoredDialog",
+  ])("%s keeps its buttons in sight, and covers no text with them", (name) => {
     const rule = read("lib", "components", `${name}.svelte`).match(/\n  \.actions \{([^}]*)\}/)?.[1] ?? "";
     expect(rule).toMatch(/position:\s*sticky/);
-    expect(rule).toMatch(/bottom:\s*0/);
+    // The browser measures from inside the padding of 20px: with 0 the bar stands on the last line.
+    expect(rule).toMatch(/bottom:\s*-20px/);
+    expect(rule).toMatch(/margin:\s*0 -20px -20px/);
     expect(rule).toMatch(/background:/);
+  });
+
+  it("keeps the place of a hidden heading, so that LOCK stands over its column", () => {
+    const css = read("screens", "Assets.svelte");
+    const narrow = css.slice(css.indexOf("@container (max-width: 860px)"), css.indexOf("@container (max-width: 640px)"));
+    expect(narrow).toMatch(/\.thead \.change-head \{\s*overflow: hidden;\s*clip-path: inset\(50%\);/);
+    expect(narrow.replace(/\.thead \.change-head \{[^}]*\}/, "")).not.toContain("change-head");
+  });
+
+  it.each(["Assets", "Branches", "RepoFiles", "Repositories", "Settings"])("the title of %s has the size of a page title", (name) => {
+    const rule = read("screens", `${name}.svelte`).match(/\n  h1 \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/font-size: var\(--fs-2xl\);/);
+    expect(rule).toMatch(/font-weight: 750;/);
+  });
+
+  it("lets the count of commits give way in a narrow window, not the search", () => {
+    const css = read("screens", "History.svelte");
+    const count = css.match(/\n  \.count \{([^}]*)\}/)?.[1] ?? "";
+    expect(count).toMatch(/flex: 0 1000 auto;/);
+    expect(count).toMatch(/text-overflow: ellipsis;/);
+    expect(css.match(/\n  \.find \{([^}]*)\}/)?.[1]).toMatch(/min-width: 180px;/);
   });
 
   it("draws every chosen box in the brand colour, not in the browser's blue", () => {

@@ -180,7 +180,7 @@
   /* In sight also when the window is low and the dialog scrolls. */
   .actions {
     position: sticky;
-    bottom: 0;
+    bottom: -20px;
     display: flex;
     justify-content: flex-end;
     gap: 8px;
