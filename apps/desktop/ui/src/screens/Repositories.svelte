@@ -122,9 +122,10 @@
   h1 {
     margin: 0;
     font-family: var(--font-display);
-    font-size: var(--fs-xl);
+    font-size: var(--fs-2xl);
+    line-height: 1.1;
     letter-spacing: -0.02em;
-    font-weight: 700;
+    font-weight: 750;
   }
   .titles p {
     margin: 0;

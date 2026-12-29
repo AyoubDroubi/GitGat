@@ -153,7 +153,7 @@
   --overlay: rgba(40, 32, 0, 0.32);
   --fg-0: #1a1912;
   --fg-1: #403e32;
-  --fg-2: #6d6a58;
+  --fg-2: #656250;
   --fg-3: #9a967f;
   --line: #ddd7c4;
   --line-2: #cfc8b0;
@@ -169,7 +169,7 @@
   --err-soft: rgba(211, 38, 63, 0.11);
   --syn-key: #1f5fb8;
   --syn-string: #0b7a45;
-  --syn-num: #b05a00;
+  --syn-num: #a25200;
   --syn-bool: #c42c52;
   --syn-kw: #7a45c9;
   --syn-fn: #0b6f9c;
