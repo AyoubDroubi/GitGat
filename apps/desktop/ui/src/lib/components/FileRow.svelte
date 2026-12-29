@@ -24,6 +24,7 @@
     disabledReason = null,
     renamedFrom = null,
     mark = null,
+    depth = 0,
     ontoggle,
     onselect,
   }: {
@@ -41,12 +42,15 @@
     renamedFrom?: string | null;
     /** A warning about the file, shown before its folder. */
     mark?: string | null;
+    /** Below a folder row, which names the folder. */
+    depth?: 0 | 1 | 2;
     /** `bySpace`: the key, not the box or a double click. */
     ontoggle: (bySpace?: boolean) => void;
     onselect: (e: MouseEvent) => void;
   } = $props();
 
   const parts = $derived(splitPath(path));
+  const folder = $derived(depth > 0 && !renamedFrom ? "" : parts.folder);
   const tone = $derived(
     status === "A" || status === "?"
       ? status === "?"
@@ -85,7 +89,7 @@
   }
 </script>
 
-<div class={["row", selected && "selected"]} title={path}>
+<div class={["row", selected && "selected", depth === 1 && "deep", depth === 2 && "deeper"]} title={path}>
   <input
     type="checkbox"
     {checked}
@@ -117,10 +121,10 @@
     <span class="sr-only">{statusName[status] ?? status}: </span>
     <span class="text">
       <bdi class="name" dir="ltr" data-name>{parts.name}</bdi>
-      {#if parts.folder || renamedFrom || mark}
+      {#if folder || renamedFrom || mark}
         <span class="folder">
-          {#if mark}<span class="mark">{mark}</span>{#if parts.folder || renamedFrom}{" · "}{/if}{/if}{#if renamedFrom}<span class="sr-only">renamed from </span><bdi dir="ltr">{renamedFrom}</bdi> → {/if}<bdi dir="ltr"
-            >{parts.folder}</bdi
+          {#if mark}<span class="mark">{mark}</span>{#if folder || renamedFrom}{" · "}{/if}{/if}{#if renamedFrom}<span class="sr-only">renamed from </span><bdi dir="ltr">{renamedFrom}</bdi> → {/if}<bdi dir="ltr"
+            >{folder}</bdi
           >
         </span>
       {/if}
@@ -139,6 +143,12 @@
     height: 44px;
     padding: 0 8px;
     border-radius: var(--r-sm);
+  }
+  .row.deep {
+    padding-inline-start: 28px;
+  }
+  .row.deeper {
+    padding-inline-start: 56px;
   }
   .row:hover {
     background: var(--hover-soft);

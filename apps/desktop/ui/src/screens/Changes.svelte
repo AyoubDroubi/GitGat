@@ -24,6 +24,7 @@
   import { copyKey, copyPath, copyPaths, pathItems } from "../lib/copy";
   import { suggestSummary } from "../lib/commitWords";
   import { commitHelp } from "../lib/stores/commitHelp.svelte";
+  import type { FolderRow } from "../lib/folders";
   import { splitPath } from "../lib/format";
   import { letterOf } from "../lib/keys";
   import { menuOn, type MenuEntry } from "../lib/menu";
@@ -43,7 +44,8 @@
 
   type Item =
     | { t: "header"; side: Side; label: string; count: number; total: number }
-    | { t: "row"; side: Side; entry: ChangeEntry }
+    | { t: "row"; side: Side; entry: ChangeEntry; depth: 0 | 1 | 2 }
+    | { t: "folder"; side: Side; folder: Extract<FolderRow, { t: "folder" }> }
     | { t: "ignoredHeader"; files: number; more: number }
     | { t: "ignored"; row: IgnoredRow };
 
@@ -80,14 +82,20 @@
 
   const items = $derived.by<Item[]>(() => {
     const out: Item[] = [];
+    const files = (side: Side) => {
+      if (!changes.grouped) for (const entry of changes[side]) out.push({ t: "row", side, entry, depth: 0 });
+      else
+        for (const r of changes.grouped[side])
+          out.push(r.t === "file" ? { t: "row", side, entry: r.entry, depth: r.depth } : { t: "folder", side, folder: r });
+    };
     // Headers only once a status exists: no "Changes · 0" while loading.
     if (!changes.view) return out;
     if (changes.staged.length > 0) {
       out.push({ t: "header", side: "staged", label: "Staged", count: changes.staged.length, total: changes.stagedTotal });
-      for (const entry of changes.staged) out.push({ t: "row", side: "staged", entry });
+      files("staged");
     }
     out.push({ t: "header", side: "unstaged", label: "Changes", count: changes.unstaged.length, total: changes.unstagedTotal });
-    for (const entry of changes.unstaged) out.push({ t: "row", side: "unstaged", entry });
+    files("unstaged");
     if (ignored.shown && ignored.view) {
       const { files, rowCount, rows } = ignored.view;
       out.push({ t: "ignoredHeader", files, more: rowCount - rows.length });
@@ -96,8 +104,9 @@
     return out;
   });
 
+  const folderKey = (side: Side, key: string) => `folder:${side}:${key}`;
   const itemKey = (i: Item) =>
-    i.t === "header" ? `header:${i.side}` : i.t === "row" ? `${i.side}:${i.entry.path}` : i.t === "ignored" ? `ignored:${i.row.path}` : "header:ignored";
+    i.t === "header" ? `header:${i.side}` : i.t === "row" ? `${i.side}:${i.entry.path}` : i.t === "folder" ? folderKey(i.side, i.folder.key) : i.t === "ignored" ? `ignored:${i.row.path}` : "header:ignored";
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/", path.length - 2) + 1);
 
   // Another status can mean other ignored files.
@@ -207,6 +216,89 @@
         return;
       }
     }
+  }
+
+  /** Puts the keyboard on a row of the list. A file is selected with it. */
+  async function goTo(index: number) {
+    const item = items[index];
+    if (item?.t === "row") {
+      const sel = { path: item.entry.path, side: item.side };
+      changes.select(sel);
+      return focusSelected(sel);
+    }
+    if (item?.t !== "folder") return;
+    list?.scrollToIndex(index);
+    await tick();
+    const key = folderKey(item.side, item.folder.key);
+    [...(listEl?.querySelectorAll<HTMLElement>("[data-folder]") ?? [])].find((e) => e.dataset.folder === key)?.focus();
+  }
+
+  /** Of the files in a folder, those that go along when it is staged. */
+  const going = (side: Side, files: ChangeEntry[]) =>
+    side === "staged" ? files : files.filter((e) => !e.conflicted && !blocked(e, "unstaged"));
+
+  /** Stages or unstages what is in a folder. The keyboard stays at its place in the list. */
+  async function toggleFolder({ side, folder }: Extract<Item, { t: "folder" }>) {
+    const files = going(side, folder.files);
+    if (files.length === 0 || changes.busy || changes.gitLocked) return;
+    const key = folderKey(side, folder.key);
+    // What was next to it by name: the section above grows by what is staged.
+    const places = items.filter((i) => i.t === "folder" || i.t === "row").map(itemKey);
+    const from = places.indexOf(key);
+    const nearest = [...places.slice(from), ...places.slice(0, from).reverse()];
+    await (side === "staged" ? changes.unstage(files.map((e) => e.path)) : changes.stageAll(files));
+    await tick();
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !listEl?.contains(active)) return;
+    const now = items.map(itemKey);
+    const next = nearest.find((k) => now.includes(k));
+    if (next !== undefined) await goTo(now.indexOf(next));
+  }
+
+  /** The keys of a list grouped by folder. `true`: it was one of them. */
+  function onFolderKey(e: KeyboardEvent, on: HTMLElement): boolean {
+    const key = on.dataset.folder ?? on.closest<HTMLElement>("[data-key]")?.dataset.key;
+    const at = items.findIndex((i) => itemKey(i) === key);
+    const item = items[at];
+    if (!item || e.ctrlKey || e.altKey || e.metaKey) return false;
+    if (item.t === "folder" && e.key === " ") {
+      // Held down it would go on to folders that nobody looked at.
+      if (!e.repeat) void toggleFolder(item);
+      return true;
+    }
+    if (e.shiftKey) return false;
+    if (e.key === "ArrowLeft") {
+      if (item.t === "folder" && item.folder.open) changes.turn(item.side, item.folder.key);
+      else {
+        const isInGroup = item.t === "row" && item.depth === 2;
+        let up = at - 1;
+        const isAbove = (i: Item) => i.t === "folder" && (isInGroup || i.folder.actorsOf === null);
+        while (up >= 0 && !isAbove(items[up])) up--;
+        if (up >= 0 && !(item.t === "folder" && item.folder.actorsOf === null)) void goTo(up);
+      }
+      return true;
+    }
+    if (e.key === "ArrowRight") {
+      if (item.t === "folder") {
+        if (item.folder.open) void goTo(at + 1);
+        else changes.turn(item.side, item.folder.key);
+      }
+      return true;
+    }
+    const by = stepOf(e.key);
+    if (by === 0) return false;
+    const places = items.flatMap((i, n) => (i.t === "folder" || i.t === "row" ? [n] : []));
+    void goTo(places[Math.min(places.length - 1, Math.max(0, places.indexOf(at) + by))]);
+    return true;
+  }
+
+  /** How many rows a key goes on; 0 for any other key. */
+  function stepOf(key: string): number {
+    if (key === "ArrowDown") return 1;
+    if (key === "ArrowUp") return -1;
+    if (key === "PageDown") return Math.max(1, inView - 1);
+    if (key === "PageUp") return -Math.max(1, inView - 1);
+    return key === "Home" ? -Infinity : key === "End" ? Infinity : 0;
   }
 
   // What the filter hides is not marked: its diff would stand beside a list without it.
@@ -367,7 +459,12 @@
 
   function onListKeydown(e: KeyboardEvent) {
     // Only rows navigate; section buttons (Stage all) keep their own keys.
-    if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button]")) return;
+    if (!(e.target instanceof HTMLElement) || !e.target.matches("[data-row-button], [data-folder]")) return;
+    if (changes.grouped && onFolderKey(e, e.target)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.target.matches("[data-folder]")) return;
     const copy = copyKey(e);
     const copied = copy && rowOf(e.target);
     if (copied) {
@@ -389,19 +486,11 @@
       return;
     }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
-    let delta = 0;
-    if (e.key === "ArrowDown") delta = 1;
-    else if (e.key === "ArrowUp") delta = -1;
-    else if (e.key === "PageDown") delta = Math.max(1, inView - 1);
-    else if (e.key === "PageUp") delta = -Math.max(1, inView - 1);
-    else if (e.key === "Home") delta = -Infinity;
-    else if (e.key === "End") delta = Infinity;
-    else if (e.key === "Enter") {
-      e.preventDefault();
-      diffView?.focusBody();
-      return;
-    } else return;
+    const delta = stepOf(e.key);
+    if (e.key === "Enter") diffView?.focusBody();
+    else if (delta === 0) return;
     e.preventDefault();
+    if (delta === 0) return;
     const rows = changes.rows();
     if (e.shiftKey) {
       void focusSelected(changes.extend(Math.max(-rows.length, Math.min(rows.length, delta))));
@@ -701,6 +790,7 @@
             {/if}
           </div>
         {:else}
+          <label class="group-by"><input type="checkbox" bind:checked={view.folders} /> Group by folder</label>
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
             <VirtualList bind:this={list} {items} rowHeight={ROW} keyOf={itemKey} overscan={8} label="Changed files list" onrange={(first, last) => (inView = last - first)}>
@@ -724,6 +814,32 @@
                         {item.count < item.total ? `${item.count} shown` : "all"}
                       </button>
                     {/if}
+                  </div>
+                {:else if item.t === "folder"}
+                  {@const { folder, side } = item}
+                  {@const verb = side === "staged" ? "Unstage" : "Stage"}
+                  <div class={["folder", folder.actorsOf !== null && "in-level"]} data-row="folder">
+                    <button
+                      type="button"
+                      class="fold"
+                      data-folder={folderKey(side, folder.key)}
+                      aria-expanded={folder.open}
+                      title={folder.actorsOf ?? folder.name}
+                      onclick={() => changes.turn(side, folder.key)}
+                    >
+                      <span class="arrow" aria-hidden="true">{folder.open ? "▾" : "▸"}</span>
+                      <bdi dir="ltr">{folder.name}</bdi>
+                      <span class="count">{folder.files.length}<span class="sr-only"> {folder.files.length === 1 ? "file" : "files"}</span></span>
+                    </button>
+                    <button
+                      type="button"
+                      class="link"
+                      tabindex="-1"
+                      aria-label={folder.actorsOf === null ? `${verb} the folder ${folder.name}` : `${verb} the actors of ${nameOf(folder.actorsOf).replace(/\.umap$/i, "")}`}
+                      title={changes.gitLocked ? LOCKED : going(side, folder.files).length === 0 ? "Locked or with a conflict" : undefined}
+                      disabled={changes.busy || changes.gitLocked || going(side, folder.files).length === 0}
+                      onclick={firstClick(() => void toggleFolder(item))}>{verb}</button
+                    >
                   </div>
                 {:else if item.t === "ignoredHeader"}
                   <div class="section" data-row="header">
@@ -750,6 +866,7 @@
                       many={several.size > 0}
                       lock={lockOf(item.entry)}
                       renamedFrom={item.entry.renamedFrom}
+                      depth={item.depth}
                       mark={markOf(item.entry.path)}
                       disabledReason={blocked(item.entry, item.side)}
                       onselect={(e) => selectRow(e, { path: item.entry.path, side: item.side })}
@@ -1412,6 +1529,63 @@
   }
   .link:hover:not(:disabled) {
     color: var(--fg-0);
+  }
+  .group-by {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px 0;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+  }
+  .group-by input {
+    margin: 0;
+    accent-color: var(--volt);
+  }
+  .folder {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 100%;
+    padding: 0 12px;
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
+  .folder.in-level {
+    padding-inline-start: 48px;
+  }
+  .fold {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-xs);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+  }
+  .fold bdi {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .arrow {
+    flex: none;
+    width: 12px;
+  }
+  .count {
+    color: var(--fg-2);
+    font-weight: 400;
+  }
+  .folder .link {
+    font-weight: 400;
   }
   .row-wrap {
     padding: 1px 8px;

@@ -1,5 +1,6 @@
 import { view } from "../view.svelte";
 import * as api from "../api";
+import { byFolder, filesIn, type FolderRow } from "../folders";
 import { shortId } from "../format";
 import type { AffectedFile, ChangeEntry, CommitWarning, DiffLine, FileDiff, IgnoreRule, IgnoreTarget, LinesTo, Replaced, Side, StatusView, Suspect } from "../types";
 import { drafts } from "./drafts.svelte";
@@ -67,12 +68,18 @@ class ChangesStore {
   private searched = "";
 
   private wanted = $derived(needle(this.filter));
-  staged = $derived((this.view?.entries ?? []).filter((e) => e.staged !== null && this.matches(e)));
+  staged = $derived(this.inOrder((this.view?.entries ?? []).filter((e) => e.staged !== null && this.matches(e))));
   unstaged = $derived(
-    (this.view?.entries ?? []).filter(
-      (e) => (e.unstaged !== null || e.conflicted) && this.matches(e),
-    ),
+    this.inOrder((this.view?.entries ?? []).filter((e) => (e.unstaged !== null || e.conflicted) && this.matches(e))),
   );
+  /** Folders and groups that the person opened or closed: not as they are at first. */
+  private turned = $state<string[]>([]);
+  /** The rows of both sections grouped by folder; `null` when they are not. */
+  grouped = $derived.by<Record<Side, FolderRow[]> | null>(() => {
+    if (!view.folders) return null;
+    const rows = (side: Side) => byFolder(this[side], (key, isActors) => this.isOpen(side, key, isActors));
+    return { staged: rows("staged"), unstaged: rows("unstaged") };
+  });
   /** Staged files that look as if they hold a password, without those the person said are fine. */
   suspects = $derived(this.suspected.filter((s) => !this.fine.includes(this.contentOf(s.path))));
 
@@ -156,6 +163,31 @@ class ChangesStore {
     if (repo.summary) void this.refresh();
   }
 
+  private inOrder(entries: ChangeEntry[]): ChangeEntry[] {
+    return view.folders ? filesIn(byFolder(entries, () => true)) : entries;
+  }
+
+  private foldKey(side: Side, key: string): string {
+    // What the filter finds is shown, also in a folder that is closed otherwise.
+    return `${side}:${this.wanted}:${key}`;
+  }
+
+  private isOpen(side: Side, key: string, isActors: boolean): boolean {
+    const first = !isActors || this.wanted !== "";
+    return this.turned.includes(this.foldKey(side, key)) ? !first : first;
+  }
+
+  /** Opens or closes a folder. */
+  turn(side: Side, key: string): void {
+    const which = this.foldKey(side, key);
+    this.turned = this.turned.includes(which) ? this.turned.filter((k) => k !== which) : [...this.turned, which];
+  }
+
+  /** The files of a section without those in closed folders. */
+  private seen(side: Side): ChangeEntry[] {
+    return this.grouped ? filesIn(this.grouped[side]) : this[side];
+  }
+
   private matches(e: ChangeEntry): boolean {
     return e.path.toLowerCase().includes(this.wanted);
   }
@@ -163,8 +195,8 @@ class ChangesStore {
   /** Selectable rows in display order: staged section, then changes. */
   rows(): Selection[] {
     return [
-      ...this.staged.map((e) => ({ path: e.path, side: "staged" as const })),
-      ...this.unstaged.map((e) => ({ path: e.path, side: "unstaged" as const })),
+      ...this.seen("staged").map((e) => ({ path: e.path, side: "staged" as const })),
+      ...this.seen("unstaged").map((e) => ({ path: e.path, side: "unstaged" as const })),
     ];
   }
 
@@ -186,6 +218,7 @@ class ChangesStore {
     this.wholeEnough = [];
     this.searched = "";
     this.filter = "";
+    this.turned = [];
     this.epoch++;
     this.acceptedAt = 0;
     this.running = null;
@@ -394,7 +427,7 @@ class ChangesStore {
 
   /** Selects everything from where the selection started to `sel`. */
   extendTo(sel: Selection): void {
-    const paths = this[sel.side].map((e) => e.path);
+    const paths = this.seen(sel.side).map((e) => e.path);
     const from = this.selected?.side === sel.side ? paths.indexOf(this.anchor ?? this.selected.path) : -1;
     const to = paths.indexOf(sel.path);
     if (from < 0 || to < 0) return this.select(sel);
@@ -405,7 +438,7 @@ class ChangesStore {
   extend(delta: number): Selection | null {
     const sel = this.selected;
     if (!sel) return this.move(delta);
-    const paths = this[sel.side].map((e) => e.path);
+    const paths = this.seen(sel.side).map((e) => e.path);
     const at = paths.indexOf(sel.path);
     if (at < 0) return this.move(delta);
     this.extendTo({ path: paths[Math.min(paths.length - 1, Math.max(0, at + delta))], side: sel.side });
@@ -720,7 +753,7 @@ class ChangesStore {
   /** The row below the one that left, or the one above it, or the first of the other section. */
   private neighbour(): Selection | null {
     const { from, paths } = this.leaving!;
-    const here = new Set(this[from.side].map((e) => e.path));
+    const here = new Set(this.seen(from.side).map((e) => e.path));
     const at = paths.indexOf(from.path);
     const path = paths.slice(at + 1).find((p) => here.has(p)) ?? paths.slice(0, at).reverse().find((p) => here.has(p));
     return path === undefined ? (this.rows()[0] ?? null) : { path, side: from.side };

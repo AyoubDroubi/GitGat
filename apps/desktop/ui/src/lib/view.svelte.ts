@@ -8,6 +8,7 @@ interface Kept {
   diff?: "unified" | "split";
   files?: number;
   details?: number;
+  folders?: boolean;
 }
 
 function read(): Record<string, unknown> {
@@ -35,6 +36,7 @@ class ViewStore {
       diff: kept.diff === "split" ? "split" : undefined,
       files: width(kept.files) ?? undefined,
       details: width(kept.details) ?? undefined,
+      folders: kept.folders === true || undefined,
     };
   }
 
@@ -70,6 +72,14 @@ class ViewStore {
     this.keep({ files: files ?? undefined });
   }
 
+  /** Changes groups its files by folder. */
+  get folders(): boolean {
+    return this.kept.folders === true;
+  }
+  set folders(folders: boolean) {
+    this.keep({ folders: folders || undefined });
+  }
+
   /** Width of the commit details in History; `null`: what fits the window. */
   get details(): number | null {
     return this.kept.details ?? null;
@@ -80,7 +90,7 @@ class ViewStore {
 
   reset(): void {
     this.ignoreSpaces = false;
-    this.keep({ screen: undefined, diff: undefined, files: undefined, details: undefined });
+    this.keep({ screen: undefined, diff: undefined, files: undefined, details: undefined, folders: undefined });
   }
 }
 
