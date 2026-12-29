@@ -54,6 +54,16 @@ describe("Before a commit that will hurt later", () => {
     expect((view.getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("says when only the line endings changed, and never blocks the commit", async () => {
+    mockWarnings([{ kind: "lineEndings", path: "notes.ini" }]);
+    const view = render(Changes);
+    await changes.stage(["notes.ini"]);
+    const note = await waitFor(() => view.getByRole("note", { name: "Before you commit notes.ini" }));
+    expect(text(note)).toContain("notes.ini: every changed line differs only in its line ending.");
+    await fireEvent.input(view.getByLabelText("Summary"), { target: { value: "fix: notes" } });
+    expect((view.getByRole("button", { name: /^Commit/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("says which types a change of the rules leaves without protection", async () => {
     mockAddFile(".gitattributes");
     await changes.refresh();

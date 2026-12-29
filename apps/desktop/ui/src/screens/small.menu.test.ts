@@ -102,5 +102,21 @@ describe("the files of a commit", () => {
     expect(file(last + 1)).toBeNull();
     await fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
     await waitFor(() => expect(Number((document.activeElement as HTMLElement).dataset.file)).toBeLessThan(last));
+    file(0)!.focus();
+    await fireEvent.keyDown(file(0)!, { key: "PageDown" });
+    await waitFor(() => expect(Number((document.activeElement as HTMLElement).dataset.file)).toBeGreaterThan(0));
+  });
+
+  it("an asset can be copied by its name in Unreal", async () => {
+    const { findByRole, container } = render(History);
+    await fireEvent.click(await findByRole("button", { name: /Merge PR 142/ }));
+    const file = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-file][title="Content/Blueprints/AI/BP_Enemy_Archer.uasset"]');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    await fireEvent.contextMenu(file);
+    await pick("Copy Unreal path");
+    expect(writeText).toHaveBeenLastCalledWith("/Game/Blueprints/AI/BP_Enemy_Archer");
   });
 });

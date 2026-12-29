@@ -206,6 +206,19 @@ describe("Repository files", () => {
     expect(sent("create_repo_file")).toEqual([]);
   });
 
+  it("keeps the text also when Esc closes the dialog", async () => {
+    const { view, text } = await openCreate();
+    await fireEvent.input(text(), { target: { value: "# typed\n" } });
+    // What a browser does for Esc: cancel, and then it closes the dialog itself.
+    const el = view.container.querySelector<HTMLDialogElement>("dialog.create")!;
+    if (await fireEvent(el, new Event("cancel", { cancelable: true }))) {
+      el.removeAttribute("open");
+      await fireEvent(el, new Event("close"));
+    }
+    const again = await openAgain(view);
+    await waitFor(() => expect(again.text().value).toBe("# typed\n"));
+  });
+
   const openAgain = async (view: Awaited<ReturnType<typeof screen>>) => {
     await fireEvent.click(row(view, ".gitignore").getByRole("button", { name: "Create .gitignore" }));
     const dialog = within(view.container.querySelector("dialog.create") as HTMLElement);

@@ -14,6 +14,18 @@ function svelteFiles(dir: string): string[] {
   });
 }
 
+describe("words on the screen", () => {
+  it("say Reading and Close, never Loading or Dismiss", () => {
+    const found = svelteFiles(SRC).flatMap((file) => {
+      const markup = readFileSync(file, "utf8")
+        .replace(/<(script|style)[\s\S]*?<\/\1>/g, "")
+        .replace(/<!--[\s\S]*?-->/g, "");
+      return (markup.match(/\b(Loading|Dismiss)\b.*/g) ?? []).map((words) => `${file.slice(SRC.length + 1)}: ${words}`);
+    });
+    expect(found).toEqual([]);
+  });
+});
+
 describe("component styles", () => {
   for (const file of svelteFiles(SRC)) {
     it(`${file.slice(SRC.length + 1)} has no hard-coded colours`, () => {
