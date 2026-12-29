@@ -7,5 +7,6 @@ pub mod changes;
 pub mod files;
 pub mod history;
 pub mod outside;
+pub mod pictures;
 pub mod repo;
 pub mod settings;

@@ -25,6 +25,7 @@ use crate::{
         },
         history::{self, FoundCommit, HistoryPage, SearchPage},
         outside,
+        pictures::{self, PictureView},
         repo::{self, HeadView, RecentEntry, RemovedRecent, RepoSummary},
         settings::{self, LockRules, ToolVersions, TypedMessage},
     },
@@ -661,6 +662,26 @@ pub async fn commit_description(
 }
 
 #[tauri::command]
+pub async fn read_picture(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    at: String,
+) -> Result<PictureView, ApiError> {
+    pictures::read(&state, repo, &path, &at).await
+}
+
+#[tauri::command]
+pub async fn fetch_picture(
+    state: State<'_, AppState>,
+    repo: u64,
+    path: String,
+    at: String,
+) -> Result<(), ApiError> {
+    pictures::fetch(&state, repo, &path, &at).await
+}
+
+#[tauri::command]
 pub async fn commit_file_diff(
     state: State<'_, AppState>,
     repo: u64,
@@ -1133,6 +1154,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 127);
+        assert_eq!(seen, 129);
     }
 }

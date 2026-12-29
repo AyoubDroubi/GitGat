@@ -128,6 +128,8 @@ pub fn run() {
             commands::history_page,
             commands::commit_files,
             commands::commit_description,
+            commands::read_picture,
+            commands::fetch_picture,
             commands::commit_file_diff,
             commands::load_assets,
             commands::assets_page,
