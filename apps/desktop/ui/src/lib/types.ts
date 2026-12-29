@@ -354,6 +354,17 @@ export interface KeptCommit {
   summary: string;
 }
 
+/** `list_tags`, the newest first. */
+export interface Tag {
+  name: string;
+  /** The commit it stands at. */
+  commit: string;
+  /** Unix seconds. */
+  time: number;
+  /** First line of its message, or of the commit's. */
+  summary: string;
+}
+
 /** A local branch that the server's default branch holds all of (`merged_branches`). */
 export interface MergedBranch {
   name: string;

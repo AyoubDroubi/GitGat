@@ -30,7 +30,7 @@ describe("History menus", () => {
     const row = await findByRole("button", { name: new RegExp(MERGE) });
     await fireEvent.contextMenu(row);
     expect(history.selected?.summary).toBe(MERGE);
-    expect(labels()).toEqual(["Copy commit ID", "Copy message", "—", "Revert this commit…"]);
+    expect(labels()).toEqual(["Copy commit ID", "Copy message", "—", "New branch from here…", "New tag here…", "—", "Revert this commit…"]);
     await pick("Copy commit ID");
     expect(writeText).toHaveBeenLastCalledWith(history.selected!.id);
   });

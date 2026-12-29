@@ -7,6 +7,7 @@
   import EmptyState from "../lib/components/EmptyState.svelte";
   import NoRepository from "../lib/components/NoRepository.svelte";
   import GraphCanvas from "../lib/components/GraphCanvas.svelte";
+  import NewTagDialog from "../lib/components/NewTagDialog.svelte";
   import PutVersionDialog from "../lib/components/PutVersionDialog.svelte";
   import RevertDialog from "../lib/components/RevertDialog.svelte";
   import RefChip from "../lib/components/RefChip.svelte";
@@ -19,6 +20,8 @@
   import { laneX, ROW_HEIGHT } from "../lib/graph";
   import { letterOf } from "../lib/keys";
   import { menuOn } from "../lib/menu";
+  import { route } from "../lib/route.svelte";
+  import { branches } from "../lib/stores/branches.svelte";
   import { finder } from "../lib/stores/finder.svelte";
   import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
@@ -37,6 +40,7 @@
   let list: { scrollToIndex(i: number): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
   let revertDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
+  let tagDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
   let putDialog: { ask(path: string, row: FoundCommit): Promise<void> } | undefined = $state();
   let found: { focusRow(i: number): Promise<void> } | undefined = $state();
   let searchInput: HTMLInputElement | undefined = $state();
@@ -85,6 +89,22 @@
 
   const copyId = (r: HistoryRow) => void copyText(r.id, "Commit ID copied");
 
+  function newBranchAt(r: HistoryRow) {
+    branches.wantedStart = { id: r.id, label: `${r.shortId} ${r.summary}` };
+    branches.wanted = "";
+    route.go("branches");
+  }
+
+  // Asked for from another screen.
+  $effect(() => {
+    const id = history.wanted;
+    if (id === null || !history.loaded) return;
+    untrack(() => {
+      history.wanted = null;
+      void goToParent(id);
+    });
+  });
+
   async function copyMessage(r: HistoryRow) {
     let description: string;
     try {
@@ -107,6 +127,9 @@
         items: [
           { label: "Copy commit ID", keys: "Ctrl+C", run: () => copyId(r) },
           { label: "Copy message", run: () => void copyMessage(r) },
+          "line",
+          { label: "New branch from here…", run: () => newBranchAt(r) },
+          { label: "New tag here…", run: () => void tagDialog?.ask(r) },
           "line",
           {
             label: "Revert this commit…",
@@ -218,6 +241,7 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <RevertDialog bind:this={revertDialog} />
+<NewTagDialog bind:this={tagDialog} />
 <PutVersionDialog bind:this={putDialog} />
 
 {#if !repo.summary}

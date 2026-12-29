@@ -44,6 +44,8 @@ class BranchesStore {
   recent = $state<string[]>([]);
   /** Asked for from elsewhere: the Branches screen opens its dialog with this name. */
   wanted = $state<string | null>(null);
+  /** Where that branch starts, if not at the present one: a commit, and what to call it. */
+  wantedStart = $state.raw<{ id: string; label: string } | null>(null);
 
   private seq = 0;
 
@@ -67,6 +69,7 @@ class BranchesStore {
     this.switching = null;
     this.recent = [];
     this.wanted = null;
+    this.wantedStart = null;
   }
 
   /** Without it the list shows all branches in one part. */

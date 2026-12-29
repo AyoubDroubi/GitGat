@@ -17,14 +17,18 @@
   import { toasts } from "../lib/stores/toast.svelte";
   import { changes } from "../lib/stores/changes.svelte";
   import { branches } from "../lib/stores/branches.svelte";
+  import { history } from "../lib/stores/history.svelte";
   import { repo } from "../lib/stores/repo.svelte";
   import { sync } from "../lib/stores/sync.svelte";
-  import type { BranchView, MergedBranch, RemoteBranchView } from "../lib/types";
+  import { tags } from "../lib/stores/tags.svelte";
+  import { letterOf } from "../lib/keys";
+  import type { BranchView, MergedBranch, RemoteBranchView, Tag } from "../lib/types";
 
   type Item =
-    | { t: "header"; label: string }
+    | { t: "header"; label: string; folds?: boolean }
     | { t: "local"; branch: BranchView; first: boolean; last: boolean }
-    | { t: "remote"; branch: RemoteBranchView; first: boolean; last: boolean };
+    | { t: "remote"; branch: RemoteBranchView; first: boolean; last: boolean }
+    | { t: "tag"; branch: Tag; first: boolean; last: boolean };
 
   const ROW = 44;
 
@@ -34,7 +38,15 @@
   let deleteCancel: HTMLButtonElement | undefined = $state();
   let newDialog: HTMLDialogElement | undefined = $state();
   let newInput: HTMLInputElement | undefined = $state();
+  /** Item type and name: a tag may be called like a branch. */
   let selected = $state<string | null>(null);
+  let query = $state("");
+  let searchInput: HTMLInputElement | undefined = $state();
+  let tagDialog: HTMLDialogElement | undefined = $state();
+  let tagCancel: HTMLButtonElement | undefined = $state();
+  let tagTarget = $state<string | null>(null);
+  /** The new branch starts at a commit that was chosen elsewhere. */
+  let newAt = $state.raw<{ id: string; label: string } | null>(null);
   let deleteTarget = $state<string | null>(null);
   let newName = $state("");
   let newError = $state<string | null>(null);
@@ -60,11 +72,20 @@
   const current = $derived(branches.local.find((b) => b.isHead) ?? null);
   const remoteNames = $derived([...new Set(branches.untracked.map((r) => r.name.split("/")[0]))]);
   const items = $derived.by<Item[]>(() => {
-    const out: Item[] = [{ t: "header", label: `Local · ${branches.local.length}` }];
-    branches.local.forEach((branch, i) =>
-      out.push({ t: "local", branch, first: i === 0, last: i === branches.local.length - 1 }),
-    );
-    const remote = branches.untracked;
+    const text = query.trim().toLowerCase();
+    const matches = (x: { name: string }) => x.name.toLowerCase().includes(text);
+    const out: Item[] = [];
+    const local = branches.local.filter(matches);
+    if (local.length > 0 || !text) out.push({ t: "header", label: `Local · ${local.length}` });
+    local.forEach((branch, i) => out.push({ t: "local", branch, first: i === 0, last: i === local.length - 1 }));
+    const found = tags.list.filter(matches);
+    if (found.length > 0) {
+      out.push({ t: "header", label: `Tags · ${found.length}`, folds: !text });
+      if (tags.open || text) {
+        found.forEach((tag, i) => out.push({ t: "tag", branch: tag, first: i === 0, last: i === found.length - 1 }));
+      }
+    }
+    const remote = branches.untracked.filter(matches);
     if (remote.length > 0) {
       out.push({ t: "header", label: remoteNames.length === 1 ? `Remote · ${remoteNames[0]}` : "Remote" });
       remote.forEach((branch, i) => out.push({ t: "remote", branch, first: i === 0, last: i === remote.length - 1 }));
@@ -72,7 +93,14 @@
     return out;
   });
   /** Why the buttons of the rows are off, null when they are not. */
-  const blocked = $derived(sync.waiting ?? (branches.busy ? "Wait until the change to the branches is done" : null));
+  const blocked = $derived(
+    sync.waiting ??
+      (branches.busy
+        ? "Wait until the change to the branches is done"
+        : tags.busy
+          ? "Wait until the change to the tag is done"
+          : null),
+  );
   const switchBlocked = $derived(
     blocked ?? (changes.gitLocked ? "git can't switch until the file index.lock is gone: see Changes" : null),
   );
@@ -82,7 +110,17 @@
 
   $effect(() => {
     void repo.opened;
-    untrack(() => void branches.refresh());
+    untrack(() => {
+      query = "";
+      void branches.refresh();
+    });
+  });
+
+  // A fetch, or another program, can bring tags with the branches.
+  $effect(() => {
+    void repo.opened;
+    void branches.local;
+    untrack(() => void tags.refresh());
   });
 
   function blockedText(count: number | null): string {
@@ -108,6 +146,39 @@
     listEl?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus();
   }
 
+  const keyOf = (item: Exclude<Item, { t: "header" }>) => `${item.t}:${item.branch.name}`;
+
+  function showTag(tag: Tag) {
+    history.wanted = tag.commit;
+    route.go("history");
+  }
+
+  function branchAt(tag: Tag) {
+    newAt = { id: tag.commit, label: `The tag ${tag.name}` };
+    void openNew();
+  }
+
+  async function askDeleteTag(name: string) {
+    tagTarget = name;
+    await tick();
+    showModal(tagDialog);
+    tagCancel?.focus();
+  }
+
+  async function confirmDeleteTag() {
+    const name = tagTarget;
+    closeModal(tagDialog);
+    if (name) await tags.remove(name);
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !["k", "f"].includes(letterOf(e))) return;
+    if (!searchInput || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  }
+
   const copyName = (name: string) => void copyText(name, "Name copied");
 
   /** For the present branch: the newest of the branch that everybody's work goes to. */
@@ -119,6 +190,18 @@
 
   function menuOf(item: Exclude<Item, { t: "header" }>): MenuEntry[] {
     const { name } = item.branch;
+    if (item.t === "tag") {
+      const busy = blocked ? "Another action is still running" : undefined;
+      return [
+        { label: "Show in History", keys: "Enter", run: () => showTag(item.branch) },
+        { label: "New branch from here…", run: () => branchAt(item.branch) },
+        { label: "Push tag", why: busy, run: () => void tags.push(name) },
+        "line",
+        { label: "Copy name", keys: "Ctrl+C", run: () => copyName(name) },
+        "line",
+        { label: "Delete…", keys: "Delete", danger: true, why: busy, run: () => void askDeleteTag(name) },
+      ];
+    }
     const why = blocked ? "Another action is still running" : undefined;
     const whyNoSwitch = why ?? (switchBlocked ? "git is locked by index.lock" : undefined);
     const into = current?.name;
@@ -154,7 +237,7 @@
     return menuOn(listEl, "[data-row-button]", (row) => {
       const item = items[Number(row.dataset.index)];
       if (!item || item.t === "header") return null;
-      selected = item.branch.name;
+      selected = keyOf(item);
       return { items: menuOf(item) };
     });
   });
@@ -172,6 +255,7 @@
     if (e.key === "Delete") {
       const item = items[at];
       if (item?.t === "local" && !item.branch.isHead && !blocked) void askDelete(item.branch.name);
+      if (item?.t === "tag" && !blocked) void askDeleteTag(item.branch.name);
       return;
     }
     if (!["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key)) return;
@@ -183,7 +267,7 @@
     for (let i = from + step; i >= 0 && i < items.length; i += step) {
       const item = items[i];
       if (item.t !== "header") {
-        selected = item.branch.name;
+        selected = keyOf(item);
         void focusItem(i);
         return;
       }
@@ -191,6 +275,7 @@
   }
 
   function activate(item: Item) {
+    if (item.t === "tag") return showTag(item.branch);
     if (switchBlocked) return;
     if (item.t === "local") {
       if (!item.branch.isHead) void switchTo(item.branch.name);
@@ -209,6 +294,8 @@
     void repo.opened;
     untrack(() => {
       deleteTarget = null;
+      tagTarget = null;
+      closeModal(tagDialog);
       closeModal(deleteDialog);
       closeModal(newDialog);
       closeModal(renameDialog);
@@ -279,7 +366,9 @@
     const name = branches.wanted;
     if (name === null || !branches.loaded) return;
     untrack(() => {
+      newAt = branches.wantedStart;
       branches.wanted = null;
+      branches.wantedStart = null;
       void openNew(name);
     });
   });
@@ -287,7 +376,7 @@
   async function openNew(name = "") {
     newName = name;
     newError = null;
-    newStart = current?.name ?? "";
+    newStart = newAt?.id ?? current?.name ?? "";
     newSwitch = true;
     await tick();
     showModal(newDialog);
@@ -330,6 +419,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 {#if !repo.summary}
   <NoRepository icon="branches" body="Open a local Git repository to manage its branches." />
 {:else}
@@ -341,10 +432,29 @@
         <span class="subtitle">{fetched} · pull is fast-forward only</span>
       </div>
       <div class="grow"></div>
+      <label class="filter">
+        <Icon name="search" size={14} />
+        <input
+          bind:this={searchInput}
+          bind:value={query}
+          placeholder="Name"
+          aria-label="Find a branch or tag"
+          dir="auto"
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={(e) => {
+            if (e.key === "Escape") query = "";
+            else if (e.key === "ArrowDown") void focusItem(items.findIndex((i) => i.t !== "header"));
+            else return;
+            e.preventDefault();
+          }}
+        />
+        {#if !query}<kbd>Ctrl K</kbd>{/if}
+      </label>
       <button type="button" class="btn" disabled={blocked !== null} title={blocked ?? undefined} onclick={() => void askClean()}>
         Clean up…
       </button>
-      <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} title={branches.busy ? (blocked ?? undefined) : undefined} onclick={() => void openNew()}>
+      <button type="button" class={["btn", !(branches.error && !branches.loaded) && "primary"]} disabled={branches.busy} title={branches.busy ? (blocked ?? undefined) : undefined} onclick={() => ((newAt = null), void openNew())}>
         New branch
       </button>
     </div>
@@ -366,9 +476,13 @@
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="list" bind:this={listEl} onkeydown={onListKeydown}>
-            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={10} label="Local and remote branches">
+            <VirtualList bind:this={list} {items} rowHeight={ROW} overscan={10} label="Branches and tags">
               {#snippet row(item: Item, i: number)}
-                {#if item.t === "header"}
+                {#if item.t === "header" && item.folds}
+                  <button type="button" class="section-label fold" aria-expanded={tags.open} onclick={() => (tags.open = !tags.open)}>
+                    <span aria-hidden="true">{tags.open ? "▾" : "▸"}</span> {item.label}
+                  </button>
+                {:else if item.t === "header"}
                   <div class="section-label">{item.label}</div>
                 {:else if item.t === "local"}
                   <BranchRow
@@ -379,13 +493,27 @@
                     last={item.last}
                     {blocked}
                     {switchBlocked}
-                    selected={selected === item.branch.name}
+                    selected={selected === keyOf(item)}
                     switching={branches.switching === item.branch.name}
-                    onselect={() => (selected = item.branch.name)}
+                    onselect={() => (selected = keyOf(item))}
                     onactivate={() => activate(item)}
                     onswitch={() => void switchTo(item.branch.name)}
                     onpush={(setUpstream) => void sync.run("push", item.branch.name, setUpstream)}
                     ondelete={() => void askDelete(item.branch.name)}
+                  />
+                {:else if item.t === "tag"}
+                  <BranchRow
+                    kind="tag"
+                    index={i}
+                    branch={item.branch}
+                    first={item.first}
+                    last={item.last}
+                    {blocked}
+                    {switchBlocked}
+                    selected={selected === keyOf(item)}
+                    switching={false}
+                    onselect={() => (selected = keyOf(item))}
+                    onactivate={() => activate(item)}
                   />
                 {:else}
                   <BranchRow
@@ -396,15 +524,16 @@
                     last={item.last}
                     {blocked}
                     {switchBlocked}
-                    selected={selected === item.branch.name}
+                    selected={selected === keyOf(item)}
                     switching={branches.switching === item.branch.name.slice(item.branch.name.indexOf("/") + 1)}
-                    onselect={() => (selected = item.branch.name)}
+                    onselect={() => (selected = keyOf(item))}
                     onactivate={() => activate(item)}
                     oncheckout={() => void branches.checkout(item.branch.name)}
                   />
                 {/if}
               {/snippet}
             </VirtualList>
+            {#if items.length === 0}<p class="none" role="status">No branch or tag with “{query.trim()}” in its name.</p>{/if}
           </div>
         {/if}
       </section>
@@ -426,7 +555,7 @@
                 Create a branch here first, then switch.
               </span>
               <div>
-                <button type="button" class="btn" onclick={() => void openNew()}>Create a branch here</button>
+                <button type="button" class="btn" onclick={() => ((newAt = null), void openNew())}>Create a branch here</button>
               </div>
             {:else}
               <span class="alert-body">
@@ -466,6 +595,15 @@
     </div>
   </dialog>
 
+  <dialog id="delete-tag" bind:this={tagDialog} class="dialog" aria-labelledby="delete-tag-title" onclose={() => (tagTarget = null)}>
+    <h2 id="delete-tag-title">Delete tag <bdi class="mono">{tagTarget}</bdi>?</h2>
+    <p>Its commit stays. Gate asks the server first: a tag that is there too is not deleted, because the next fetch would bring it back.</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" bind:this={tagCancel} onclick={() => closeModal(tagDialog)}>Cancel</button>
+      <button type="button" class="btn danger" onclick={() => void confirmDeleteTag()}>Delete tag</button>
+    </div>
+  </dialog>
+
   <dialog id="new-branch" bind:this={newDialog} class="dialog" aria-labelledby="new-branch-title">
     <form onsubmit={(e) => void submitNew(e)} novalidate>
       <h2 id="new-branch-title">New branch</h2>
@@ -490,6 +628,7 @@
       <label class="field">
         <span>Start from</span>
         <select class="mono" bind:value={newStart}>
+          {#if newAt}<option value={newAt.id}>{newAt.label}</option>{/if}
           {#if detachedAt}<option value="">The commit you are on ({shortId(detachedAt)})</option>{/if}
           {#each branches.local as b (b.name)}<option value={b.name}>{b.name}{b.isHead ? " (current)" : ""}</option>{/each}
           {#each branches.remote as b (b.name)}<option value={b.name}>{b.name}</option>{/each}
@@ -656,6 +795,57 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--fg-2);
+  }
+  .fold {
+    width: 100%;
+    gap: 6px;
+    padding: 0 0 10px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
+  .fold:hover {
+    color: var(--fg-0);
+  }
+  .none {
+    margin: 0;
+    padding: 24px 0;
+    color: var(--fg-1);
+    overflow-wrap: anywhere;
+  }
+  .filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 220px;
+    min-width: 110px;
+    padding: 7px 10px;
+    background: var(--bg-2);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-2);
+  }
+  .filter:focus-within {
+    outline: 2px solid var(--volt-text);
+    outline-offset: 2px;
+  }
+  .filter input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    outline: none;
+    color: var(--fg-0);
+  }
+  .filter input::placeholder {
+    color: var(--fg-2);
+  }
+  kbd {
+    font-family: var(--font-ui);
+    font-size: var(--fs-xs);
+    color: var(--fg-2);
+    white-space: nowrap;
   }
   .side {
     width: 380px;

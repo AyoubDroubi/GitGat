@@ -12,7 +12,7 @@
         { keys: ["F5"], does: "Read the changes again" },
         { keys: ["Ctrl B"], does: "The list of branches" },
         { keys: ["Ctrl O"], does: "Open a folder" },
-        { keys: ["Ctrl K", "Ctrl F"], does: "The filter, in Changes and Assets; the search, in History" },
+        { keys: ["Ctrl K", "Ctrl F"], does: "The filter, in Changes and Assets; the search, in History and Branches" },
         { keys: ["Esc"], does: "Close what is open" },
       ],
     },
@@ -54,7 +54,7 @@
       keys: [
         { keys: ["Enter"], does: "The details of the commit, or switch to the branch" },
         { keys: ["Esc"], does: "One step back, from the changes to the commit" },
-        { keys: ["Delete"], does: "Delete the branch, after a question" },
+        { keys: ["Delete"], does: "Delete the branch or the tag, after a question" },
       ],
     },
     {

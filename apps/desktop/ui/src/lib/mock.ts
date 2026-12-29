@@ -53,6 +53,7 @@ import type {
   Kept,
   KeptCommit,
   MergedBranch,
+  Tag,
   Ignored,
   RevertView,
 } from "./types";
@@ -1224,6 +1225,35 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     return r.branches
       .filter((b) => !b.isHead && b.name !== "main" && b.upstream !== null && b.ahead === 0)
       .map((b) => ({ name: b.name, time: Math.floor(Date.now() / 1000) - 86_400 })) satisfies MergedBranch[];
+  },
+
+  list_tags() {
+    const r = repoOrFail();
+    return r.history.flatMap((c) =>
+      (r.refs.get(c.id) ?? [])
+        .filter((x) => x.kind === "tag")
+        .map((x) => ({ name: x.name, commit: c.id, time: c.time, summary: c.summary })),
+    ) satisfies Tag[];
+  },
+
+  create_tag(args) {
+    const r = repoOrFail();
+    const name = str(args, "name");
+    if (!/^[\w./-]+$/.test(name)) fail("invalid_ref_name", `invalid name \`${name}\``);
+    if ([...r.refs.values()].flat().some((x) => x.kind === "tag" && x.name === name)) {
+      fail("invalid_input", `there is a tag \`${name}\` already`);
+    }
+    addLabel(r, str(args, "commit"), { name, kind: "tag" });
+    return null;
+  },
+
+  push_tag() {
+    return null;
+  },
+
+  delete_tag(args) {
+    removeLabel(repoOrFail(), str(args, "name"), "tag");
+    return null;
   },
 
   delete_merged(args) {

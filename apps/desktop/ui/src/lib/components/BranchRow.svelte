@@ -1,6 +1,6 @@
 <script lang="ts">
   import { historyDate } from "../format";
-  import type { BranchView, RemoteBranchView } from "../types";
+  import type { BranchView, RemoteBranchView, Tag } from "../types";
   import Icon from "./Icon.svelte";
 
   type Props = {
@@ -16,7 +16,7 @@
     /** The switch to this branch is running. */
     switching: boolean;
     onselect: () => void;
-    /** Enter or a double click on the row: Switch (local) or Check out (remote). */
+    /** Enter or a double click on the row: Switch (local), Check out (remote) or Show in History (tag). */
     onactivate: () => void;
   } & (
     | {
@@ -27,12 +27,15 @@
         ondelete: () => void;
       }
     | { kind: "remote"; branch: RemoteBranchView; oncheckout: () => void }
+    | { kind: "tag"; branch: Tag }
   );
 
   let props: Props = $props();
 
   const local = $derived(props.kind === "local" ? props.branch : null);
   const remote = $derived(props.kind === "remote" ? props.branch : null);
+
+  const tag = $derived(props.kind === "tag" ? props.branch : null);
 
   /** The second line is cut in a narrow window. */
   const localMeta = $derived(
@@ -143,6 +146,16 @@
         title={props.switchBlocked ?? undefined}
         onclick={() => props.kind === "remote" && props.oncheckout()}>{props.switching ? "Switching…" : "Check out"}</button
       >
+    </span>
+  </div>
+{:else if tag}
+  <div class={["row", "remote", props.selected && "selected", props.first && "first", props.last && "last"]} data-tag={tag.name}>
+    <button type="button" class="main" data-row-button data-index={props.index} onclick={props.onselect} ondblclick={props.onactivate} {onkeydown}>
+      <bdi class="name mono remote-name" title={tag.name}>{tag.name}</bdi>
+      <span class="meta" title={`${tag.summary} · ${historyDate(tag.time)}`}><bdi>{tag.summary}</bdi> · {historyDate(tag.time)}</span>
+    </button>
+    <span class="actions">
+      <button type="button" class="btn" onclick={props.onactivate}>Show in History</button>
     </span>
   </div>
 {/if}

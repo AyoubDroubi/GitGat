@@ -288,6 +288,64 @@ pub async fn delete_merged(state: &AppState, repo: u64, names: &[String]) -> Res
     Ok(result?)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagView {
+    pub name: String,
+    /// The commit it stands at, whole.
+    pub commit: String,
+    /// When it was made, or when its commit was. Unix seconds.
+    pub time: i64,
+    /// First line of its message, or of the commit's.
+    pub summary: String,
+}
+
+/// The newest first.
+pub async fn tags(state: &AppState, repo: u64) -> Result<Vec<TagView>, ApiError> {
+    let repo = state.repo(repo).await?;
+    let tags = repo.git.tags(&repo.cancel).await?;
+    Ok(tags
+        .into_iter()
+        .map(|t| TagView {
+            name: t.name,
+            commit: t.commit,
+            time: t.time,
+            summary: t.summary,
+        })
+        .collect())
+}
+
+/// On this computer only.
+pub async fn create_tag(
+    state: &AppState,
+    repo: u64,
+    name: &str,
+    commit: &str,
+    message: &str,
+) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
+    let result = repo
+        .git
+        .create_tag(name, commit, Some(message), &repo.cancel)
+        .await;
+    record(state, &repo, "create_tag", name, &result).await;
+    Ok(result?)
+}
+
+pub async fn push_tag(state: &AppState, repo: u64, name: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let result = repo.git.push_tag(name, &repo.cancel).await;
+    record(state, &repo, "push_tag", name, &result).await;
+    Ok(result?)
+}
+
+/// Only one that the server does not have, which it is asked for.
+pub async fn delete_tag(state: &AppState, repo: u64, name: &str) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    let result = repo.git.delete_tag(name, &repo.cancel).await;
+    record(state, &repo, "delete_tag", name, &result).await;
+    Ok(result?)
+}
+
 /// Deleted branches and commits that were taken back, the latest first.
 pub async fn kept_commits(state: &AppState, repo: u64) -> Result<Vec<KeptCommit>, ApiError> {
     let repo = state.repo(repo).await?;

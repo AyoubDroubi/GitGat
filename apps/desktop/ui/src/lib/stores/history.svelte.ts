@@ -30,6 +30,8 @@ class HistoryStore {
   /** At least one page arrived for the open repository. */
   loaded = $state(false);
   selectedIndex = $state(-1);
+  /** A commit that another screen wants to be shown: History goes to it. */
+  wanted = $state<string | null>(null);
   /** Edges of `rows`; rebuilt with each page (see `GraphLayout`). */
   edges = $state.raw<GraphLayout["edges"]>([]);
 
@@ -85,6 +87,7 @@ class HistoryStore {
     this.loaded = false;
     this.error = null;
     this.selectedIndex = -1;
+    this.wanted = null;
     this.picked = null;
     this.looking = null;
     this.scrollTop = 0;

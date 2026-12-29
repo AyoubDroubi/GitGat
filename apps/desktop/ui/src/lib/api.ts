@@ -49,6 +49,7 @@ import type {
   Kept,
   KeptCommit,
   MergedBranch,
+  Tag,
   RevertView,
   FoundCommit,
   SearchPage,
@@ -225,6 +226,14 @@ export const recentBranches = () => callRepo<string[]>("recent_branches");
 export const mergedBranches = () => callRepo<MergedBranch[]>("merged_branches");
 /** Deletes none of them when one is not merged any more. */
 export const deleteMerged = (names: string[]) => callRepo<null>("delete_merged", { names });
+export const listTags = () => callRepo<Tag[]>("list_tags");
+/** On this computer only. An empty message makes a tag without one. */
+export const createTag = (name: string, commit: string, message: string) =>
+  callRepo<null>("create_tag", { name, commit, message });
+/** Refused while the server lacks its commit. */
+export const pushTag = (name: string) => callRepo<null>("push_tag", { name });
+/** Refused for one that the server has. */
+export const deleteTag = (name: string) => callRepo<null>("delete_tag", { name });
 export const switchBranch = (name: string) => callRepo<null>("switch_branch", { name });
 export const deleteBranch = (name: string) => callRepo<null>("delete_branch", { name });
 /** `fetch` command (named so it does not shadow the global `fetch`). */

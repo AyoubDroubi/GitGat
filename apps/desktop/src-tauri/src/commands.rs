@@ -16,7 +16,7 @@ use crate::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{
             self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PullView,
-            PushSize, RemoteBranchView, RevertView,
+            PushSize, RemoteBranchView, RevertView, TagView,
         },
         changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
         files::{
@@ -452,6 +452,36 @@ pub async fn merged_branches(
     repo: u64,
 ) -> Result<Vec<MergedBranchView>, ApiError> {
     branches::merged(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn list_tags(state: State<'_, AppState>, repo: u64) -> Result<Vec<TagView>, ApiError> {
+    branches::tags(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn create_tag(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+    commit: String,
+    message: String,
+) -> Result<(), ApiError> {
+    branches::create_tag(&state, repo, &name, &commit, &message).await
+}
+
+#[tauri::command]
+pub async fn push_tag(state: State<'_, AppState>, repo: u64, name: String) -> Result<(), ApiError> {
+    branches::push_tag(&state, repo, &name).await
+}
+
+#[tauri::command]
+pub async fn delete_tag(
+    state: State<'_, AppState>,
+    repo: u64,
+    name: String,
+) -> Result<(), ApiError> {
+    branches::delete_tag(&state, repo, &name).await
 }
 
 #[tauri::command]
