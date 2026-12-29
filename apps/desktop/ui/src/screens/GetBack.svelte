@@ -188,6 +188,12 @@
     font-family: var(--font-display);
     font-size: var(--fs-lg);
   }
+  h1 {
+    font-size: var(--fs-2xl);
+    font-weight: 750;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+  }
   p {
     margin: 0 0 16px;
     color: var(--fg-1);

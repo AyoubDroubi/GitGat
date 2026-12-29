@@ -96,7 +96,7 @@ describe("Repository files at 150% and in light", () => {
     expect(narrow.replace(/\.thead \.change-head \{[^}]*\}/, "")).not.toContain("change-head");
   });
 
-  it.each(["Assets", "Branches", "RepoFiles", "Repositories", "Settings"])("the title of %s has the size of a page title", (name) => {
+  it.each(["Assets", "Branches", "GetBack", "RepoFiles", "Repositories", "Settings"])("the title of %s has the size of a page title", (name) => {
     const rule = read("screens", `${name}.svelte`).match(/\n  h1 \{([^}]*)\}/)?.[1] ?? "";
     expect(rule).toMatch(/font-size: var\(--fs-2xl\);/);
     expect(rule).toMatch(/font-weight: 750;/);
