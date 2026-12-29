@@ -80,6 +80,36 @@ describe("History commit files", () => {
     await waitFor(() => expect(container.querySelector(".diff-panel")?.textContent).toContain("PatrolRadius"));
   });
 
+  it("Enter on a file goes into its changes, and Escape comes back to it", async () => {
+    const { getByText, getByRole, findByText } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: /Merge PR 142/ }));
+    await findByText("Files · 6");
+    const file = getByRole("button", { name: /ArcherAIController.cpp/ });
+    file.focus();
+    await fireEvent.keyDown(file, { key: "Enter" });
+    const panel = await waitFor(() => getByRole("region", { name: "Diff of Source/Shafaq/ArcherAIController.cpp" }));
+    await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true));
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(getByRole("button", { name: /ArcherAIController.cpp/ })));
+  });
+
+  it("Enter on a file leaves the focus where it went while the changes were read", async () => {
+    const { getByText, getByRole, findByText } = render(History);
+    await waitFor(() => expect(getByText(MERGE)).toBeTruthy());
+    await fireEvent.click(getByRole("button", { name: /Merge PR 142/ }));
+    await findByText("Files · 6");
+    const file = getByRole("button", { name: /ArcherAIController.cpp/ });
+    file.focus();
+    const go = holdMock("commit_file_diff");
+    await fireEvent.keyDown(file, { key: "Enter" });
+    const other = getByRole("button", { name: "Copy full commit hash" });
+    other.focus();
+    go();
+    await waitFor(() => expect(getByRole("region", { name: /^Diff of/ }).textContent).toContain("PatrolRadius"));
+    expect(document.activeElement).toBe(other);
+  });
+
   it("row labels include ref names and the date", async () => {
     const { getByText, getByRole } = render(History);
     await waitFor(() => expect(getByText(MERGE)).toBeTruthy());

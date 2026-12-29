@@ -38,6 +38,7 @@
 
   let listEl: HTMLDivElement | undefined = $state();
   let list: { scrollToIndex(i: number): void } | undefined = $state();
+  let diffView: { focusBody(): void } | undefined = $state();
   let details: { focus(): void; focusFile(path: string): Promise<void> } | undefined = $state();
   let revertDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
   let tagDialog: { ask(row: HistoryRow): Promise<void> } | undefined = $state();
@@ -201,6 +202,14 @@
     const old = history.files?.files.find((f) => f.path === path)?.renamedFrom ?? path;
     return { before: { path: old, at: `${selected.id}^` }, now: { path, at: selected.id } };
   });
+
+  /** The keyboard goes along only while it is still where Enter was pressed. */
+  async function openFile(path: string) {
+    const from = document.activeElement;
+    await history.selectFile(path);
+    await tick();
+    if (history.selectedFile === path && document.activeElement === from) diffView?.focusBody();
+  }
 
   function closeDiff() {
     const path = history.selectedFile;
@@ -384,6 +393,7 @@
         {#if history.selectedFile}
           <section class="diff-panel" aria-label="Diff of {history.selectedFile}">
             <DiffView
+              bind:this={diffView}
               bind:mode={view.diff}
               diff={history.fileDiff}
               path={history.selectedFile}
@@ -430,6 +440,7 @@
             onparent={(id) => void goToParent(id)}
             onstoplooking={() => history.stopLooking()}
             onfile={(path) => void history.selectFile(path)}
+            onopen={(path) => void openFile(path)}
           />
         {:else if history.loaded && history.rows.length > 0}
           <EmptyState icon="history" title="No commit selected" body="Select a commit to see its details." />

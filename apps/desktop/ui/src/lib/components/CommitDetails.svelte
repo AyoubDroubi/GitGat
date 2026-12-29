@@ -22,6 +22,7 @@
     onparent,
     onstoplooking,
     onfile,
+    onopen,
   }: {
     row: HistoryRow;
     /** The message after its first line. */
@@ -40,6 +41,8 @@
     onstoplooking?: () => void;
     /** Opens the diff of a file. */
     onfile?: (path: string) => void;
+    /** Enter: the file is chosen, and the keyboard goes into its changes. */
+    onopen?: (path: string) => void;
   } = $props();
 
   /** File rows in the details pane (compact, as in the artboard). */
@@ -82,7 +85,7 @@
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      onfile?.(files.files[at].path);
+      onopen?.(files.files[at].path);
       return;
     }
     const last = files.files.length - 1;
