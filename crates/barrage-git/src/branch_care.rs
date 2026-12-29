@@ -162,7 +162,7 @@ impl GitCli {
                 .arg(format!("refs/heads/{}", branch.name))
                 .arg(&branch.commit);
             if let Err(e) = self.run_ok(delete, "git update-ref", cancel).await {
-                self.forget_ref(&kept, cancel).await;
+                self.forget_ref(&kept).await;
                 return Err(e);
             }
             let settings = self

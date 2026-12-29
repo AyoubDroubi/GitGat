@@ -1353,7 +1353,7 @@ impl GitCli {
             )
             .await;
         if let (Err(_), Some(kept)) = (&deleted, &kept) {
-            self.forget_ref(kept, cancel).await;
+            self.forget_ref(kept).await;
         }
         deleted.map(|_| ())
     }

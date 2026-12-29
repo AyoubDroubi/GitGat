@@ -213,7 +213,7 @@ impl GitCli {
             .args(["update-ref", "-d", &full, &id]);
         let deleted = self.run_ok(spec, "git update-ref", cancel).await;
         if deleted.is_err() {
-            self.forget_ref(&kept, cancel).await;
+            self.forget_ref(&kept).await;
         }
         deleted.map(|_| ())
     }

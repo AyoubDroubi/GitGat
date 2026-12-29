@@ -68,7 +68,7 @@ impl GitCli {
         let now = since_epoch();
         for old in self.kept_commits(cancel).await.unwrap_or_default() {
             if now.saturating_sub(Duration::from_millis(old.time)) > KEPT_FOR {
-                self.forget_ref(&format!("{ROOT}{}", old.id), cancel).await;
+                self.forget_ref(&format!("{ROOT}{}", old.id)).await;
             }
         }
         let what = match gone {
@@ -82,9 +82,13 @@ impl GitCli {
         Ok(name)
     }
 
-    pub(crate) async fn forget_ref(&self, name: &str, cancel: &CancellationToken) {
+    /// Not to be stopped: a person who cancels a deletion would leave the note of
+    /// something that is still there.
+    pub(crate) async fn forget_ref(&self, name: &str) {
         let spec = self.writing_command().args(["update-ref", "-d", name]);
-        let _ = self.run_ok(spec, "git update-ref", cancel).await;
+        let _ = self
+            .run_ok(spec, "git update-ref", &CancellationToken::new())
+            .await;
     }
 
     /// Deleted branches and tags, and commits that were taken back, the latest first.
@@ -149,13 +153,13 @@ impl GitCli {
                 .writing_command()
                 .args(["update-ref", &full, &from, ""]);
             self.run_ok(spec, "git update-ref", cancel).await?;
-            self.forget_ref(&from, cancel).await;
+            self.forget_ref(&from).await;
             return Ok(tag);
         }
         let short = kept.commit.get(..7).unwrap_or(&kept.commit);
         let name = kept.branch.unwrap_or_else(|| format!("back/{short}"));
         self.create_branch(&name, &kept.commit, cancel).await?;
-        self.forget_ref(&format!("{ROOT}{id}"), cancel).await;
+        self.forget_ref(&format!("{ROOT}{id}")).await;
         Ok(name)
     }
 }
