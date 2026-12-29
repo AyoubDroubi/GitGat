@@ -82,3 +82,66 @@ async fn only_what_is_kept_can_be_brought_back() {
         assert_eq!(err.kind().as_str(), "invalid_input", "{id}");
     }
 }
+
+/// git deletes first and ends later. One that is stopped in between answers
+/// with an error, and what it deleted is gone all the same.
+async fn stopped_after_it_was_done<T: std::fmt::Debug>(
+    repo: &TestRepo,
+    work: impl AsyncFnOnce(&CancellationToken) -> Result<T, barrage_git::GitError>,
+) {
+    let mark = repo.work.path().join(".git/barrage-test-done");
+    let path = mark.to_str().unwrap().replace('\\', "/");
+    let name = ".git/hooks/reference-transaction";
+    let hook = format!(
+        "#!/bin/sh\nchanged=$(cat)\n[ \"$1\" = committed ] || exit 0\ncase \"$changed\" in *refs/barrage/*) exit 0;; esac\n: > '{path}'\nsleep 30\n"
+    );
+    repo.write(name, hook.as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = repo.work.path().join(name);
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let cancel = CancellationToken::new();
+    let stop = async {
+        while !mark.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        cancel.cancel();
+    };
+    let (done, ()) = tokio::join!(work(&cancel), stop);
+    done.unwrap_err();
+    std::fs::remove_file(repo.work.path().join(name)).unwrap();
+    std::fs::remove_file(mark).unwrap();
+}
+
+#[tokio::test]
+async fn what_a_stopped_deletion_took_is_still_kept() {
+    let repo = TestRepo::new();
+    let base = commit(&repo, "base");
+    repo.git(&["push"]);
+    repo.git(&["branch", "old"]);
+    repo.git(&["branch", "older"]);
+    repo.git(&["tag", "v1"]);
+    let last = commit(&repo, "last");
+    let cli = repo.cli().await;
+    let cancel = CancellationToken::new();
+
+    stopped_after_it_was_done(&repo, async |c| cli.delete_tag("v1", c).await).await;
+    stopped_after_it_was_done(&repo, async |c| cli.delete_branch("old", c).await).await;
+    let older = ["older".to_owned()];
+    stopped_after_it_was_done(&repo, async |c| cli.delete_merged(&older, c).await).await;
+    stopped_after_it_was_done(&repo, async |c| cli.undo_commit(&last, c).await).await;
+
+    assert_eq!(repo.git(&["tag"]), "");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), base);
+    let kept = cli.kept_commits(&cancel).await.unwrap();
+    let of = |f: fn(&barrage_git::KeptCommit) -> Option<&String>| {
+        let mut names: Vec<_> = kept.iter().filter_map(f).cloned().collect();
+        names.sort();
+        names
+    };
+    assert_eq!(of(|k| k.tag.as_ref()), ["v1"]);
+    assert_eq!(of(|k| k.branch.as_ref()), ["old", "older"]);
+    assert!(kept.iter().any(|k| k.commit == last));
+}

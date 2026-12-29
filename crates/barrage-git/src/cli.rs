@@ -1335,14 +1335,12 @@ impl GitCli {
             self.require_own_file(&names, name, cancel).await?;
             self.require_not_checked_out(name, false, cancel).await?;
         }
-        let tip = self
-            .commit_of(&format!("refs/heads/{name}"), cancel)
-            .await?;
-        let kept = match &tip {
-            Some(tip) => Some(
-                self.remember(crate::get_back::Gone::Branch(name), tip, cancel)
-                    .await?,
-            ),
+        let full = format!("refs/heads/{name}");
+        let kept = match self.commit_of(&full, cancel).await? {
+            Some(tip) => {
+                let gone = crate::get_back::Gone::Branch(name);
+                Some((self.remember(gone, &tip, cancel).await?, tip))
+            }
             None => None,
         };
         let deleted = self
@@ -1352,8 +1350,8 @@ impl GitCli {
                 cancel,
             )
             .await;
-        if let (Err(_), Some(kept)) = (&deleted, &kept) {
-            self.forget_ref(kept).await;
+        if let (Err(_), Some((kept, tip))) = (&deleted, &kept) {
+            self.forget_if_still_there(kept, &full, tip).await;
         }
         deleted.map(|_| ())
     }

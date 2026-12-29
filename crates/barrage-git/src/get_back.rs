@@ -57,8 +57,8 @@ fn parse(id: &str) -> Option<(u64, Gone<'_>)> {
 }
 
 impl GitCli {
-    /// Notes `object`, a commit or a tag with a message, before it goes. Returns the ref, for
-    /// [`Self::forget_ref`] when it did not go after all.
+    /// Notes `object`, a commit or a tag with a message, before it goes. Returns the note, for
+    /// [`Self::forget_if_still_there`] when the deletion failed.
     pub(crate) async fn remember(
         &self,
         gone: Gone<'_>,
@@ -82,9 +82,22 @@ impl GitCli {
         Ok(name)
     }
 
-    /// Not to be stopped: a person who cancels a deletion would leave the note of
-    /// something that is still there.
-    pub(crate) async fn forget_ref(&self, name: &str) {
+    /// After a deletion that failed: takes the note out, but only while `name` is
+    /// still at `object`. A git that was stopped may have deleted it before.
+    pub(crate) async fn forget_if_still_there(&self, note: &str, name: &str, object: &str) {
+        let spec = self
+            .command()
+            .args(["rev-parse", "--verify", "--quiet", name]);
+        let now = self
+            .run_ok(spec, "git rev-parse", &CancellationToken::new())
+            .await;
+        if now.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == object) {
+            self.forget_ref(note).await;
+        }
+    }
+
+    /// Takes a note out, whatever was cancelled.
+    async fn forget_ref(&self, name: &str) {
         let spec = self.writing_command().args(["update-ref", "-d", name]);
         let _ = self
             .run_ok(spec, "git update-ref", &CancellationToken::new())

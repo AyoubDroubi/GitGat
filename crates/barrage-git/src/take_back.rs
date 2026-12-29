@@ -105,7 +105,7 @@ impl GitCli {
             .interruptible("undo", self.run_ok(spec, "git update-ref", cancel))
             .await;
         if let Err(e) = undone {
-            self.forget_ref(&kept).await;
+            self.forget_if_still_there(&kept, "HEAD", id).await;
             return Err(e);
         }
         let message = format!("{}\n\n{body}", commit.summary);

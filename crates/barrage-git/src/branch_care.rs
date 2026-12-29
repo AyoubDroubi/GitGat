@@ -156,13 +156,13 @@ impl GitCli {
                 .await?;
             // `git branch -d` asks about HEAD, not about the default branch. This
             // one fails when the branch has moved since.
+            let full = format!("refs/heads/{}", branch.name);
             let delete = self
                 .writing_command()
-                .args(["update-ref", "-d"])
-                .arg(format!("refs/heads/{}", branch.name))
-                .arg(&branch.commit);
+                .args(["update-ref", "-d", &full, &branch.commit]);
             if let Err(e) = self.run_ok(delete, "git update-ref", cancel).await {
-                self.forget_ref(&kept).await;
+                self.forget_if_still_there(&kept, &full, &branch.commit)
+                    .await;
                 return Err(e);
             }
             let settings = self
