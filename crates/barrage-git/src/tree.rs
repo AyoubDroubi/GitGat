@@ -57,6 +57,15 @@ pub(crate) fn records<'a>(
     Ok(body.split(|b| *b == 0).filter(|r| !r.is_empty()))
 }
 
+/// [`records`] of a command that may leave a daemon behind, which holds the pipe
+/// and makes a whole answer look cut. A read that failed is an error all the same.
+pub(crate) fn read_records<'a>(
+    out: &'a barrage_process::Output,
+    what: &str,
+) -> Result<impl Iterator<Item = &'a [u8]>, GitError> {
+    records(&out.stdout, out.read_failed, what)
+}
+
 /// The names of a `-z` listing. A list that breaks off is an error: what is
 /// missing in it would count as deleted, or as free of conflicts.
 pub(crate) fn names_in(
@@ -180,6 +189,20 @@ mod tests {
         assert!(records(b"a\0b", false, "x").is_err());
         assert!(records(b"a\0b\0", true, "x").is_err());
         assert!(records(b"", true, "x").is_err());
+    }
+
+    #[test]
+    fn a_read_that_failed_is_an_error_and_a_pipe_that_stayed_open_is_not() {
+        let out = |stdout: &[u8], read_failed| barrage_process::Output {
+            code: 0,
+            stdout: stdout.to_vec(),
+            stderr: String::new(),
+            truncated: true,
+            read_failed,
+        };
+        assert_eq!(read_records(&out(b"a\0", false), "x").unwrap().count(), 1);
+        assert!(read_records(&out(b"a\0", true), "x").is_err());
+        assert!(read_records(&out(b"a\0b", false), "x").is_err());
     }
 
     #[test]

@@ -144,7 +144,7 @@ impl GitCli {
 
     async fn staged_contents(&self, cancel: &CancellationToken) -> Result<Vec<Staged>, GitError> {
         let out = self.run_ok(self.staged_blobs(), "git diff", cancel).await?;
-        parse_raw(&out.stdout)
+        parse_raw(&out)
     }
 }
 

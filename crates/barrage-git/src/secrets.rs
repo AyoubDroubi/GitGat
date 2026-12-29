@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use barrage_process::CommandSpec;
+use barrage_process::{CommandSpec, Output};
 use tokio_util::sync::CancellationToken;
 
-use crate::{BlobRead, GitCli, GitError, read_blobs};
+use crate::{BlobRead, GitCli, GitError, read_blobs, tree::read_records};
 
 /// Larger files are not read: keys and settings are small.
 const MAX_BYTES: u64 = 512 * 1024;
@@ -57,7 +57,7 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<Vec<Suspect>, GitError> {
         let out = self.run_ok(self.staged_blobs(), "git diff", cancel).await?;
-        let staged = parse_raw(&out.stdout)?;
+        let staged = parse_raw(&out)?;
         let (root, cancel) = (self.root().to_path_buf(), cancel.clone());
         tokio::task::spawn_blocking(move || suspects(&root, staged, &cancel))
             .await
@@ -73,9 +73,10 @@ impl GitCli {
     }
 }
 
-/// `:oldmode newmode oldid newid status NUL path NUL`
-pub(crate) fn parse_raw(out: &[u8]) -> Result<Vec<Staged>, GitError> {
-    let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+/// `:oldmode newmode oldid newid status NUL path NUL`. A list that broke off is an
+/// error: the files that are missing in it would count as looked at.
+pub(crate) fn parse_raw(out: &Output) -> Result<Vec<Staged>, GitError> {
+    let mut fields = read_records(out, "git diff")?;
     let mut staged = Vec::new();
     while let Some(head) = fields.next() {
         let head = String::from_utf8_lossy(head);
@@ -256,6 +257,22 @@ fn is_real(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_list_that_broke_off_is_never_taken_for_whole() {
+        let id = "1".repeat(40);
+        let record = format!(":000000 100644 {} {id} A\0a.ini\0", "0".repeat(40));
+        let out = |read_failed| Output {
+            code: 0,
+            stdout: record.clone().into_bytes(),
+            stderr: String::new(),
+            truncated: read_failed,
+            read_failed,
+        };
+        assert_eq!(parse_raw(&out(false)).unwrap()[0].path, "a.ini");
+        // The break falls right after a whole record.
+        assert!(parse_raw(&out(true)).is_err());
+    }
 
     #[test]
     fn names_of_password_files_are_known_and_examples_are_not() {

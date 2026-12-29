@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     GitCli, GitError,
     cli::{nul_separated, refuse_conflicts},
+    tree::read_records,
 };
 
 /// The last rule that says something about a path. It wins over the others.
@@ -146,9 +147,7 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        let unknown: Vec<String> = out
-            .stdout
-            .split(|b| *b == 0)
+        let unknown: Vec<String> = read_records(&out, "git ls-files")?
             .filter(|s| s.ends_with(b"/"))
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect();
@@ -227,10 +226,7 @@ impl GitCli {
                 cancel,
             )
             .await?;
-        Ok(out
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|s| !s.is_empty())
+        Ok(read_records(&out, "git ls-files")?
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect())
     }
