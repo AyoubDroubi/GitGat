@@ -118,7 +118,7 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
         Command::Tag(TagCommand::Push { name }) => {
             let repo = open(&[Network]).await?;
             let sent = repo.git.push_tag(&name, cancel).await;
-            sent.map_err(Failure::from_network)?;
+            sent.map_err(Failure::from_push)?;
             Ok(reply(OneTag { tag: name }, |t| {
                 format!("Pushed the tag {}", clean(&t.tag))
             }))
@@ -1865,7 +1865,7 @@ async fn push(repo: &Repo<'_>, branch: Option<String>, set_upstream: bool) -> An
     repo.git
         .push(&branch, set_upstream, repo.cancel)
         .await
-        .map_err(Failure::from_network)?;
+        .map_err(Failure::from_push)?;
     Ok(reply(
         Pushed {
             branch,

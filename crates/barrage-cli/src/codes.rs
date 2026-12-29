@@ -260,6 +260,21 @@ impl Failure {
             _ => e.into(),
         }
     }
+
+    /// For a push: when it was stopped, the server may have taken it before.
+    pub fn from_push(e: GitError) -> Self {
+        let mut failure = Self::from_network(e);
+        if matches!(
+            failure.code,
+            Code::RemoteTimeout | Code::Git(GitErrorKind::Cancelled)
+        ) {
+            failure.message = format!(
+                "The push was stopped before the server answered, and the server may have it already. Run `barrage fetch` to see. ({})",
+                failure.message
+            );
+        }
+        failure
+    }
 }
 
 impl From<GitError> for Failure {
@@ -308,6 +323,29 @@ mod tests {
         // The same timeout in a local command says nothing about the remote.
         let local = Failure::from(GitError::Process(timeout()));
         assert_eq!(local.code.as_str(), "timeout");
+    }
+
+    #[test]
+    fn a_stopped_push_may_have_arrived() {
+        let may_be_there = |e: GitError| {
+            let failure = Failure::from_push(e);
+            (
+                failure.code.as_str(),
+                failure.message.contains("may have it already"),
+            )
+        };
+        let after = Duration::from_secs(1);
+        let timeout = GitError::Process(ProcessError::Timeout { after });
+        assert_eq!(may_be_there(timeout), ("remote_timeout", true));
+        let cancelled = GitError::Process(ProcessError::Cancelled);
+        assert_eq!(may_be_there(cancelled), ("cancelled", true));
+        // The server answered this one.
+        let refused = GitError::Process(ProcessError::Failed {
+            what: "git push".to_owned(),
+            code: 1,
+            stderr: " ! [rejected] main -> main (fetch first)".to_owned(),
+        });
+        assert_eq!(may_be_there(refused), ("rejected_non_fast_forward", false));
     }
 
     #[test]
