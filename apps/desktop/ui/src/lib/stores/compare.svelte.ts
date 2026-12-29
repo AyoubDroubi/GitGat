@@ -31,7 +31,8 @@ const BLOCKED: Record<string, (message: string) => string> = {
 
 const FAILED: Record<string, string> = {
   lfs_download: OFFLINE,
-  authentication_failed: OFFLINE,
+  authentication_failed:
+    "Couldn't download the previous version: the server refused the sign-in. Sign in to it, then try again.",
   remote_unavailable: OFFLINE,
   timeout: OFFLINE,
   lfs_not_on_server: "The previous version isn't on the Git LFS server.",
@@ -39,7 +40,7 @@ const FAILED: Record<string, string> = {
   temp_write: "Couldn't write the temporary copies. Check the free space on this drive.",
 };
 
-function after(e: unknown): CompareState {
+function after(e: unknown): Extract<CompareState, { s: "blocked" | "failed" }> {
   const { kind, message } = api.toApiError(e);
   const blocked = BLOCKED[kind];
   if (blocked) return { s: "blocked", kind, text: blocked(message) };
@@ -111,6 +112,7 @@ class CompareStore {
     const mine = ++this.seq;
     const engine = short(found.engine);
     this.preparing = true;
+    let isOpening = false;
     this.state =
       found.download === null ? { s: "opening", engine } : { s: "downloading", bytes: found.download };
     try {
@@ -118,11 +120,17 @@ class CompareStore {
       if (mine !== this.seq) return;
       this.preparing = false;
       this.state = { s: "opening", engine };
+      isOpening = true;
       await api.compareOpen(id);
       toasts.info("Unreal Editor is starting.");
       if (mine === this.seq) this.state = { s: "blocked", kind: "compare_running", text: BLOCKED.compare_running("") };
     } catch (e) {
-      if (mine !== this.seq || api.isRefused(e)) return;
+      if (api.isRefused(e)) return;
+      if (mine !== this.seq) {
+        // The person went on to another file and still waits for the editor.
+        if (isOpening) toasts.error({ ...api.toApiError(e), message: after(e).text });
+        return;
+      }
       this.preparing = false;
       this.state = api.toApiError(e).kind === "cancelled" ? { s: "ready", check: found } : after(e);
     }

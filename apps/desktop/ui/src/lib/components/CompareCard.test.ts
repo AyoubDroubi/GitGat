@@ -97,6 +97,19 @@ describe("Compare in Unreal Editor", () => {
     expect(sent("compare_open")).toHaveLength(0);
   });
 
+  it("says that Unreal did not start, also when another file is open by then", async () => {
+    const view = await ready();
+    const release = holdMock("compare_open");
+    await fireEvent.click(button(view));
+    await waitFor(() => expect(sent("compare_open")).toHaveLength(1));
+    await view.rerender({ target: DOOR });
+    await waitFor(() => expect(button(view).disabled).toBe(false));
+    failMock("compare_open", { kind: "editor_not_started", message: "x" });
+    release();
+    await waitFor(() => expect(toasts.items.map((t) => t.message)).toEqual(["Unreal Editor didn't start. x"]));
+    expect(button(view).disabled).toBe(false);
+  });
+
   it("stops the download when the person leaves", async () => {
     mockCompare({ engine: "5.7.4", download: 10 });
     const view = await ready();
@@ -150,7 +163,7 @@ describe("Compare in Unreal Editor", () => {
   const offline = "Couldn't download the previous version. Check your connection and try again.";
   const failed: [kind: string, message: string, text: string, again: boolean][] = [
     ["lfs_download", "x", offline, true],
-    ["authentication_failed", "x", offline, true],
+    ["authentication_failed", "x", "Couldn't download the previous version: the server refused the sign-in. Sign in to it, then try again.", true],
     ["remote_unavailable", "x", offline, true],
     ["timeout", "x", offline, true],
     ["lfs_not_on_server", "x", "The previous version isn't on the Git LFS server.", false],
