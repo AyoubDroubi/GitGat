@@ -368,6 +368,13 @@ pub async fn fetch(state: &AppState, repo: u64) -> Result<(), ApiError> {
     Ok(result?)
 }
 
+/// A fetch that nobody clicked. It is not recorded: one every few minutes
+/// would push the person's own operations out of the journal.
+pub async fn check_server(state: &AppState, repo: u64) -> Result<(), ApiError> {
+    let (repo, _busy) = state.operate(repo, Network, "network").await?;
+    Ok(repo.git.fetch(&repo.cancel).await?)
+}
+
 /// Assets that never arrived. Read-only.
 pub async fn missing_assets(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
     let repo = state.repo(repo).await?;

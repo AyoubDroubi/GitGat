@@ -327,6 +327,22 @@ async fn a_combine_does_what_was_shown() {
 }
 
 #[tokio::test]
+async fn a_check_of_the_server_finds_commits_and_is_not_recorded() {
+    let (repo, state) = opened().await;
+    let other = repo.clone_second();
+    other.write("theirs.txt", b"hi\n");
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-m", "theirs"]);
+    other.git(&["push", "origin", "main"]);
+    let before = state.journal_len().unwrap();
+    let id = state.current_generation();
+    branches::check_server(&state, id).await.unwrap();
+    assert_eq!(branches::list(&state, id).await.unwrap()[0].behind, 1);
+    assert_eq!(state.journal_len().unwrap(), before);
+    assert!(!repo.work.path().join("theirs.txt").exists());
+}
+
+#[tokio::test]
 async fn branch_operations_are_journaled() {
     let (_repo, state) = opened().await;
     let before = state.journal_len().unwrap();

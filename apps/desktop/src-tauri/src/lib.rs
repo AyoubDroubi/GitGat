@@ -129,6 +129,7 @@ pub fn run() {
             commands::commit_files,
             commands::commit_description,
             commands::changed_elsewhere,
+            commands::check_server,
             commands::read_picture,
             commands::fetch_picture,
             commands::commit_file_diff,
