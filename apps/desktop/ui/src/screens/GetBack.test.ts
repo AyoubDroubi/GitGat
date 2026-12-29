@@ -9,8 +9,8 @@ import GetBack from "./GetBack.svelte";
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 const sent = (command: string) => mockCalls.filter((c) => c.command === command).map((c) => c.args);
 const DISCARD = { id: "1000", time: Date.now() - 1000, files: ["Config/DefaultEngine.ini", "Content/M_Stone.uasset"] };
-const BRANCH = { id: "900/branch/spike/fog", time: Date.now() - 90_000_000, branch: "spike/fog", commit: "a".repeat(40), summary: "test: fog" };
-const COMMIT = { id: "800/commit", time: Date.now() - 180_000_000, branch: null, commit: "b".repeat(40), summary: "hero door" };
+const BRANCH = { id: "900/branch/spike/fog", time: Date.now() - 90_000_000, branch: "spike/fog", tag: null, commit: "a".repeat(40), summary: "test: fog" };
+const COMMIT = { id: "800/commit", time: Date.now() - 180_000_000, branch: null, tag: null, commit: "b".repeat(40), summary: "hero door" };
 
 describe("Get something back", () => {
   beforeEach(async () => {
@@ -42,6 +42,15 @@ describe("Get something back", () => {
     await fireEvent.click(view.getByRole("button", { name: "Bring back spike/fog" }));
     await waitFor(() => expect(sent("get_commit_back")[0]).toMatchObject({ id: BRANCH.id }));
     await waitFor(() => expect(toasts.items.map((t) => t.message)).toContain("It is on the branch spike/fog."));
+  });
+
+  it("brings a tag back as a tag", async () => {
+    answerMock("kept_commits")([{ ...COMMIT, id: "950/tag/v1", tag: "v1" }]);
+    const view = render(GetBack, { onclose: vi.fn() });
+    await waitFor(() => expect(text(view.getByRole("listitem"))).toContain("Deleted tag, at the commit “hero door”"));
+    answerMock("get_commit_back")("v1");
+    await fireEvent.click(view.getByRole("button", { name: "Bring back v1" }));
+    await waitFor(() => expect(toasts.items.map((t) => t.message)).toContain("The tag v1 is back."));
   });
 
   it("asks before it replaces a file that changed since", async () => {

@@ -597,7 +597,7 @@
 
   <dialog id="delete-tag" bind:this={tagDialog} class="dialog" aria-labelledby="delete-tag-title" onclose={() => (tagTarget = null)}>
     <h2 id="delete-tag-title">Delete tag <bdi class="mono">{tagTarget}</bdi>?</h2>
-    <p>Its commit stays. Gate asks the server first: a tag that is there too is not deleted, because the next fetch would bring it back.</p>
+    <p>Gate keeps the tag and its commit for 14 days. It asks the server first: a tag that is there too is not deleted, because the next fetch would bring it back.</p>
     <div class="dialog-actions">
       <button type="button" class="btn" bind:this={tagCancel} onclick={() => closeModal(tagDialog)}>Cancel</button>
       <button type="button" class="btn danger" onclick={() => void confirmDeleteTag()}>Delete tag</button>

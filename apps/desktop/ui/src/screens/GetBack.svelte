@@ -52,12 +52,12 @@
         })),
         ...commits.map((c) => ({
           key: `commit ${c.id}`,
-          title: c.branch ?? c.summary,
-          kind: c.branch === null ? "Commit that you took back" : `Deleted branch, last commit “${c.summary}”`,
+          title: c.branch ?? c.tag ?? c.summary,
+          kind: c.branch !== null ? `Deleted branch, last commit “${c.summary}”` : c.tag !== null ? `Deleted tag, at the commit “${c.summary}”` : "Commit that you took back",
           time: c.time,
           back: async () => {
-            const branch = await api.getCommitBack(c.id);
-            toasts.success(here.say(`It is on the branch ${branch}.`));
+            const name = await api.getCommitBack(c.id);
+            toasts.success(here.say(c.tag !== null ? `The tag ${name} is back.` : `It is on the branch ${name}.`));
           },
         })),
       ].sort((a, b) => b.time - a.time);

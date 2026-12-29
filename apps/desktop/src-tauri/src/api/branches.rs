@@ -346,13 +346,13 @@ pub async fn delete_tag(state: &AppState, repo: u64, name: &str) -> Result<(), A
     Ok(result?)
 }
 
-/// Deleted branches and commits that were taken back, the latest first.
+/// Deleted branches and tags, and commits that were taken back, the latest first.
 pub async fn kept_commits(state: &AppState, repo: u64) -> Result<Vec<KeptCommit>, ApiError> {
     let repo = state.repo(repo).await?;
     Ok(repo.git.kept_commits(&repo.cancel).await?)
 }
 
-/// Brings one of them back as a branch, and returns the name of it.
+/// Brings one of them back, a commit as a branch, and returns the name of it.
 pub async fn get_commit_back(state: &AppState, repo: u64, id: &str) -> Result<String, ApiError> {
     let (repo, _busy) = state.operate(repo, Worktree, "branch").await?;
     let result = repo.git.get_commit_back(id, &repo.cancel).await;
@@ -673,7 +673,6 @@ pub async fn push_size(state: &AppState, repo: u64, branch: &str) -> Result<Push
     })
 }
 
-/// Cancels the running fetch/pull/push, if any. Harmless when none runs.
 /// How far the running pull, push or switch is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -709,6 +708,7 @@ pub async fn progress(state: &AppState, repo: u64) -> Result<Option<ProgressView
     Ok(state.progress(repo).await?.map(ProgressView::from))
 }
 
+/// Cancels the running fetch/pull/push, if any. Harmless when none runs.
 pub async fn cancel_network(state: &AppState, repo: u64) -> Result<(), ApiError> {
     state.cancel_network(repo).await
 }

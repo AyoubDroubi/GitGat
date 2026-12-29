@@ -115,3 +115,61 @@ async fn only_a_tag_of_this_computer_is_deleted() {
     repo.git(&["remote", "remove", "origin"]);
     cli.delete_tag("local", &cancel).await.unwrap();
 }
+
+/// Made without a branch, a commit may have nothing but its tag.
+#[tokio::test]
+async fn a_deleted_tag_and_its_commit_can_return() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.write("alone.txt", b"alone");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "only a tag holds it"]);
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let cli = repo.cli().await;
+    cli.create_tag("plain", &id, None, &cancel).await.unwrap();
+    cli.create_tag("v1", &id, Some("First release"), &cancel)
+        .await
+        .unwrap();
+    let object = repo.git(&["rev-parse", "refs/tags/v1"]);
+    repo.git(&["checkout", "-q", "main"]);
+    for name in ["plain", "v1"] {
+        cli.delete_tag(name, &cancel).await.unwrap();
+    }
+    assert!(tags(&cli).await.is_empty());
+    repo.git(&["reflog", "expire", "--expire=now", "--all"]);
+    repo.git(&["gc", "-q", "--prune=now"]);
+
+    let kept = cli.kept_commits(&cancel).await.unwrap();
+    assert_eq!(kept.len(), 2);
+    for kept in kept {
+        assert_eq!(kept.commit, id);
+        assert_eq!(kept.summary, "only a tag holds it");
+        assert_eq!(kept.branch, None);
+        let name = cli.get_commit_back(&kept.id, &cancel).await.unwrap();
+        assert_eq!(Some(name), kept.tag);
+    }
+    assert_eq!(repo.git(&["rev-parse", "refs/tags/v1"]), object);
+    assert_eq!(repo.git(&["rev-parse", "plain"]).trim(), id);
+    assert!(cli.kept_commits(&cancel).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_tag_that_came_back_replaces_no_other() {
+    let repo = TestRepo::new();
+    let cancel = CancellationToken::new();
+    let id = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let cli = repo.cli().await;
+    cli.create_tag("v1", &id, Some("old"), &cancel)
+        .await
+        .unwrap();
+    cli.delete_tag("v1", &cancel).await.unwrap();
+    cli.create_tag("v1", &id, None, &cancel).await.unwrap();
+    let kept = cli.kept_commits(&cancel).await.unwrap();
+    assert_eq!(
+        code(cli.get_commit_back(&kept[0].id, &cancel).await),
+        "invalid_input"
+    );
+    assert_eq!(repo.git(&["rev-parse", "refs/tags/v1"]).trim(), id);
+    assert_eq!(cli.kept_commits(&cancel).await.unwrap().len(), 1);
+}

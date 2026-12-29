@@ -344,12 +344,13 @@ export interface Kept {
   files: string[];
 }
 
-/** A deleted branch, or a commit that was taken back (`kept_commits`). */
+/** A deleted branch or tag, or a commit that was taken back (`kept_commits`). */
 export interface KeptCommit {
   id: string;
   time: number;
-  /** null: a commit that was taken back. */
+  /** The deleted branch. Without it and `tag`: a commit that was taken back. */
   branch: string | null;
+  tag: string | null;
   commit: string;
   summary: string;
 }

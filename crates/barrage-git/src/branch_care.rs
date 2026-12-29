@@ -2,7 +2,7 @@
 
 use tokio_util::sync::CancellationToken;
 
-use crate::{GitCli, GitError};
+use crate::{GitCli, GitError, get_back::Gone};
 
 /// A local branch whose commits are all in the default branch of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,7 +152,7 @@ impl GitCli {
         }
         for branch in going {
             let kept = self
-                .remember(Some(&branch.name), &branch.commit, cancel)
+                .remember(Gone::Branch(&branch.name), &branch.commit, cancel)
                 .await?;
             // `git branch -d` asks about HEAD, not about the default branch. This
             // one fails when the branch has moved since.

@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     GitCli, GitError,
     cli::{QUIET_FETCH, QUIET_PUSH},
+    get_back::Gone,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +79,10 @@ impl GitCli {
         Ok(())
     }
 
-    /// Makes a tag at `commit`, a whole id. With a message git keeps who made it and when.
-    pub async fn create_tag(
+    /// Refuses a bad name, and one that a tag has already.
+    pub(crate) async fn require_free_tag(
         &self,
         name: &str,
-        commit: &str,
-        message: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
         self.validate_tag_name(name, cancel).await?;
@@ -99,6 +98,18 @@ impl GitCli {
                 )
             }));
         }
+        Ok(())
+    }
+
+    /// Makes a tag at `commit`, a whole id. With a message git keeps who made it and when.
+    pub async fn create_tag(
+        &self,
+        name: &str,
+        commit: &str,
+        message: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        self.require_free_tag(name, cancel).await?;
         let Some(commit) = self.commit_of(commit, cancel).await? else {
             return Err(GitError::InvalidInput(format!(
                 "there is no commit `{commit}`"
@@ -186,7 +197,8 @@ impl GitCli {
     }
 
     /// Deletes a tag that only this computer has. One that origin has would come
-    /// back with the next fetch. The commit stays.
+    /// back with the next fetch. It may be all that holds its commit, so it is
+    /// kept for a while.
     pub async fn delete_tag(&self, name: &str, cancel: &CancellationToken) -> Result<(), GitError> {
         let id = self.tag_object(name, cancel).await?;
         if self.tag_on_origin(name, cancel).await? {
@@ -194,11 +206,15 @@ impl GitCli {
                 "`{name}` is on the server too, so the next fetch would bring it back"
             )));
         }
+        let kept = self.remember(Gone::Tag(name), &id, cancel).await?;
         let full = format!("refs/tags/{name}");
         let spec = self
             .writing_command()
             .args(["update-ref", "-d", &full, &id]);
-        self.run_ok(spec, "git update-ref", cancel).await?;
-        Ok(())
+        let deleted = self.run_ok(spec, "git update-ref", cancel).await;
+        if deleted.is_err() {
+            self.forget_ref(&kept, cancel).await;
+        }
+        deleted.map(|_| ())
     }
 }

@@ -1,4 +1,4 @@
-//! Deleted branches and commits that were taken back, so that they can return.
+//! Deleted branches and tags, and commits that were taken back, so that they can return.
 //!
 //! Each is a ref of its own, named after the time. That holds its commits
 //! whatever git cleans up; no history shows it, and no push sends it.
@@ -19,8 +19,10 @@ pub struct KeptCommit {
     pub id: String,
     /// When it went, in milliseconds since 1970.
     pub time: u64,
-    /// The deleted branch; `None` for a commit that was taken back.
+    /// The deleted branch.
     pub branch: Option<String>,
+    /// The deleted tag. Without a branch and a tag it is a commit that was taken back.
+    pub tag: Option<String>,
     pub commit: String,
     pub summary: String,
 }
@@ -31,24 +33,36 @@ fn since_epoch() -> Duration {
         .unwrap_or_default()
 }
 
-/// `<time>/branch/<name>` or `<time>/commit`.
-fn parse(id: &str) -> Option<(u64, Option<&str>)> {
+/// What went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gone<'a> {
+    Branch(&'a str),
+    Tag(&'a str),
+    Commit,
+}
+
+/// `<time>/branch/<name>`, `<time>/tag/<name>` or `<time>/commit`.
+fn parse(id: &str) -> Option<(u64, Gone<'_>)> {
     let (time, what) = id.split_once('/')?;
     let digits = !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit());
     let time = time.parse().ok().filter(|_| digits)?;
     match what {
-        "commit" => Some((time, None)),
-        _ => Some((time, Some(what.strip_prefix("branch/")?))),
+        "commit" => Some((time, Gone::Commit)),
+        _ => match what.split_once('/')? {
+            ("branch", name) => Some((time, Gone::Branch(name))),
+            ("tag", name) => Some((time, Gone::Tag(name))),
+            _ => None,
+        },
     }
 }
 
 impl GitCli {
-    /// Notes `commit` before a branch or a commit goes. Returns the ref, for
+    /// Notes `object`, a commit or a tag with a message, before it goes. Returns the ref, for
     /// [`Self::forget_ref`] when it did not go after all.
     pub(crate) async fn remember(
         &self,
-        branch: Option<&str>,
-        commit: &str,
+        gone: Gone<'_>,
+        object: &str,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         let now = since_epoch();
@@ -57,9 +71,13 @@ impl GitCli {
                 self.forget_ref(&format!("{ROOT}{}", old.id), cancel).await;
             }
         }
-        let what = branch.map_or("commit".to_owned(), |name| format!("branch/{name}"));
+        let what = match gone {
+            Gone::Branch(name) => format!("branch/{name}"),
+            Gone::Tag(name) => format!("tag/{name}"),
+            Gone::Commit => "commit".to_owned(),
+        };
         let name = format!("{ROOT}{}/{what}", now.as_millis());
-        let spec = self.writing_command().args(["update-ref", &name, commit]);
+        let spec = self.writing_command().args(["update-ref", &name, object]);
         self.run_ok(spec, "git update-ref", cancel).await?;
         Ok(name)
     }
@@ -69,16 +87,18 @@ impl GitCli {
         let _ = self.run_ok(spec, "git update-ref", cancel).await;
     }
 
-    /// Deleted branches and commits that were taken back, the latest first.
+    /// Deleted branches and tags, and commits that were taken back, the latest first.
     pub async fn kept_commits(
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<KeptCommit>, GitError> {
+        // For a tag with a message, the commit that it stands at.
+        let format = "--format=%(refname)%00%(if)%(*objectname)%(then)%(*objectname)%00%(*contents:subject)%(else)%(objectname)%00%(contents:subject)%(end)";
         let out = self
             .run_ok(
                 self.command()
                     .args(["for-each-ref"])
-                    .arg("--format=%(refname)%00%(objectname)%00%(contents:subject)")
+                    .arg(format)
                     .arg(ROOT.trim_end_matches('/')),
                 "git for-each-ref",
                 cancel,
@@ -89,11 +109,18 @@ impl GitCli {
             .filter_map(|line| {
                 let mut parts = line.splitn(3, '\0');
                 let id = parts.next()?.strip_prefix(ROOT)?;
-                let (time, branch) = parse(id)?;
+                let (time, gone) = parse(id)?;
                 Some(KeptCommit {
                     id: id.to_owned(),
                     time,
-                    branch: branch.map(str::to_owned),
+                    branch: match gone {
+                        Gone::Branch(name) => Some(name.to_owned()),
+                        _ => None,
+                    },
+                    tag: match gone {
+                        Gone::Tag(name) => Some(name.to_owned()),
+                        _ => None,
+                    },
                     commit: parts.next()?.to_owned(),
                     summary: parts.next()?.to_owned(),
                 })
@@ -103,8 +130,8 @@ impl GitCli {
         Ok(kept)
     }
 
-    /// Makes the deleted branch again, or a branch at the commit that was taken
-    /// back. No other branch and no file changes. Returns its name.
+    /// Makes the deleted branch or tag again, or a branch at the commit that was
+    /// taken back. No other branch and no file changes. Returns its name.
     pub async fn get_commit_back(
         &self,
         id: &str,
@@ -114,6 +141,17 @@ impl GitCli {
         let Some(kept) = kept.into_iter().find(|k| k.id == id) else {
             return Err(GitError::InvalidInput(format!("`{id}` is not kept")));
         };
+        if let Some(tag) = kept.tag {
+            self.require_free_tag(&tag, cancel).await?;
+            // The tag itself, with its message. The last value: only if there is none.
+            let (full, from) = (format!("refs/tags/{tag}"), format!("{ROOT}{id}"));
+            let spec = self
+                .writing_command()
+                .args(["update-ref", &full, &from, ""]);
+            self.run_ok(spec, "git update-ref", cancel).await?;
+            self.forget_ref(&from, cancel).await;
+            return Ok(tag);
+        }
         let short = kept.commit.get(..7).unwrap_or(&kept.commit);
         let name = kept.branch.unwrap_or_else(|| format!("back/{short}"));
         self.create_branch(&name, &kept.commit, cancel).await?;
@@ -128,8 +166,9 @@ mod tests {
 
     #[test]
     fn only_own_names_are_read() {
-        assert_eq!(parse("17/commit"), Some((17, None)));
-        assert_eq!(parse("17/branch/a/b"), Some((17, Some("a/b"))));
+        assert_eq!(parse("17/commit"), Some((17, Gone::Commit)));
+        assert_eq!(parse("17/branch/a/b"), Some((17, Gone::Branch("a/b"))));
+        assert_eq!(parse("17/tag/v1"), Some((17, Gone::Tag("v1"))));
         for bad in ["", "x/commit", "+1/commit", "17", "17/other", "/commit"] {
             assert_eq!(parse(bad), None, "{bad}");
         }

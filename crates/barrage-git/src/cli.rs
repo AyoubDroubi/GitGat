@@ -1339,7 +1339,10 @@ impl GitCli {
             .commit_of(&format!("refs/heads/{name}"), cancel)
             .await?;
         let kept = match &tip {
-            Some(tip) => Some(self.remember(Some(name), tip, cancel).await?),
+            Some(tip) => Some(
+                self.remember(crate::get_back::Gone::Branch(name), tip, cancel)
+                    .await?,
+            ),
             None => None,
         };
         let deleted = self
