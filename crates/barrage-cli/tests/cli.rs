@@ -1077,6 +1077,39 @@ fn a_file_watching_daemon_does_not_hold_the_output_open() {
     assert!(took < Duration::from_secs(60), "{took:?}");
 }
 
+// Unreal is not opened here, and the engines of this computer are not read:
+// `barrage-unreal` tests that with engines of its own.
+#[test]
+fn compare_writes_both_versions_or_says_why_there_are_not_two() {
+    let repo = with_rules();
+    let hero = "Content/Hero.uasset";
+    repo.write(hero, b"new hero");
+    repo.write("notes.txt", b"text");
+    let read = |file: &Value| std::fs::read(file.as_str().unwrap()).unwrap();
+    // The way people type it.
+    let files = ok(&repo, &["compare", "content/hero.uasset"]);
+    assert_eq!(read(&files["before"]), b"hero");
+    assert_eq!(read(&files["after"]), b"new hero");
+    fails(&repo, &["compare", hero, "--staged"], 1, "one_version");
+    repo.git(&["commit", "-qam", "second"]);
+    let files = ok(&repo, &["compare", hero, "--commit", "HEAD"]);
+    assert_eq!(read(&files["before"]), b"hero");
+    assert_eq!(read(&files["after"]), b"new hero");
+    let status = ok(&repo, &["status"]);
+    assert_eq!(status["total"], 1, "{status}");
+
+    fails(&repo, &["compare", "notes.txt"], 2, "usage");
+    let other = ["compare", "Other.uasset", "--commit", "HEAD"];
+    fails(&repo, &other, 1, "path_not_found");
+    let both = ["compare", hero, "--staged", "--commit", "HEAD"];
+    fails(&repo, &both, 2, "usage");
+    // Without --json it is for Unreal, and there is no project.
+    let out = finish(command(&repo, &["compare", hero]));
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(".uproject"), "{said}");
+}
+
 #[test]
 fn describe_lists_what_exists_and_nothing_else() {
     let repo = TestRepo::new();

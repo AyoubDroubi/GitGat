@@ -178,6 +178,7 @@ dependencies = [
  "barrage-git",
  "barrage-lfs",
  "barrage-process",
+ "barrage-unreal",
  "chrono",
  "clap",
  "serde",

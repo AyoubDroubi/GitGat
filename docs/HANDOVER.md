@@ -7,6 +7,7 @@ State on 2026-12-28. Start here, then read the documents linked below.
 | Part | Where | State |
 |---|---|---|
 | Engine | `crates/barrage-{core,process,git,lfs,store}` | Works on local repositories and ordinary remotes |
+| Comparing in Unreal | `crates/barrage-unreal` | Finds the project and its engine, writes both versions of an asset and starts Unreal Editor with them. Used by `barrage compare`; the window has no button for it yet |
 | Command line | `crates/barrage-cli` (`barrage`) | Everything that `barrage describe` lists. No lock commands yet |
 | Barrage Gate | `apps/desktop` (Tauri 2, Svelte 5) | Changes, History, Branches, Assets, Repository files, Settings. Combine for two sides with new commits. Installer for Windows |
 | Client of Keeper | `crates/barrage-locks`, tested against a real Keeper by `services/keeper-contract` | Lists, takes and releases locks. Nothing uses it yet |

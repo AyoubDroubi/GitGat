@@ -58,6 +58,17 @@ pub enum Command {
         #[command(flatten)]
         list: Limit<5000>,
     },
+    /// Compare two versions of an Unreal asset in Unreal Editor, or write both to files with --json
+    Compare {
+        /// Path of a .uasset from the root of the repository, as `status` prints it
+        path: String,
+        /// Compare the last commit with the staged version instead of the file in the folder
+        #[arg(long)]
+        staged: bool,
+        /// Compare what this commit changed, not the file in the folder
+        #[arg(long, value_name = "COMMIT", conflicts_with = "staged")]
+        commit: Option<String>,
+    },
     /// List commits of the current branch, newest first
     Log {
         /// Leave out this many of the newest commits
@@ -367,9 +378,8 @@ impl Access {
             | "branch create" | "branch delete" | "tag create" | "files create" | "skill" => {
                 Access::Local
             }
-            "fetch" | "pull" | "combine" | "push" | "tag push" | "tag delete" | "doctor" => {
-                Access::Network
-            }
+            "compare" | "fetch" | "pull" | "combine" | "push" | "tag push" | "tag delete"
+            | "doctor" => Access::Network,
             _ => return None,
         })
     }

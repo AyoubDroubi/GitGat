@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     args::{BranchCommand, Cli, Command, FilesCommand, Message, Paths, TagCommand},
     codes::{Code, Failure},
+    compare::compare,
     describe::describe,
     doctor::doctor,
     files,
@@ -53,6 +54,11 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
                 None => diff(&repo, &path, staged, list.limit).await,
             }
         }
+        Command::Compare {
+            path,
+            staged,
+            commit,
+        } => compare(&open(&[]).await?, &path, staged, commit, cli.json).await,
         Command::Log {
             skip,
             body,
@@ -696,7 +702,7 @@ async fn rules(repo: &Repo<'_>) -> Answer {
 
 /// `path` as the change list spells it: on Windows a person may type another
 /// case, which git would take for a file it does not know.
-fn spelled_like<'a>(changes: &'a [FileChange], path: &RepoPath) -> Option<&'a FileChange> {
+pub fn spelled_like<'a>(changes: &'a [FileChange], path: &RepoPath) -> Option<&'a FileChange> {
     changes
         .iter()
         .find(|c| c.path.as_str() == path.as_str())
@@ -736,10 +742,12 @@ async fn diff(repo: &Repo<'_>, path: &str, staged: bool, limit: usize) -> Answer
     Ok(diff_reply(diff))
 }
 
-/// What a commit changed in one file, compared with its first parent.
-async fn commit_diff(repo: &Repo<'_>, path: &str, commit: &str, limit: usize) -> Answer {
-    let path = parse_path(path)?;
-    let commit = find_commit(repo, commit).await?;
+/// The path as the commit has it, if it changed that file.
+pub async fn changed_in(
+    repo: &Repo<'_>,
+    commit: &CommitSummary,
+    path: RepoPath,
+) -> Result<RepoPath, Failure> {
     let changed = repo.git.commit_files(&commit.id, repo.cancel).await?;
     let parsed: Vec<RepoPath> = changed
         .files
@@ -750,7 +758,7 @@ async fn commit_diff(repo: &Repo<'_>, path: &str, commit: &str, limit: usize) ->
         .iter()
         .find(|p| p.as_str() == path.as_str())
         .or_else(|| parsed.iter().find(|p| **p == path));
-    let path = match spelled {
+    Ok(match spelled {
         Some(found) => found.clone(),
         // The list was cut, so git has to say.
         None if changed.truncated => path,
@@ -763,7 +771,14 @@ async fn commit_diff(repo: &Repo<'_>, path: &str, commit: &str, limit: usize) ->
                 ),
             ));
         }
-    };
+    })
+}
+
+/// What a commit changed in one file, compared with its first parent.
+async fn commit_diff(repo: &Repo<'_>, path: &str, commit: &str, limit: usize) -> Answer {
+    let path = parse_path(path)?;
+    let commit = find_commit(repo, commit).await?;
+    let path = changed_in(repo, &commit, path).await?;
     let limit = (limit != 0).then_some(limit);
     let diff = repo
         .git
@@ -860,7 +875,7 @@ fn short(id: &str) -> &str {
     id.get(..SHORT_ID).unwrap_or(id)
 }
 
-async fn find_commit(repo: &Repo<'_>, name: &str) -> Result<CommitSummary, Failure> {
+pub async fn find_commit(repo: &Repo<'_>, name: &str) -> Result<CommitSummary, Failure> {
     let root = repo.git.root().to_path_buf();
     let name = name.to_owned();
     blocking(move || {

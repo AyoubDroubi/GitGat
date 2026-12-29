@@ -3,6 +3,7 @@
 mod args;
 mod codes;
 mod commands;
+mod compare;
 mod describe;
 mod doctor;
 mod files;

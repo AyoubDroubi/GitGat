@@ -27,6 +27,7 @@ barrage-core = { path = "../barrage-core" }
 barrage-git = { path = "../barrage-git" }
 barrage-lfs = { path = "../barrage-lfs" }
 barrage-process = { path = "../barrage-process" }
+barrage-unreal = { path = "../barrage-unreal" }
 chrono = { version = "0.4.42", default-features = false, features = ["alloc"] }
 clap = { workspace = true }
 serde = { workspace = true }

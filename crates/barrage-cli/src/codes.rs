@@ -1,6 +1,7 @@
 //! Every error the program can report, with its exit code and advice.
 
 use barrage_git::{AffectedFile, GitError, GitErrorKind, OperationError};
+use barrage_unreal::CompareError;
 
 /// Exit codes (spec section 5).
 pub const FAILED: u8 = 1;
@@ -26,6 +27,12 @@ pub enum Code {
     LeftOverStaged,
     AlreadyExists,
     RemoteTimeout,
+    OneVersion,
+    NoProject,
+    DiffInPath,
+    EngineNotFound,
+    EngineNotTrusted,
+    EditorNotStarted,
     Io,
     Internal,
 }
@@ -51,6 +58,12 @@ impl Code {
                 Code::LeftOverStaged,
                 Code::AlreadyExists,
                 Code::RemoteTimeout,
+                Code::OneVersion,
+                Code::NoProject,
+                Code::DiffInPath,
+                Code::EngineNotFound,
+                Code::EngineNotTrusted,
+                Code::EditorNotStarted,
                 Code::Io,
                 Code::Internal,
             ])
@@ -66,6 +79,12 @@ impl Code {
             Code::LeftOverStaged => "left_over_staged",
             Code::AlreadyExists => "already_exists",
             Code::RemoteTimeout => "remote_timeout",
+            Code::OneVersion => "one_version",
+            Code::NoProject => "no_project",
+            Code::DiffInPath => "diff_in_path",
+            Code::EngineNotFound => "engine_not_found",
+            Code::EngineNotTrusted => "engine_not_trusted",
+            Code::EditorNotStarted => "editor_not_started",
             Code::Io => "io",
             Code::Internal => "internal",
         }
@@ -116,6 +135,24 @@ impl Code {
                 "Barrage never replaces a file. Read the one that is there and add only the lines that are missing."
             }
             Code::RemoteTimeout => "The remote did not finish in time. Try again later.",
+            Code::OneVersion => {
+                "A file that is new, deleted or empty on one side has nothing to be compared with. `barrage status` or `barrage show <id>` says how it changed."
+            }
+            Code::NoProject => {
+                "The asset has to lie below a folder with a .uproject file. With --json the two versions are written without one."
+            }
+            Code::DiffInPath => {
+                "Unreal misreads a folder with `-diff` in its name. A person renames it, or compares in another clone. With --json the two versions are written anyway."
+            }
+            Code::EngineNotFound => {
+                "A person installs that version from the Epic Games Launcher. An engine folder that was added in the settings of Barrage Gate is not known here. With --json the two versions are written without an engine."
+            }
+            Code::EngineNotTrusted => {
+                "Only the repository names this engine, so it was not started. A person who trusts it opens the project with it once, which registers it on this computer."
+            }
+            Code::EditorNotStarted => {
+                "The message says why. A person checks that the project opens in Unreal Editor."
+            }
             Code::Io => "Check that the file exists and can be read or written.",
             Code::Internal => "This is a bug in barrage. Check `barrage status` before you go on.",
             Code::Git(kind) => match kind {
@@ -290,6 +327,23 @@ impl From<GitError> for Failure {
             files: e.files().to_vec(),
             ..Self::new(Code::Git(e.kind()), e.user_message())
         }
+    }
+}
+
+impl From<CompareError> for Failure {
+    fn from(e: CompareError) -> Self {
+        let code = match e {
+            // It may have been downloading.
+            CompareError::Git(e) => return Self::from_network(e),
+            CompareError::NotAnAsset => Code::Usage,
+            CompareError::OneVersion => Code::OneVersion,
+            CompareError::NoProject => Code::NoProject,
+            CompareError::DiffInPath { .. } => Code::DiffInPath,
+            CompareError::EngineNotFound { .. } | CompareError::NotAnEngine => Code::EngineNotFound,
+            CompareError::EngineNotTrusted { .. } => Code::EngineNotTrusted,
+            CompareError::NotStarted(_) => Code::EditorNotStarted,
+        };
+        Self::new(code, e.to_string())
     }
 }
 
