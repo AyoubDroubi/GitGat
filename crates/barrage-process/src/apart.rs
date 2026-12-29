@@ -5,7 +5,7 @@
 //! No shell is involved, and each program is started by its full path: a file
 //! of the same name in a repository is never run.
 
-use std::{ffi::OsString, io, path::Path};
+use std::{ffi::OsString, io, path::Path, process::Child};
 
 /// Opens `file` with the program the person chose for its kind. The caller
 /// decides whether that is safe: a program would be run.
@@ -34,6 +34,13 @@ pub fn start_alone(program: &Path, args: &[OsString], folder: &Path) -> io::Resu
     system::start_alone(program, args, folder)
 }
 
+/// As [`start_alone`], for a program with a window: it may be waited for, and
+/// goes on when this one ends. Only where nobody reads the output of this
+/// program, which the other one may hold open.
+pub fn start_and_follow(program: &Path, args: &[OsString], folder: &Path) -> io::Result<Child> {
+    system::start_and_follow(program, args, folder)
+}
+
 #[cfg(windows)]
 mod system {
     use std::{
@@ -42,7 +49,7 @@ mod system {
         io,
         os::windows::process::CommandExt,
         path::{Path, PathBuf},
-        process::{Command, Stdio},
+        process::{Child, Command, Stdio},
     };
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -126,17 +133,38 @@ mod system {
             .env("BARRAGE_FOLDER", folder)
             .stdin(Stdio::null())
             .creation_flags(crate::CREATE_NO_WINDOW);
-        for (key, _) in env::vars_os() {
-            if crate::is_scrubbed(&key) {
-                command.env_remove(&key);
-            }
-        }
+        scrub(&mut command);
         let out = command.output()?;
         if out.status.success() {
             return Ok(());
         }
         let why = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         Err(io::Error::other(why))
+    }
+
+    /// What git was told is not for other programs.
+    fn scrub(command: &mut Command) {
+        for (key, _) in env::vars_os() {
+            if crate::is_scrubbed(&key) {
+                command.env_remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn start_and_follow(
+        program: &Path,
+        args: &[OsString],
+        folder: &Path,
+    ) -> io::Result<Child> {
+        let mut command = Command::new(program);
+        command
+            .raw_arg(one_line(args)?)
+            .current_dir(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        scrub(&mut command);
+        command.spawn()
     }
 
     pub(super) fn terminal(folder: &Path) -> io::Result<()> {
@@ -163,9 +191,9 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use std::{ffi::OsString, io, path::Path};
+    use std::{ffi::OsString, io, path::Path, process::Child};
 
-    fn unsupported() -> io::Result<()> {
+    fn unsupported<T>() -> io::Result<T> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "only on Windows for now",
@@ -181,6 +209,10 @@ mod system {
     }
 
     pub(super) fn start_alone(_: &Path, _: &[OsString], _: &Path) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub(super) fn start_and_follow(_: &Path, _: &[OsString], _: &Path) -> io::Result<Child> {
         unsupported()
     }
 }

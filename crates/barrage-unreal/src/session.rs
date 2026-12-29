@@ -5,6 +5,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     path::{Path, PathBuf},
+    process::Child,
     time::Duration,
 };
 
@@ -140,19 +141,56 @@ pub fn check_paths(project: &Project, engine: &Engine) -> Result<(), CompareErro
 /// Opens both versions in the editor of `project` and leaves it alone. The
 /// files stay, because the editor may read them at any time.
 pub fn start(project: &Project, engine: &Engine, prepared: Prepared) -> Result<(), CompareError> {
-    check_paths(project, engine)?;
-    // The project first: without one, Unreal may ask for it and compare nothing.
-    let args: [OsString; 4] = [
-        project.file.clone().into(),
-        "-diff".into(),
-        prepared.before.clone().into(),
-        prepared.after.clone().into(),
-    ];
+    let args = arguments(project, engine, &prepared)?;
     let home = project.file.parent().unwrap_or(&project.file);
     barrage_process::apart::start_alone(&engine.editor(), &args, home)
         .map_err(|e| CompareError::NotStarted(e.to_string()))?;
     prepared.keep();
     Ok(())
+}
+
+/// An editor that this program started.
+#[derive(Debug)]
+pub struct Running {
+    editor: Child,
+    prepared: Prepared,
+}
+
+impl Running {
+    /// Returns when the editor has ended. Its files go then.
+    pub fn wait(mut self) {
+        let _ = self.editor.wait();
+        drop(self.prepared);
+    }
+}
+
+/// As [`start`], for a program that stays open itself and wants to know when
+/// the editor has ended.
+pub fn start_and_follow(
+    project: &Project,
+    engine: &Engine,
+    prepared: Prepared,
+) -> Result<Running, CompareError> {
+    let args = arguments(project, engine, &prepared)?;
+    let home = project.file.parent().unwrap_or(&project.file);
+    let editor = barrage_process::apart::start_and_follow(&engine.editor(), &args, home)
+        .map_err(|e| CompareError::NotStarted(e.to_string()))?;
+    Ok(Running { editor, prepared })
+}
+
+fn arguments(
+    project: &Project,
+    engine: &Engine,
+    prepared: &Prepared,
+) -> Result<[OsString; 4], CompareError> {
+    check_paths(project, engine)?;
+    // The project first: without one, Unreal may ask for it and compare nothing.
+    Ok([
+        project.file.clone().into(),
+        "-diff".into(),
+        prepared.before.clone().into(),
+        prepared.after.clone().into(),
+    ])
 }
 
 #[cfg(test)]

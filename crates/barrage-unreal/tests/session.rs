@@ -75,7 +75,7 @@ mod started {
         time::{Duration, Instant},
     };
 
-    use barrage_unreal::{Engine, check_engine_folder, find_project, start};
+    use barrage_unreal::{Engine, check_engine_folder, find_project, start, start_and_follow};
     use serde_json::Value;
 
     use super::*;
@@ -127,6 +127,27 @@ mod started {
         assert_eq!(count(&compared(&repo)), 1);
         // The program is let go before its folder is removed.
         std::thread::sleep(Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn a_followed_editor_takes_its_files_along_when_it_ends() {
+        let repo = changed();
+        let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+        repo.write("Game.uproject", b"{}");
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), true);
+        let project = find_project(&repo.work.path().join(HERO)).unwrap();
+        let prepared = prepare(&cli, &target(HERO), &cancel).await.unwrap();
+        let running = start_and_follow(&project, &engine, prepared).unwrap();
+        let seen = seen(&repo);
+        assert_eq!(
+            (&seen["before"], &seen["after"]),
+            (&"old".into(), &"new".into())
+        );
+        assert_eq!(count(&compared(&repo)), 1);
+        fs::write(repo.work.path().join("close"), "").unwrap();
+        running.wait();
+        assert_eq!(count(&compared(&repo)), 0);
     }
 
     #[tokio::test]
