@@ -34,6 +34,7 @@ barrage-git = { path = "../../../crates/barrage-git" }
 barrage-lfs = { path = "../../../crates/barrage-lfs" }
 barrage-process = { path = "../../../crates/barrage-process" }
 barrage-store = { path = "../../../crates/barrage-store" }
+barrage-unreal = { path = "../../../crates/barrage-unreal" }
 ignore = "0.4.35"
 base64 = "0.23.1"
 

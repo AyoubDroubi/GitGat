@@ -19,6 +19,7 @@ use crate::{
             ProgressView, PullView, PushSize, RemoteBranchView, RevertView, TagView,
         },
         changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
+        compare::{self, CheckView, EngineView, PreparedView, TargetView},
         elsewhere::{self, ElsewhereView},
         files::{
             self, IgnoreTarget, IgnoredView, PreviewView, ReasonView, RepoFilesView,
@@ -37,6 +38,10 @@ use crate::{
 /// Event emitted when a repository changed on disk. The payload
 /// is its `RepoSummary::generation`: another one may be open by then.
 pub const REPO_CHANGED: &str = "repo-changed";
+
+/// Event emitted when an editor that Gate started for a comparison has ended,
+/// with the same payload.
+const COMPARE_CLOSED: &str = "compare-closed";
 
 #[tauri::command]
 pub async fn startable(path: String) -> Result<Option<Startable>, ApiError> {
@@ -1136,13 +1141,62 @@ pub async fn keep_message(
     settings::keep_message(&state, &root, message).await
 }
 
+#[tauri::command]
+pub async fn compare_check(
+    state: State<'_, AppState>,
+    repo: u64,
+    target: TargetView,
+) -> Result<CheckView, ApiError> {
+    compare::check(&state, repo, target).await
+}
+
+#[tauri::command]
+pub async fn compare_prepare(
+    state: State<'_, AppState>,
+    repo: u64,
+    target: TargetView,
+) -> Result<PreparedView, ApiError> {
+    compare::prepare(&state, repo, target).await
+}
+
+#[tauri::command]
+pub async fn compare_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo: u64,
+    id: String,
+) -> Result<(), ApiError> {
+    compare::open(&state, repo, &id, move || {
+        let _ = app.emit(COMPARE_CLOSED, repo);
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_compare(state: State<'_, AppState>, repo: u64) -> Result<(), ApiError> {
+    compare::cancel(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn unreal_engines(state: State<'_, AppState>) -> Result<Vec<EngineView>, ApiError> {
+    compare::engines(&state).await
+}
+
+#[tauri::command]
+pub async fn add_engine_folder(
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<Vec<EngineView>, ApiError> {
+    compare::add_folder(&state, &folder).await
+}
+
 #[cfg(test)]
 mod tests {
     /// Every command says which repository it is meant for, except those that
     /// have nothing to do with the open one.
     #[test]
     fn commands_name_their_repository() {
-        const NONE: [&str; 13] = [
+        const NONE: [&str; 18] = [
             "startable",
             "start_repo",
             "clone_repo",
@@ -1159,6 +1213,8 @@ mod tests {
             "typed_message",
             "keep_message",
             "licence_text",
+            "unreal_engines",
+            "add_engine_folder",
         ];
         let source = include_str!("commands.rs").replace("\r\n", "\n");
         let mut seen = 0;
@@ -1168,6 +1224,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 131);
+        assert_eq!(seen, 137);
     }
 }

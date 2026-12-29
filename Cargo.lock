@@ -210,6 +210,7 @@ dependencies = [
  "barrage-lfs",
  "barrage-process",
  "barrage-store",
+ "barrage-unreal",
  "base64 0.23.1",
  "dunce",
  "ignore",

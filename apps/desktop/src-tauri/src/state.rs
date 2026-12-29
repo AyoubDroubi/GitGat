@@ -14,6 +14,7 @@ use std::{
 use barrage_core::RepoPath;
 use barrage_git::{GitCli, OnProgress, OperationError, OperationGuard, OperationSlot, Progress};
 use barrage_store::Store;
+use barrage_unreal::EngineSources;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +24,7 @@ use crate::{
     api::{
         assets::{Base, LocalChanges, Snapshot},
         changes::StatusView,
+        compare::Comparisons,
         history::HistoryCache,
     },
     error::ApiError,
@@ -173,6 +175,7 @@ pub struct Inner {
     assets_turn: tokio::sync::Mutex<()>,
     asset_listings: AtomicUsize,
     asset_revision: AtomicU64,
+    comparisons: Mutex<Comparisons>,
 }
 
 /// What the Assets view keeps of the open repository.
@@ -261,6 +264,7 @@ impl Inner {
             assets_turn: tokio::sync::Mutex::default(),
             asset_listings: AtomicUsize::new(0),
             asset_revision: AtomicU64::new(0),
+            comparisons: Mutex::default(),
         }
     }
 
@@ -278,6 +282,11 @@ impl Inner {
 
     pub(crate) async fn assets_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.assets_turn.lock().await
+    }
+
+    /// Lookups and assignments only.
+    pub(crate) fn with_comparisons<R>(&self, f: impl FnOnce(&mut Comparisons) -> R) -> R {
+        f(&mut lock(&self.comparisons))
     }
 
     pub(crate) fn next_asset_revision(&self) -> u64 {
@@ -434,6 +443,7 @@ impl Inner {
         *lock(&self.watcher) = None;
         *lock(&self.history) = None;
         *lock(&self.assets) = AssetCache::default();
+        lock(&self.comparisons).forget();
         match rules {
             Some(rules) => self.ignores.replace(rules),
             None => self.ignores.clear(),
@@ -676,6 +686,13 @@ impl AppState {
             "AppState::with_git_env must be called before the state is cloned or downgraded",
         );
         inner.git_env = env;
+        self
+    }
+
+    /// The engines that comparisons find, in place of those of this computer
+    /// (tests). Folders that the person added still come from the store.
+    pub fn with_engines(self, sources: EngineSources) -> Self {
+        self.with_comparisons(|c| c.sources = Some(sources));
         self
     }
 

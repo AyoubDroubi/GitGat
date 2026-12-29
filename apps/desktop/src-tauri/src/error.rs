@@ -3,6 +3,7 @@
 use barrage_core::PathError;
 use barrage_git::{AffectedFile, GitError, OperationError, OperationSlot};
 use barrage_store::StoreError;
+use barrage_unreal::CompareError;
 use serde::Serialize;
 
 /// `{ "kind": "<snake_case variant>", "message": "<display text>" }`, and
@@ -102,6 +103,31 @@ impl From<StoreError> for ApiError {
             StoreError::SchemaTooNew { .. } => "schema_too_new",
         };
         Self::new(kind, e.to_string())
+    }
+}
+
+/// The message is the part that the window puts in its own sentence: the
+/// version, the folder or the reason of the system.
+impl From<CompareError> for ApiError {
+    fn from(e: CompareError) -> Self {
+        let text = e.to_string();
+        let (kind, message) = match e {
+            CompareError::Git(e) => return e.into(),
+            CompareError::NotAnAsset => ("not_an_asset", text),
+            CompareError::OneVersion => ("one_version", text),
+            CompareError::NoProject => ("no_project", text),
+            CompareError::NotAnEngine => ("not_an_engine", text),
+            CompareError::EngineNotFound { version: None } => ("custom_engine_not_found", text),
+            CompareError::EngineNotFound {
+                version: Some(version),
+            } => ("engine_not_found", version),
+            CompareError::DiffInPath { folder } => ("diff_in_path", folder.display().to_string()),
+            CompareError::EngineNotTrusted { folder } => {
+                ("engine_not_trusted", folder.display().to_string())
+            }
+            CompareError::NotStarted(why) => ("editor_not_started", why),
+        };
+        Self::new(kind, message)
     }
 }
 
