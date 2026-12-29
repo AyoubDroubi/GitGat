@@ -2,7 +2,7 @@
 //! Hermetic temp-repo helper. Ignores the developer's system/global git
 //! config (autocrlf, hooks, credential helpers, fsmonitor).
 
-use std::{path::Path, process::Command};
+use std::{ffi::OsString, path::Path, process::Command};
 
 use barrage_git::GitCli;
 use tempfile::TempDir;
@@ -12,11 +12,24 @@ use tokio_util::sync::CancellationToken;
 /// system/global config (`commit.gpgsign`, `core.hooksPath`, credential
 /// helpers, fsmonitor) cannot affect the code under test.
 pub fn hermetic(cli: GitCli, home: &Path) -> GitCli {
-    cli.with_env("GIT_CONFIG_NOSYSTEM", "1")
-        .with_env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-        .with_env("HOME", home)
-        .with_env("USERPROFILE", home)
-        .with_env("XDG_CONFIG_HOME", home)
+    hermetic_env(home)
+        .iter()
+        .fold(cli, |cli, (key, value)| cli.with_env(key, value))
+}
+
+/// The variables of [`hermetic`].
+pub fn hermetic_env(home: &Path) -> Vec<(OsString, OsString)> {
+    let home = home.as_os_str().to_owned();
+    vec![
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        (
+            "GIT_CONFIG_GLOBAL".into(),
+            Path::new(&home).join("gitconfig").into(),
+        ),
+        ("HOME".into(), home.clone()),
+        ("USERPROFILE".into(), home.clone()),
+        ("XDG_CONFIG_HOME".into(), home),
+    ]
 }
 
 /// Opens `path` (no hermetic env is needed for `open`'s version and

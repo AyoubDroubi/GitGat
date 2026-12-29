@@ -44,6 +44,17 @@ async fn sets_prompt_free_environment() {
     }
 }
 
+#[tokio::test]
+async fn only_a_command_that_may_sign_in_can_open_the_window_for_it() {
+    for (name, expected) in [("GCM_INTERACTIVE", "auto"), ("GIT_TERMINAL_PROMPT", "0")] {
+        let spec = CommandSpec::new(helper(), cwd())
+            .args(["env", name])
+            .may_sign_in();
+        let out = run(spec, &CancellationToken::new()).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}
+
 /// Repository-redirecting variables a parent may have exported (e.g. when
 /// Barrage Gate is launched from a git hook or an IDE terminal).
 const POISON_ENV: [(&str, &str); 16] = [

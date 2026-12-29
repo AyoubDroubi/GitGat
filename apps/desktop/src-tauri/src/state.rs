@@ -97,6 +97,9 @@ struct Holder {
 
 type Holders = Vec<Holder>;
 
+/// Stands for the directory of a clone, which has no lock file. No path.
+const CLONE: &str = "<clone>";
+
 /// The directory whose lock file the engine uses for `slot`.
 fn slot_dir(slot: OperationSlot, git: &GitCli) -> &Path {
     match slot {
@@ -438,6 +441,34 @@ impl Inner {
             .find_map(|h| *lock(&h.progress)))
     }
 
+    /// Takes the one place for a clone, which belongs to no repository.
+    pub(crate) fn begin_clone(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<(BusyGuard<'_>, OnProgress), ApiError> {
+        let busy = self.hold(OperationSlot::Network, Path::new(CLONE), "clone", cancel)?;
+        let heard = lock(&self.busy)
+            .iter()
+            .find(|h| h.operation == "clone")
+            .map(|h| h.progress.clone())
+            .unwrap_or_default();
+        Ok((busy, OnProgress::new(move |p| *lock(&heard) = Some(p))))
+    }
+
+    /// How far the running clone is.
+    pub(crate) fn clone_progress(&self) -> Option<Progress> {
+        let holders = lock(&self.busy);
+        let clone = holders.iter().find(|h| h.operation == "clone")?;
+        *lock(&clone.progress)
+    }
+
+    /// Stops the running clone, if one runs.
+    pub(crate) fn cancel_clone(&self) {
+        for holder in lock(&self.busy).iter().filter(|h| h.operation == "clone") {
+            holder.cancel.cancel();
+        }
+    }
+
     /// Stops the running fetch, pull or push of the repository opened as
     /// `generation`, and no other operation.
     pub(crate) async fn cancel_network(&self, generation: u64) -> Result<(), ApiError> {
@@ -457,6 +488,7 @@ impl Inner {
         lock(&self.busy).iter().find_map(|h| match h.operation {
             "push" => Some("A push"),
             "pull" => Some("A pull"),
+            "clone" => Some("A clone"),
             "switch" => Some("A switch"),
             "combine" => Some("A combine"),
             "download" => Some("A download of assets"),

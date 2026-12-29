@@ -157,6 +157,35 @@ pub async fn start(
     Ok(barrage_git::start(&PathBuf::from(path), leave_out, protect, &cancel).await?)
 }
 
+/// What a clone that is there lacks.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cloned {
+    /// Files of LFS that the server does not have either.
+    pub lacking: Vec<String>,
+    /// Why the files of LFS did not all arrive.
+    pub failed: Option<ApiError>,
+}
+
+/// Clones `address` into the new folder `path`. An error means that the folder
+/// is not there. Opens nothing.
+pub async fn clone(state: &AppState, address: &str, path: &str) -> Result<Cloned, ApiError> {
+    let cancel = CancellationToken::new();
+    let (_busy, on_progress) = state.begin_clone(cancel.clone())?;
+    let lacks = barrage_git::NewClone {
+        address: address.to_owned(),
+        folder: PathBuf::from(path),
+        env: state.git_env().to_vec(),
+        on_progress,
+    }
+    .run(&cancel)
+    .await?;
+    Ok(Cloned {
+        lacking: lacks.files,
+        failed: lacks.failed.map(ApiError::from),
+    })
+}
+
 /// Opens the repository containing `path` and makes it the open one.
 ///
 /// Everything slow, and everything that can fail, comes before that moment:

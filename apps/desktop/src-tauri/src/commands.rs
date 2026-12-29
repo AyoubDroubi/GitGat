@@ -51,6 +51,26 @@ pub async fn start_repo(
 }
 
 #[tauri::command]
+pub async fn clone_repo(
+    state: State<'_, AppState>,
+    address: String,
+    path: String,
+) -> Result<repo::Cloned, ApiError> {
+    repo::clone(&state, &address, &path).await
+}
+
+#[tauri::command]
+pub async fn clone_progress(state: State<'_, AppState>) -> Result<Option<ProgressView>, ApiError> {
+    Ok(state.clone_progress().map(ProgressView::from))
+}
+
+#[tauri::command]
+pub async fn cancel_clone(state: State<'_, AppState>) -> Result<(), ApiError> {
+    state.cancel_clone();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn open_repo(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1090,6 +1110,9 @@ mod tests {
         const NONE: [&str; 13] = [
             "startable",
             "start_repo",
+            "clone_repo",
+            "clone_progress",
+            "cancel_clone",
             "open_repo",
             "start_warning",
             "recent_repos",
@@ -1110,6 +1133,6 @@ mod tests {
             assert_eq!(head.contains("repo: u64"), !NONE.contains(&name), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 119);
+        assert_eq!(seen, 127);
     }
 }

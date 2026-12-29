@@ -222,16 +222,43 @@ fn parse_track(track: &str) -> Result<(u32, u32), GitError> {
 }
 
 impl GitCli {
-    /// Opens the repository containing `path`. Checks the git version, then
-    /// resolves the top-level directory.
-    pub async fn open(path: &Path, cancel: &CancellationToken) -> Result<GitCli, GitError> {
+    async fn checked_git(path: &Path, cancel: &CancellationToken) -> Result<PathBuf, GitError> {
         let git = PathBuf::from("git");
 
         let version = run(CommandSpec::new(&git, path).arg("--version"), cancel)
             .await?
             .ensure_success("git --version")?;
         check_git_version(&String::from_utf8_lossy(&version.stdout))?;
+        Ok(git)
+    }
 
+    /// A handle for the few commands that need no repository, run in `folder`.
+    pub(crate) async fn outside(
+        folder: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<GitCli, GitError> {
+        let git = Self::checked_git(folder, cancel).await?;
+        Ok(Self::of(git, [folder, folder, folder].map(Path::to_owned)))
+    }
+
+    fn of(git: PathBuf, [root, git_dir, common_dir]: [PathBuf; 3]) -> GitCli {
+        GitCli {
+            root,
+            git_dir,
+            common_dir,
+            git,
+            env: Vec::new(),
+            read_limit: READ_LIMIT,
+            work_limit: WORK_LIMIT,
+            finds_open_files: true,
+            on_progress: None,
+        }
+    }
+
+    /// Opens the repository containing `path`. Checks the git version, then
+    /// resolves the top-level directory.
+    pub async fn open(path: &Path, cancel: &CancellationToken) -> Result<GitCli, GitError> {
+        let git = Self::checked_git(path, cancel).await?;
         let top = run(
             CommandSpec::new(&git, path).args([
                 "rev-parse",
@@ -282,17 +309,7 @@ impl GitCli {
         let root: PathBuf = Path::new(top_line).components().collect();
         let git_dir: PathBuf = Path::new(dir_line).components().collect();
         let common_dir: PathBuf = Path::new(common_line).components().collect();
-        Ok(GitCli {
-            root,
-            git_dir,
-            common_dir,
-            git,
-            env: Vec::new(),
-            read_limit: READ_LIMIT,
-            work_limit: WORK_LIMIT,
-            finds_open_files: true,
-            on_progress: None,
-        })
+        Ok(Self::of(git, [root, git_dir, common_dir]))
     }
 
     pub fn root(&self) -> &Path {

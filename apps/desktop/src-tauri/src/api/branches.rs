@@ -10,7 +10,7 @@ use barrage_core::RepoPath;
 use barrage_git::{
     GitError, KeptCommit, OpenWork,
     OperationSlot::{Network, Worktree},
-    Side, Step, Versions,
+    Progress, Side, Step, Versions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -678,22 +678,28 @@ pub struct ProgressView {
     pub bytes: Option<u64>,
 }
 
+impl From<Progress> for ProgressView {
+    fn from(p: Progress) -> Self {
+        ProgressView {
+            step: match p.step {
+                Step::Preparing => "preparing",
+                Step::Receiving => "receiving",
+                Step::ReceivingAssets => "receivingAssets",
+                Step::Sending => "sending",
+                Step::SendingAssets => "sendingAssets",
+                Step::Unpacking => "unpacking",
+                Step::Files => "files",
+            },
+            percent: p.percent,
+            done: p.done,
+            total: p.total,
+            bytes: p.bytes,
+        }
+    }
+}
+
 pub async fn progress(state: &AppState, repo: u64) -> Result<Option<ProgressView>, ApiError> {
-    Ok(state.progress(repo).await?.map(|p| ProgressView {
-        step: match p.step {
-            Step::Preparing => "preparing",
-            Step::Receiving => "receiving",
-            Step::ReceivingAssets => "receivingAssets",
-            Step::Sending => "sending",
-            Step::SendingAssets => "sendingAssets",
-            Step::Unpacking => "unpacking",
-            Step::Files => "files",
-        },
-        percent: p.percent,
-        done: p.done,
-        total: p.total,
-        bytes: p.bytes,
-    }))
+    Ok(state.progress(repo).await?.map(ProgressView::from))
 }
 
 pub async fn cancel_network(state: &AppState, repo: u64) -> Result<(), ApiError> {

@@ -103,7 +103,8 @@ fn failed_kind(what: &str, stderr: &str) -> GitErrorKind {
     let has = |needles: &[&str]| needles.iter().any(|n| s.contains(n));
     let network = matches!(
         what,
-        "git fetch"
+        "git clone"
+            | "git fetch"
             | "git pull"
             | "git push"
             | "git lfs push"

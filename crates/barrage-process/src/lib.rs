@@ -102,6 +102,8 @@ pub struct CommandSpec {
     pub stop_with_parent: bool,
     /// See [`CommandSpec::on_progress`].
     pub on_progress: Option<OnProgress>,
+    /// See [`CommandSpec::may_sign_in`].
+    pub may_sign_in: bool,
 }
 
 impl CommandSpec {
@@ -115,6 +117,7 @@ impl CommandSpec {
             timeout: DEFAULT_TIMEOUT,
             stop_with_parent: false,
             on_progress: None,
+            may_sign_in: false,
         }
     }
 
@@ -163,6 +166,14 @@ impl CommandSpec {
     #[must_use]
     pub fn stop_with_parent(mut self) -> Self {
         self.stop_with_parent = true;
+        self
+    }
+
+    /// Lets Git Credential Manager open its window. Only for a command that a
+    /// person started and waits for: everything else must fail instead.
+    #[must_use]
+    pub fn may_sign_in(mut self) -> Self {
+        self.may_sign_in = true;
         self
     }
 
@@ -324,6 +335,10 @@ fn build_command(spec: &CommandSpec, supervisor: Option<&Supervision>) -> Comman
             command.env(key, value);
         }
         for (key, value) in FORCED_ENV {
+            let value = match key {
+                "GCM_INTERACTIVE" if spec.may_sign_in => "auto",
+                _ => value,
+            };
             command.env(key, value);
         }
     });

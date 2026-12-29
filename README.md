@@ -16,7 +16,7 @@ To update, close Gate and run the newer installer. When it says that an older ve
 
 ## The first five minutes
 
-1. Open Barrage Gate and choose **Open repository**. Pick a folder that is already a Git repository. Gate cannot clone yet; do that with Git first.
+1. Open Barrage Gate and choose **Open repository**. Pick a folder that is already a Git repository, or choose **Clone…** under Repositories to get one from a server.
 2. **Changes** lists what you changed. Click a file to see its diff. For an asset you see its old and new size.
 3. Choose **Stage file** on the files that belong together, write a message, and commit.
 4. **Pull** gets the work of others, **Push** sends yours. Gate never forces a push and never merges by itself: when both sides have new commits, it shows what combining them would do, and combines them only when you say so. Files that both sides changed are still for a person to merge with Git.
