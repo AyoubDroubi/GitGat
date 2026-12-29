@@ -261,3 +261,67 @@ describe("DiffView, single lines", () => {
     expect(queryByRole("button", { name: /^(Stage|Choose)/ })).toBeNull();
   });
 });
+
+describe("Finding words in the diff, and the words that changed", () => {
+  const l = (kind: DiffLine["kind"], no: number, text: string): DiffLine => ({
+    kind,
+    oldNo: kind === "added" ? null : no,
+    newNo: kind === "deleted" ? null : no,
+    text,
+  });
+  const of = (truncated: boolean): FileDiff => ({
+    path: "Config/DefaultEngine.ini",
+    kind: {
+      type: "text",
+      truncated,
+      hunks: [
+        {
+          header: "@@ -1,3 +1,3 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [l("context", 1, "[Lumen]"), l("deleted", 2, "r.Lumen.Trace=False"), l("added", 2, "r.Lumen.Trace=True"), l("context", 3, "r.Other=1")],
+        },
+      ],
+    },
+  });
+
+  it("goes round all places, and Esc gives the focus back", async () => {
+    const outside = vi.fn();
+    window.addEventListener("keydown", outside);
+    const { container, getByRole, getByLabelText, queryByLabelText, rerender } = render(DiffView, { diff: of(false) });
+    const body = getByRole("group", { name: "The changes of the file" });
+    expect(queryByLabelText("Find in this file")).toBeNull();
+    await fireEvent.keyDown(body, { key: "f", code: "KeyF", ctrlKey: true });
+    // The filter of the screen is not meant.
+    expect(outside).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", outside);
+    const field = getByLabelText("Find in this file");
+    await vi.waitFor(() => expect(document.activeElement).toBe(field));
+    await fireEvent.input(field, { target: { value: "lumen" } });
+    const status = () => getByRole("status").textContent;
+    expect(status()).toBe("1 of 3");
+    expect(container.querySelectorAll("mark")).toHaveLength(3);
+    await fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(status()).toBe("3 of 3");
+    expect(container.querySelector("mark.now")!.closest(".line")!.classList.contains("added")).toBe(true);
+    await fireEvent.keyDown(field, { key: "Enter" });
+    expect(status()).toBe("1 of 3");
+    await fireEvent.input(field, { target: { value: "nowhere" } });
+    expect(status()).toBe("Not found");
+    await rerender({ diff: of(true) });
+    expect(container.querySelector(".find-bar [role=status]")!.textContent).toBe("Not found in the lines shown");
+    await fireEvent.keyDown(field, { key: "Escape" });
+    expect(queryByLabelText("Find in this file")).toBeNull();
+    expect(container.contains(document.activeElement)).toBe(true);
+    expect(container.querySelectorAll("mark")).toHaveLength(0);
+  });
+
+  it("marks the words that differ, in both layouts", async () => {
+    const { container, getByRole } = render(DiffView, { diff: of(false) });
+    const words = () => [...container.querySelectorAll("b.word")].map((e) => e.textContent);
+    expect(words()).toEqual(["False", "True"]);
+    await fireEvent.click(getByRole("button", { name: "Split" }));
+    expect(words()).toEqual(["False", "True"]);
+    expect([...container.querySelectorAll(".code")].map((e) => e.textContent)).toContain("r.Lumen.Trace=False");
+  });
+});

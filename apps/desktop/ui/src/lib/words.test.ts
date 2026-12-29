@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changedWords, findIn } from "./words";
+import { changedWords, findIn, segments } from "./words";
 
 const marked = (before: string, after: string) => {
   const found = changedWords(before, after);
@@ -36,5 +36,24 @@ describe("findIn", () => {
     ]);
     expect(findIn(["a.b", "axb"], "a.b")).toEqual([{ line: 0, at: 0 }]);
     expect(findIn(["x"], "")).toEqual([]);
+  });
+});
+
+describe("the pieces that are drawn", () => {
+  it("marks what was found, also over the border of a changed word", () => {
+    const words = [
+      { text: "r.Lumen=", changed: false },
+      { text: "False", changed: true },
+    ];
+    const got = segments("r.Lumen=False", words, [{ at: 6, now: true }], 4);
+    expect(got).toEqual([
+      { text: "r.Lume", changed: false, hit: "" },
+      { text: "n=", changed: false, hit: "now" },
+      { text: "Fa", changed: true, hit: "now" },
+      { text: "lse", changed: true, hit: "" },
+    ]);
+    const twice = segments("aXbX", null, [{ at: 1, now: false }, { at: 3, now: true }], 1);
+    expect(twice.map((s) => [s.text, s.hit])).toEqual([["a", ""], ["X", "hit"], ["b", ""], ["X", "now"]]);
+    expect(segments("", null, [], 0)).toEqual([{ text: "", changed: false, hit: "" }]);
   });
 });

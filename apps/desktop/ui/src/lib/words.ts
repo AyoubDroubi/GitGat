@@ -59,3 +59,31 @@ export function findIn(lines: string[], text: string): Found[] {
   const wanted = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   return lines.flatMap((l, line) => [...l.matchAll(wanted)].map((m) => ({ line, at: m.index })));
 }
+
+/** A piece of a line as it is drawn. */
+export interface Segment extends Piece {
+  /** Part of a place that the search found; `now` is the one it stands at. */
+  hit: "" | "hit" | "now";
+}
+
+/** The line in pieces: which words changed, and where the search found something. */
+export function segments(text: string, words: Piece[] | null, hits: { at: number; now: boolean }[], length: number): Segment[] {
+  const pieces = words ?? [{ text, changed: false }];
+  if (hits.length === 0) return pieces.map((p) => ({ ...p, hit: "" }));
+  const out: Segment[] = [];
+  let start = 0;
+  for (const piece of pieces) {
+    const end = start + piece.text.length;
+    let from = start;
+    for (const h of hits) {
+      const [a, b] = [Math.max(from, h.at), Math.min(end, h.at + length)];
+      if (a >= b) continue;
+      if (a > from) out.push({ text: text.slice(from, a), changed: piece.changed, hit: "" });
+      out.push({ text: text.slice(a, b), changed: piece.changed, hit: h.now ? "now" : "hit" });
+      from = b;
+    }
+    if (from < end) out.push({ text: text.slice(from, end), changed: piece.changed, hit: "" });
+    start = end;
+  }
+  return out;
+}

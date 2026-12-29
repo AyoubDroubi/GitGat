@@ -84,11 +84,12 @@
 </script>
 
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { copyKey, copyText } from "../copy";
   import { letterOf } from "../keys";
   import { formatBytes, splitPath } from "../format";
   import type { FileDiff } from "../types";
+  import { changedWords, findIn, segments, type Piece } from "../words";
   import Icon from "./Icon.svelte";
   import VirtualList from "./VirtualList.svelte";
   import WrappedList from "./WrappedList.svelte";
@@ -167,10 +168,87 @@
     if (some.length > 0) void copyText(some.map((l) => l.text).join("\n"), `Copied ${count(some.length)}`);
   }
 
+  /** The line that a changed line is compared with: the one beside it in the split view. */
+  const partner = $derived.by(() => {
+    const out = new Map<DiffLine, { before: DiffLine; after: DiffLine }>();
+    for (const r of text ? splitRows(text.hunks) : []) {
+      if (r.t !== "pair" || !r.changed || !r.left || !r.right) continue;
+      const pair = { before: r.left, after: r.right };
+      out.set(r.left, pair).set(r.right, pair);
+    }
+    return out;
+  });
+  const compared = new WeakMap<object, ReturnType<typeof changedWords>>();
+
+  function wordsOf(line: DiffLine): Piece[] | null {
+    const pair = partner.get(line);
+    if (!pair) return null;
+    let both = compared.get(pair);
+    if (both === undefined) compared.set(pair, (both = changedWords(pair.before.text, pair.after.text)));
+    return both && (line === pair.before ? both.before : both.after);
+  }
+
+  let finding = $state(false);
+  let wanted = $state("");
+  let foundAt = $state(0);
+  let findInput: HTMLInputElement | undefined = $state();
+  const lineList = $derived(finding && text ? text.hunks.flatMap((h) => h.lines).filter((l) => l.kind !== "noNewline") : []);
+  const found = $derived(findIn(lineList.map((l) => l.text), wanted));
+  const hits = $derived.by(() => {
+    const out = new Map<DiffLine, { at: number; now: boolean }[]>();
+    found.forEach((f, i) => {
+      const line = lineList[f.line];
+      const hit = { at: f.at, now: i === foundAt };
+      const others = out.get(line);
+      if (others) others.push(hit);
+      else out.set(line, [hit]);
+    });
+    return out;
+  });
+  const foundText = $derived(
+    wanted === "" ? "" : `${found.length === 0 ? "Not found" : `${foundAt + 1} of ${found.length}`}${text?.truncated ? " in the lines shown" : ""}`,
+  );
+
+  async function openFind() {
+    finding = true;
+    await tick();
+    findInput?.focus();
+    findInput?.select();
+  }
+
+  function closeFind() {
+    finding = false;
+    focusBody();
+  }
+
+  /** From the last one on to the first. */
+  function goFound(by: number) {
+    if (found.length === 0) return;
+    foundAt = (foundAt + by + found.length) % found.length;
+    scrollTo(lineList[found[foundAt].line]);
+  }
+
+  function onFindKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && e.target === findInput) goFound(e.shiftKey ? -1 : 1);
+    else if (e.key === "Escape") closeFind();
+    else if (e.ctrlKey && !e.altKey && letterOf(e) === "f") findInput?.select();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
   const inStep = (line: DiffLine | null) => stepped && line !== null && changes[now]?.[0] === line;
 
   function onBodyKeydown(e: KeyboardEvent) {
     if (!text || e.altKey || e.metaKey) return;
+    if (e.ctrlKey && !e.shiftKey && letterOf(e) === "f") {
+      // Not the filter of the screen: the focus is in the diff.
+      e.preventDefault();
+      e.stopPropagation();
+      void openFind();
+      return;
+    }
     if (e.key === "F7" && !e.ctrlKey) step(e.shiftKey ? -1 : 1);
     else if (copyKey(e) === "short") copy();
     else return;
@@ -194,6 +272,7 @@
       at = null;
       now = 0;
       stepped = false;
+      foundAt = 0;
     });
   });
 
@@ -334,6 +413,14 @@
   {/if}
 {/snippet}
 
+{#snippet code(line: DiffLine)}
+  <span class="code"
+    >{#each segments(line.text, wordsOf(line), hits.get(line) ?? [], wanted.length) as s, i (i)}{#if s.hit}<mark class={[s.hit === "now" && "now", s.changed && "word"]}
+          >{s.text}</mark
+        >{:else if s.changed}<b class="word">{s.text}</b>{:else}{s.text}{/if}{/each}</span
+  >
+{/snippet}
+
 {#snippet unifiedRow(r: UnifiedRow)}
   {#if r.t === "hunk"}
     {@render block(r.hunk)}
@@ -342,7 +429,7 @@
       {@render number(r.line, "old")}
       {@render number(r.line, "new")}
       <span class="mark" aria-hidden="true">{marker(r.line.kind)}</span>
-      <span class="code">{r.line.text}</span>
+      {@render code(r.line)}
     </div>
   {/if}
 {/snippet}
@@ -357,12 +444,12 @@
       <div class={["half", "left", r.left?.kind ?? "empty", r.left && chosen.has(r.left) && "picked", ((r.left && at?.line === r.left) || inStep(r.left)) && "here"]}>
         {@render number(r.left, "old")}
         <span class="mark" aria-hidden="true">{r.left ? marker(r.left.kind) : ""}</span>
-        <span class="code">{r.left?.text ?? ""}</span>
+        {#if r.left}{@render code(r.left)}{/if}
       </div>
       <div class={["half", "right", r.right?.kind ?? "empty", r.right && chosen.has(r.right) && "picked", ((r.right && at?.line === r.right) || inStep(r.right)) && "here"]}>
         {@render number(r.right, "new")}
         <span class="mark" aria-hidden="true">{r.right ? marker(r.right.kind) : ""}</span>
-        <span class="code">{r.right?.text ?? ""}</span>
+        {#if r.right}{@render code(r.right)}{/if}
       </div>
     </div>
   {/if}
@@ -399,6 +486,29 @@
     >
     {@render spaces()}
     <button type="button" title={chosen.size > 0 ? "Copy the chosen lines" : "Copy this change, without line numbers and signs"} onclick={copy}>Copy</button>
+  </div>
+{/if}
+
+{#if text && finding}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="find-bar" onkeydown={onFindKeydown}>
+    <input
+      bind:this={findInput}
+      value={wanted}
+      oninput={(e) => {
+        wanted = e.currentTarget.value;
+        foundAt = 0;
+        goFound(0);
+      }}
+      aria-label="Find in this file"
+      dir="auto"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <span role="status">{foundText}</span>
+    <button type="button" title="Previous (Shift+Enter)" disabled={found.length === 0} onclick={() => goFound(-1)}>Previous</button>
+    <button type="button" title="Next (Enter)" disabled={found.length === 0} onclick={() => goFound(1)}>Next</button>
+    <button type="button" title="Close (Esc)" onclick={closeFind}>Close</button>
   </div>
 {/if}
 
@@ -521,6 +631,48 @@
     color: var(--fg-1);
     font-size: var(--fs-sm);
   }
+  .find-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-1);
+    color: var(--fg-1);
+    font-size: var(--fs-sm);
+  }
+  .find-bar input {
+    flex: 0 1 240px;
+    min-width: 80px;
+    padding: 6px 10px;
+    background: var(--bg-0);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-sm);
+    color: var(--fg-0);
+  }
+  .find-bar span {
+    margin-inline-end: auto;
+  }
+  .code mark {
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--volt) 34%, transparent);
+    color: inherit;
+  }
+  .code mark.now {
+    outline: 1px solid var(--volt-text);
+  }
+  .code .word {
+    border-radius: 2px;
+    font-weight: 600;
+  }
+  .deleted b.word {
+    background: color-mix(in srgb, var(--diff-deleted) 26%, transparent);
+  }
+  .added b.word {
+    background: color-mix(in srgb, var(--diff-added) 26%, transparent);
+  }
+  .find-bar button,
   .steps button {
     padding: 5px 10px;
     background: var(--bg-3);
@@ -529,10 +681,12 @@
     color: var(--fg-0);
     font-size: var(--fs-sm);
   }
+  .find-bar button:hover:not(:disabled),
   .steps button:hover:not(:disabled) {
     background: var(--bg-4);
     border-color: var(--line-3);
   }
+  .find-bar button:disabled,
   .steps button:disabled {
     color: var(--fg-2);
     cursor: not-allowed;
