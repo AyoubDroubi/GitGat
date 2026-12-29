@@ -144,6 +144,14 @@ pub enum Command {
     /// Create or delete a branch
     #[command(subcommand)]
     Branch(BranchCommand),
+    /// List tags, the newest first
+    Tags {
+        #[command(flatten)]
+        list: Limit<100>,
+    },
+    /// Make, send or delete a tag
+    #[command(subcommand)]
+    Tag(TagCommand),
     /// Download new commits from origin without changing any file
     Fetch,
     /// Update the current branch from its upstream, fast-forward only
@@ -202,6 +210,31 @@ pub enum BranchCommand {
     /// Delete a branch that is fully merged. Never forced
     Delete {
         /// Name of the branch
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TagCommand {
+    /// Make a tag here, on this computer only. Never replaces one
+    Create {
+        /// Name of the new tag
+        name: String,
+        /// The commit it stands at: an id from `log`, or a branch
+        #[arg(long, default_value = "HEAD", value_name = "COMMIT")]
+        at: String,
+        /// With a message, Git also keeps who made the tag and when
+        #[arg(long, short = 'm', allow_hyphen_values = true, value_name = "TEXT")]
+        message: Option<String>,
+    },
+    /// Send a tag to origin. Refused while its commit is not there
+    Push {
+        /// Name of the tag
+        name: String,
+    },
+    /// Delete a tag that origin does not have. Its commit stays
+    Delete {
+        /// Name of the tag
         name: String,
     },
 }
@@ -328,11 +361,15 @@ impl Access {
     /// name that is not a command, which a test rules out for every real one.
     pub fn of(name: &str) -> Option<Access> {
         Some(match name {
-            "status" | "assets" | "diff" | "log" | "show" | "branches" | "rules" | "describe"
-            | "files list" | "why" | "try-rule" => Access::ReadOnly,
+            "status" | "assets" | "diff" | "log" | "show" | "branches" | "tags" | "rules"
+            | "describe" | "files list" | "why" | "try-rule" => Access::ReadOnly,
             "stage" | "unstage" | "commit" | "undo-commit" | "revert" | "resolve" | "switch"
-            | "branch create" | "branch delete" | "files create" | "skill" => Access::Local,
-            "fetch" | "pull" | "combine" | "push" | "doctor" => Access::Network,
+            | "branch create" | "branch delete" | "tag create" | "files create" | "skill" => {
+                Access::Local
+            }
+            "fetch" | "pull" | "combine" | "push" | "tag push" | "tag delete" | "doctor" => {
+                Access::Network
+            }
             _ => return None,
         })
     }

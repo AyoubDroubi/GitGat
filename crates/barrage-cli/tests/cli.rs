@@ -684,6 +684,33 @@ fn a_combine_brings_in_another_branch() {
 }
 
 #[test]
+fn a_tag_is_made_listed_sent_and_deleted() {
+    let repo = TestRepo::new();
+    let old = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.commit_at("next", 1_700_000_000);
+    ok(&repo, &["tag", "create", "v1", "--at", &old]);
+    ok(&repo, &["tag", "create", "v2", "-m", "Second"]);
+    let list = ok(&repo, &["tags"]);
+    assert_eq!(
+        (&list["total"], &list["truncated"]),
+        (&2.into(), &false.into())
+    );
+    let v1 = list["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "v1");
+    assert_eq!(v1.unwrap()["commit"], old);
+    assert_eq!(ok(&repo, &["tags", "--limit", "1"])["truncated"], true);
+    fails(&repo, &["tag", "create", "v1"], 2, "invalid_input");
+    fails(&repo, &["tag", "push", "v2"], 2, "invalid_input");
+    ok(&repo, &["tag", "push", "v1"]);
+    fails(&repo, &["tag", "delete", "v1"], 2, "invalid_input");
+    ok(&repo, &["tag", "delete", "v2"]);
+    assert_eq!(ok(&repo, &["tags"])["total"], 1);
+}
+
+#[test]
 fn unstaging_a_rename_takes_back_both_halves() {
     let repo = TestRepo::new();
     repo.git(&["mv", "README.md", "READ.md"]);

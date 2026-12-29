@@ -18,7 +18,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    args::{BranchCommand, Cli, Command, FilesCommand, Message, Paths},
+    args::{BranchCommand, Cli, Command, FilesCommand, Message, Paths, TagCommand},
     codes::{Code, Failure},
     describe::describe,
     doctor::doctor,
@@ -110,6 +110,26 @@ pub async fn run(cli: Cli, cancel: &CancellationToken) -> Answer {
         }
         Command::Branch(BranchCommand::Delete { name }) => {
             delete_branch(&open(&[Worktree]).await?, name).await
+        }
+        Command::Tags { list } => tags(&open(&[]).await?, list.count()).await,
+        Command::Tag(TagCommand::Create { name, at, message }) => {
+            create_tag(&open(&[Worktree]).await?, name, &at, message).await
+        }
+        Command::Tag(TagCommand::Push { name }) => {
+            let repo = open(&[Network]).await?;
+            let sent = repo.git.push_tag(&name, cancel).await;
+            sent.map_err(Failure::from_network)?;
+            Ok(reply(OneTag { tag: name }, |t| {
+                format!("Pushed the tag {}", clean(&t.tag))
+            }))
+        }
+        Command::Tag(TagCommand::Delete { name }) => {
+            let repo = open(&[Network, Worktree]).await?;
+            let gone = repo.git.delete_tag(&name, cancel).await;
+            gone.map_err(Failure::from_network)?;
+            Ok(reply(OneTag { tag: name }, |t| {
+                format!("Deleted the tag {}", clean(&t.tag))
+            }))
         }
         Command::Fetch => fetch(&open(&[Network]).await?).await,
         Command::Pull => pull(&open(&[Network, Worktree]).await?).await,
@@ -1040,6 +1060,88 @@ async fn delete_branch(repo: &Repo<'_>, name: String) -> Answer {
     repo.git.delete_branch(&name, repo.cancel).await?;
     Ok(reply(OneBranch { branch: name }, |b| {
         format!("Deleted {}", clean(&b.branch))
+    }))
+}
+
+// ---- tags ---------------------------------------------------------------
+
+#[derive(Serialize)]
+struct OneTag {
+    tag: String,
+}
+
+#[derive(Serialize)]
+struct TagInfo {
+    name: String,
+    commit: String,
+    /// Unix seconds.
+    time: i64,
+    /// First line of its message, or of the commit's.
+    summary: String,
+}
+
+#[derive(Serialize)]
+struct Tags {
+    tags: Vec<TagInfo>,
+    total: usize,
+    truncated: bool,
+}
+
+async fn tags(repo: &Repo<'_>, limit: usize) -> Answer {
+    let all = repo.git.tags(repo.cancel).await?;
+    let total = all.len();
+    let tags = all
+        .into_iter()
+        .take(limit)
+        .map(|t| TagInfo {
+            name: t.name,
+            commit: t.commit,
+            time: t.time,
+            summary: t.summary,
+        })
+        .collect();
+    Ok(reply(
+        Tags {
+            tags,
+            total,
+            truncated: total > limit,
+        },
+        |t| {
+            if t.total == 0 {
+                return "No tags".to_owned();
+            }
+            let mut out: Vec<String> = t
+                .tags
+                .iter()
+                .map(|t| {
+                    format!(
+                        "{} {} {}",
+                        clean(&t.name),
+                        short(&t.commit),
+                        clean(&t.summary)
+                    )
+                })
+                .collect();
+            if t.truncated {
+                out.push(format!(
+                    "{} of {}; use --limit 0 for all",
+                    t.tags.len(),
+                    t.total
+                ));
+            }
+            out.join("\n")
+        },
+    ))
+}
+
+async fn create_tag(repo: &Repo<'_>, name: String, at: &str, message: Option<String>) -> Answer {
+    let commit = find_commit(repo, at).await?.id;
+    let made = repo
+        .git
+        .create_tag(&name, &commit, message.as_deref(), repo.cancel);
+    made.await?;
+    Ok(reply(OneTag { tag: name }, |t| {
+        format!("Made the tag {} on this computer", clean(&t.tag))
     }))
 }
 

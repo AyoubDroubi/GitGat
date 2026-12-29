@@ -40,6 +40,7 @@ Uninstall **Barrage Gate** in Windows Settings, under Apps. Your files and commi
 
 ```
 barrage status | assets | diff | log | show | branches | rules   read only
+barrage tags | tag create | tag push | tag delete                lists tags, makes one here, sends it, deletes one that is only here
 barrage why | try-rule                                           which rule hides a file, what a rule would hide
 barrage files                                                    lists files such as .gitignore, writes a missing one with --write
 barrage stage | unstage | commit | switch | branch               local changes
