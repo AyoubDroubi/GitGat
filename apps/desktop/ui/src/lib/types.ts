@@ -782,3 +782,19 @@ export interface Cloned {
   /** Why the files of LFS did not all arrive. */
   failed: ApiErrorData | null;
 }
+
+/** One version of a picture (`read_picture`). */
+export type PictureView =
+  /** This version has no such file. */
+  | { state: "none" }
+  | { state: "here"; data: string; size: number }
+  /** Git LFS has not downloaded it. */
+  | { state: "notHere"; size: number }
+  | { state: "tooLarge"; size: number }
+  | { state: "other"; size: number };
+
+/** A file at a place: `folder`, `index`, `HEAD` or a commit id, with `^` for the one before. */
+export interface PictureAt {
+  path: string;
+  at: string;
+}

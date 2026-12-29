@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { DiffLine, Hunk, LinesTo } from "../types";
+  import type { DiffLine, Hunk, LinesTo, PictureAt } from "../types";
 
   export type DiffMode = "unified" | "split";
 
@@ -84,6 +84,7 @@
 </script>
 
 <script lang="ts">
+  import Pictures, { isPicture, type PictureMode } from "./Pictures.svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import { copyKey, copyText } from "../copy";
   import { letterOf } from "../keys";
@@ -109,6 +110,7 @@
     instead,
     lineWork: lines = null,
     onspaces,
+    pictures = null,
   }: {
     diff: FileDiff | null;
     /** Header path while no diff is loaded yet. */
@@ -130,7 +132,12 @@
     lineWork?: LineWork | null;
     /** Asks for the diff again, after `view.ignoreSpaces` changed. */
     onspaces?: () => void;
+    /** Where the two versions are, for a picture. */
+    pictures?: { before: PictureAt; now: PictureAt } | null;
   } = $props();
+
+  let pictureMode = $state<PictureMode>("side");
+  let bothPictures = $state(false);
 
   // Without the spaces it is no patch: git could not find its lines.
   const lineWork = $derived(view.ignoreSpaces ? null : lines);
@@ -141,6 +148,7 @@
   const parts = $derived(shownPath ? splitPath(shownPath) : null);
   const text = $derived(diff?.kind.type === "text" ? diff.kind : null);
   const binary = $derived(diff?.kind.type === "binary" ? diff.kind : null);
+  const isDrawn = $derived(binary !== null && !!pictures && !instead && isPicture(pictures.now.path));
   const unified = $derived(text ? unifiedRows(text.hunks) : []);
   const split = $derived(text && mode === "split" ? splitRows(text.hunks) : []);
 
@@ -469,6 +477,12 @@
       <button type="button" aria-pressed={mode === "split"} onclick={() => (mode = "split")}>Split</button>
     </div>
   {/if}
+  {#if isDrawn && bothPictures}
+    <div class="toggle" role="group" aria-label="Picture layout">
+      <button type="button" aria-pressed={pictureMode === "side"} onclick={() => (pictureMode = "side")}>Side by side</button>
+      <button type="button" aria-pressed={pictureMode === "over"} onclick={() => (pictureMode = "over")}>Overlay</button>
+    </div>
+  {/if}
   {@render actions?.()}
 </header>
 {#if text && changes.length > 0}
@@ -527,6 +541,8 @@
     </div>
   {:else if !diff}
     <p class="placeholder">{loading ? "Reading the diff…" : "Select a file to see its changes."}</p>
+  {:else if isDrawn && pictures}
+    <Pictures before={pictures.before} now={pictures.now} of={diff} mode={pictureMode} onboth={(both) => (bothPictures = both)} />
   {:else if binary}
     <div class="binary-card" tabindex="-1" data-focus-target>
       <div class="tile" aria-hidden="true">

@@ -194,6 +194,14 @@
     void focusRow(at);
   }
 
+  /** The versions that the diff of the open file compares. */
+  const pictures = $derived.by(() => {
+    const { selectedFile: path, selected } = history;
+    if (!path || !selected) return null;
+    const old = history.files?.files.find((f) => f.path === path)?.renamedFrom ?? path;
+    return { before: { path: old, at: `${selected.id}^` }, now: { path, at: selected.id } };
+  });
+
   function closeDiff() {
     const path = history.selectedFile;
     history.closeFile();
@@ -383,6 +391,7 @@
               fullLoading={history.fileDiffLoading && !history.fileDiffFull}
               onshowfull={() => void history.showFullFileDiff()}
               onspaces={() => void history.reloadFileDiff()}
+              {pictures}
               failed={history.fileDiffFailed}
               onretry={() => history.selectedFile && void history.selectFile(history.selectedFile)}
             >

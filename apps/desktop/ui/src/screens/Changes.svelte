@@ -331,6 +331,17 @@
     return done;
   }
 
+  /** The two versions that the diff compares. */
+  const pictures = $derived.by(() => {
+    const sel = changes.selected;
+    if (!sel) return null;
+    const { path, side } = sel;
+    const old = selectedEntry?.renamedFrom ?? path;
+    return side === "staged"
+      ? { before: { path: old, at: "HEAD" }, now: { path, at: "index" } }
+      : { before: { path, at: "index" }, now: { path, at: "folder" } };
+  });
+
   /** Stages or unstages one row. The keyboard goes where the mark goes. */
   async function toggleRow(sel: Selection) {
     changes.select(sel);
@@ -1044,6 +1055,7 @@
             instead={selectedEntry?.conflicted ? conflict : undefined}
             {lineWork}
             onspaces={() => void changes.loadDiff(changes.diffFull)}
+            {pictures}
           >
             {#snippet actions()}
               {#if merge && selectedEntry && merge.solved.includes(selectedEntry.path)}

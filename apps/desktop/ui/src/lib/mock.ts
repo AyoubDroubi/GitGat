@@ -8,6 +8,7 @@ import { isLeftOver, isRestorable } from "./messages";
 import { drafts } from "./stores/drafts.svelte";
 import type { MockAsset, MockAssetList } from "./mock-assets";
 import type {
+  PictureView,
   FoundCommit,
   SearchPage,
   DiscardResult,
@@ -490,6 +491,15 @@ export function resetMock(): void {
   lastCommit = null;
   assetsLoaded = null;
   networks.clear();
+  pictures.clear();
+}
+
+/** A grey square. */
+export const MOCK_PICTURE = "data:image/gif;base64,R0lGODlhAQABAIAAAICAgAAAACwAAAAAAQABAAACAkQBADs=";
+const pictures = new Map<string, PictureView>();
+/** What `read_picture` says about `path` at `at` (tests). */
+export function mockPicture(at: string, path: string, picture: PictureView): void {
+  pictures.set(`${at}:${path}`, picture);
 }
 
 const DIFFS: Record<string, FileDiff["kind"]> = {
@@ -1440,6 +1450,18 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
 
   network_progress() {
     repoOrFail();
+    return null;
+  },
+
+  read_picture(args) {
+    repoOrFail();
+    return pictures.get(`${str(args, "at")}:${str(args, "path")}`) ?? { state: "none" };
+  },
+
+  fetch_picture(args) {
+    repoOrFail();
+    const key = `${str(args, "at")}:${str(args, "path")}`;
+    pictures.set(key, { state: "here", data: MOCK_PICTURE, size: 1_887_436 });
     return null;
   },
 

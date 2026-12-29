@@ -18,6 +18,8 @@ import type {
   SuggestOptions,
   Suspect,
   SyncProgress,
+  PictureAt,
+  PictureView,
   Cloned,
   AffectedFile,
   ApiErrorData,
@@ -340,6 +342,8 @@ export const canUndoRepoFile = (id: RepoFileId, text: string, added: boolean) =>
 export const startable = (path: string) => call<Startable | null>("startable", { path });
 /** An error means that the folder is not there. */
 export const cloneRepo = (address: string, path: string) => call<Cloned>("clone_repo", { address, path });
+export const readPicture = ({ path, at }: PictureAt) => callRepo<PictureView>("read_picture", { path, at });
+export const fetchPicture = ({ path, at }: PictureAt) => callRepo<null>("fetch_picture", { path, at });
 export const cloneProgress = () => call<SyncProgress | null>("clone_progress");
 export const cancelClone = () => call<null>("cancel_clone");
 export const startRepo = (path: string, leaveOut: boolean, protect: boolean) =>
