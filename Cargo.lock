@@ -288,6 +288,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "barrage-unreal"
+version = "0.1.0"
+dependencies = [
+ "barrage-core",
+ "barrage-git",
+ "barrage-process",
+ "dunce",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.23",
+ "tokio",
+ "tokio-util",
+ "winreg",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

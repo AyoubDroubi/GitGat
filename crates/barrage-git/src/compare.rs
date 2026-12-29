@@ -25,6 +25,14 @@ pub enum CompareTarget {
     Commit { id: String, path: RepoPath },
 }
 
+impl CompareTarget {
+    /// Its name now, also when it had another one before.
+    pub fn path(&self) -> &RepoPath {
+        let (Self::Unstaged(path) | Self::Staged(path) | Self::Commit { path, .. }) = self;
+        path
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
     /// Id of the object in git.

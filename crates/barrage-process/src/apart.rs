@@ -5,7 +5,7 @@
 //! No shell is involved, and each program is started by its full path: a file
 //! of the same name in a repository is never run.
 
-use std::{io, path::Path};
+use std::{ffi::OsString, io, path::Path};
 
 /// Opens `file` with the program the person chose for its kind. The caller
 /// decides whether that is safe: a program would be run.
@@ -28,6 +28,12 @@ pub fn open_terminal(folder: &Path) -> io::Result<()> {
     system::terminal(folder)
 }
 
+/// Starts `program` with `args` in `folder`. It does not hold the output of
+/// this program open: whoever reads that would wait until it is closed.
+pub fn start_alone(program: &Path, args: &[OsString], folder: &Path) -> io::Result<()> {
+    system::start_alone(program, args, folder)
+}
+
 #[cfg(windows)]
 mod system {
     use std::{
@@ -36,7 +42,7 @@ mod system {
         io,
         os::windows::process::CommandExt,
         path::{Path, PathBuf},
-        process::Command,
+        process::{Command, Stdio},
     };
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -76,6 +82,63 @@ mod system {
             .map(drop)
     }
 
+    /// One command line. No path can hold a quote, and a backslash at the end
+    /// would take the closing one away.
+    pub(super) fn one_line(args: &[OsString]) -> io::Result<OsString> {
+        let mut line = OsString::new();
+        for arg in args {
+            let text = arg.to_string_lossy();
+            if text.contains('"') || text.ends_with('\\') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("a program cannot be given `{text}`"),
+                ));
+            }
+            if !line.is_empty() {
+                line.push(" ");
+            }
+            line.push("\"");
+            line.push(arg);
+            line.push("\"");
+        }
+        Ok(line)
+    }
+
+    /// A program that is started directly inherits every handle, also the
+    /// output of this one, and Rust has no stable way to leave that out.
+    /// `Start-Process` asks the system instead, which passes none on. The names
+    /// travel as variables, so nothing in them is ever read as a command.
+    const START: &str = "try { Start-Process -FilePath $env:BARRAGE_PROGRAM -ArgumentList $env:BARRAGE_ARGUMENTS -WorkingDirectory ([Management.Automation.WildcardPattern]::Escape($env:BARRAGE_FOLDER)) -ErrorAction Stop } catch { [Console]::Out.Write($_.Exception.Message); exit 1 }";
+
+    pub(super) fn start_alone(program: &Path, args: &[OsString], folder: &Path) -> io::Result<()> {
+        let shell = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+        let mut command = Command::new(folder_from("SystemRoot")?.join(shell));
+        command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                START,
+            ])
+            .env("BARRAGE_PROGRAM", program)
+            .env("BARRAGE_ARGUMENTS", one_line(args)?)
+            .env("BARRAGE_FOLDER", folder)
+            .stdin(Stdio::null())
+            .creation_flags(crate::CREATE_NO_WINDOW);
+        for (key, _) in env::vars_os() {
+            if crate::is_scrubbed(&key) {
+                command.env_remove(&key);
+            }
+        }
+        let out = command.output()?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Err(io::Error::other(why))
+    }
+
     pub(super) fn terminal(folder: &Path) -> io::Result<()> {
         // `;` separates commands for Windows Terminal, and a folder may hold
         // one: it is told "here" instead of the name.
@@ -100,7 +163,7 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use std::{io, path::Path};
+    use std::{ffi::OsString, io, path::Path};
 
     fn unsupported() -> io::Result<()> {
         Err(io::Error::new(
@@ -116,13 +179,27 @@ mod system {
     pub(super) fn terminal(_: &Path) -> io::Result<()> {
         unsupported()
     }
+
+    pub(super) fn start_alone(_: &Path, _: &[OsString], _: &Path) -> io::Result<()> {
+        unsupported()
+    }
 }
 
 #[cfg(all(test, windows))]
 mod tests {
     use std::path::Path;
 
-    use super::system::explorer_argument;
+    use super::system::{explorer_argument, one_line};
+
+    #[test]
+    fn arguments_stay_apart_whatever_is_in_them() {
+        let line = |args: &[&str]| one_line(&args.iter().map(Into::into).collect::<Vec<_>>());
+        assert_eq!(
+            line(&[r"E:\My Game\A.uproject", "-diff"]).unwrap(),
+            r#""E:\My Game\A.uproject" "-diff""#
+        );
+        assert!(line(&["a\" b"]).is_err() && line(&[r"E:\"]).is_err());
+    }
 
     #[test]
     fn a_path_reaches_explorer_as_one_quoted_piece() {
