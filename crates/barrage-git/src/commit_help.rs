@@ -29,10 +29,11 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<Option<String>, GitError> {
         let out = run(self.command().arg("config").args(args), cancel).await?;
-        // Exit 1: the key is not set.
-        if out.code != 0 {
+        // The key is not set. Anything else is a config that git cannot read.
+        if out.code == 1 {
             return Ok(None);
         }
+        let out = out.ensure_success("git config")?;
         let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         Ok((!value.is_empty()).then_some(value))
     }

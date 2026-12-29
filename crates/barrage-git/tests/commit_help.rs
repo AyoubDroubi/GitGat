@@ -68,3 +68,11 @@ async fn name_and_address_are_set_for_this_repository_only() {
     repo.git(&["config", "--local", "user.name", ""]);
     assert_eq!(cli.identity(&cancel).await.unwrap().name, None);
 }
+
+#[tokio::test]
+async fn a_config_that_git_cannot_read_is_not_a_person_without_a_name() {
+    let repo = TestRepo::new();
+    let cli = repo.cli().await;
+    repo.write(".git/config", b"[user\n");
+    assert!(cli.identity(&CancellationToken::new()).await.is_err());
+}
