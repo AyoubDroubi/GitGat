@@ -169,22 +169,35 @@ impl GitCli {
         }
         // In a conflict the index has no version of its own, but ours.
         for name in [format!(":{path}"), format!(":2:{path}")] {
-            let spec = self
-                .command()
-                .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-                .arg(name);
-            let out = run(spec, cancel).await?;
-            // It says no with a 1 and without a word.
-            if out.code != 1 {
-                out.ensure_success("git rev-parse")?;
-                let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if let Some(id) = self.id_of(&name, cancel).await? {
                 return Ok(Some(id));
             }
         }
         Ok(None)
     }
 
-    /// The same in a commit. One that git cannot read, or whose folders it
+    /// What `name` stands for; `None` if there is no such thing. That git can
+    /// read it is not said.
+    async fn id_of(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        let spec = self
+            .command()
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(name);
+        let out = run(spec, cancel).await?;
+        // It says no with a 1 and without a word.
+        if out.code == 1 {
+            return Ok(None);
+        }
+        let out = out.ensure_success("git rev-parse")?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok(Some(id))
+    }
+
+    /// The id of `path` in a commit. One that git cannot read, or whose folders it
     /// cannot read, is an error.
     async fn object_in(
         &self,
@@ -192,23 +205,19 @@ impl GitCli {
         path: &RepoPath,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, GitError> {
-        let Some(commit) = self.commit_of(name, cancel).await? else {
-            // Before the first commit there is no HEAD, and nothing before the
-            // first one.
-            let child = name.strip_suffix('^');
-            let is_first = match child {
-                Some(child) => self.commit_of(child, cancel).await?.is_some(),
-                None => name == "HEAD",
-            };
-            return if is_first {
-                Ok(None)
-            } else {
-                Err(GitError::InvalidInput(format!(
-                    "git cannot read the commit `{name}`"
-                )))
-            };
+        let Some(commit) = self.id_of(name, cancel).await? else {
+            // Nothing is before the first commit, and no HEAD before there is
+            // one. But git gives the same answer for the parent of a lost one.
+            if let Some(child) = name.strip_suffix('^')
+                && self.commit_of(child, cancel).await?.is_none()
+            {
+                return Err(GitError::InvalidInput(format!(
+                    "git cannot read the commit `{child}`"
+                )));
+            }
+            return Ok(None);
         };
-        // Unlike `rev-parse` it fails when a folder is lost.
+        // Unlike `rev-parse` it fails when the commit or a folder is lost.
         let spec = self
             .command()
             .args(["ls-tree", "-z", "--full-tree", &commit, "--"])

@@ -89,25 +89,41 @@ async fn what_cannot_be_read_is_not_said_to_be_deleted() {
         Picture::None
     );
 
-    // Git has lost the content, then the folder, then the commit.
-    for (nr, name) in ["HEAD:Art/Stone.png", "HEAD:Art", "HEAD"]
-        .iter()
-        .enumerate()
-    {
-        let id = repo.git(&["rev-parse", name]).trim().to_owned();
-        let (folder, name) = id.split_at(2);
-        let object = repo
-            .work
-            .path()
-            .join(".git/objects")
-            .join(folder)
-            .join(name);
-        let whole = PictureAt::parse(repo.git(&["rev-parse", "HEAD"]).trim()).unwrap();
-        std::fs::rename(&object, repo.home().join(format!("lost{nr}"))).unwrap();
-        let answer = cli.picture(&path, &whole, &cancel).await;
-        assert!(answer.is_err(), "{nr}: {answer:?}");
-        std::fs::rename(repo.home().join(format!("lost{nr}")), &object).unwrap();
+    // Git has lost the content, a folder, the commit, or the one before.
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let id = |name: &str| repo.git(&["rev-parse", name]).trim().to_owned();
+    let (second, first) = (id("HEAD"), id("HEAD^"));
+    let before = format!("{second}^");
+    let cases = [
+        (
+            id("HEAD:Art/Stone.png"),
+            vec!["HEAD", second.as_str(), before.as_str()],
+        ),
+        (
+            id("HEAD:Art"),
+            vec!["HEAD", second.as_str(), before.as_str()],
+        ),
+        (
+            second.clone(),
+            vec!["HEAD", second.as_str(), before.as_str()],
+        ),
+        (first.clone(), vec![first.as_str(), before.as_str()]),
+    ];
+    for (lost, asked) in cases {
+        let (folder, name) = lost.split_at(2);
+        let objects = repo.work.path().join(".git/objects");
+        let (object, away) = (objects.join(folder).join(name), repo.home().join("lost"));
+        std::fs::rename(&object, &away).unwrap();
+        for at in asked {
+            let place = PictureAt::parse(at).unwrap();
+            let answer = cli.picture(&path, &place, &cancel).await;
+            assert!(answer.is_err(), "{at} without {lost}: {answer:?}");
+        }
+        std::fs::rename(&away, &object).unwrap();
     }
+    let place = PictureAt::parse(&format!("{first}^")).unwrap();
+    let answer = cli.picture(&path, &place, &cancel).await.unwrap();
+    assert_eq!(answer, Picture::None);
 }
 
 #[tokio::test]
