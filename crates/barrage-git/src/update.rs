@@ -443,6 +443,7 @@ impl GitCli {
             self.network_command(QUIET_FETCH, cancel)
                 .await?
                 .args(["-c", "fetch.all=false", "fetch"])
+                .args(self.progress_flag())
                 .timeout(self.work_limit),
             "git pull",
             cancel,
@@ -556,6 +557,7 @@ impl GitCli {
                 "--no-overwrite-ignore",
                 "--no-autostash",
             ])
+            .args(self.progress_flag())
             .arg(target)
             // Hooks and the reflog see what a `git pull` shows them.
             .env("GIT_REFLOG_ACTION", format!("{operation} --ff-only"))

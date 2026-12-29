@@ -119,6 +119,7 @@ pub fn run() {
             commands::combine,
             commands::push,
             commands::push_size,
+            commands::network_progress,
             commands::cancel_network,
             commands::detect_default_branch,
             commands::history_page,

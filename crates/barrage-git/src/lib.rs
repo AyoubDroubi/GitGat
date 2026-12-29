@@ -44,6 +44,7 @@ mod update;
 mod warnings;
 
 pub use aside::{Aside, OpenWork};
+pub use barrage_process::{OnProgress, Progress, Step};
 pub use blobs::{BlobRead, read_blobs};
 pub use branch_care::MergedBranch;
 pub use cli::{Branch, GitCli, RefEntry};

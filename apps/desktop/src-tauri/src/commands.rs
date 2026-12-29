@@ -15,8 +15,8 @@ use crate::{
     api::{
         assets::{self, AssetQuery, AssetsPage, AssetsSummary},
         branches::{
-            self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice, PullView,
-            PushSize, RemoteBranchView, RevertView, TagView,
+            self, AsideView, BranchView, CombineView, MergedBranchView, OpenWorkChoice,
+            ProgressView, PullView, PushSize, RemoteBranchView, RevertView, TagView,
         },
         changes::{self, CommitHelp, DiscardView, LeftOut, LinesTo, StatusView},
         files::{
@@ -597,6 +597,14 @@ pub async fn detect_default_branch(
     repo: u64,
 ) -> Result<String, ApiError> {
     branches::detect_default_branch(&state, repo).await
+}
+
+#[tauri::command]
+pub async fn network_progress(
+    state: State<'_, AppState>,
+    repo: u64,
+) -> Result<Option<ProgressView>, ApiError> {
+    branches::progress(&state, repo).await
 }
 
 #[tauri::command]

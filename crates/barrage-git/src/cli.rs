@@ -8,7 +8,7 @@ use std::{
 };
 
 use barrage_core::{ChangeKind, FileChange, PathError, RepoPath};
-use barrage_process::{CommandSpec, Output, ProcessError, run};
+use barrage_process::{CommandSpec, OnProgress, Output, ProcessError, run};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -170,6 +170,7 @@ pub struct GitCli {
     pub(crate) work_limit: Duration,
     /// Before a switch or pull, not only by its failure.
     pub(crate) finds_open_files: bool,
+    on_progress: Option<OnProgress>,
 }
 
 /// Parses `git version 2.53.0.windows.1` / `git version 2.45.0` into
@@ -290,6 +291,7 @@ impl GitCli {
             read_limit: READ_LIMIT,
             work_limit: WORK_LIMIT,
             finds_open_files: true,
+            on_progress: None,
         })
     }
 
@@ -329,6 +331,19 @@ impl GitCli {
         self
     }
 
+    /// Reports how far the commands of this handle are that move files or
+    /// talk to the server.
+    #[must_use]
+    pub fn with_progress(mut self, on_progress: OnProgress) -> Self {
+        self.on_progress = Some(on_progress);
+        self
+    }
+
+    /// The flag that makes git say how far it is, when somebody listens.
+    pub(crate) fn progress_flag(&self) -> Option<&'static str> {
+        self.on_progress.as_ref().map(|_| "--progress")
+    }
+
     /// Other limits than the real ones, which no test can wait for.
     #[doc(hidden)]
     #[must_use]
@@ -357,7 +372,14 @@ impl GitCli {
     /// stops the next write and is reported; that is safer than a commit made
     /// later from an index that others have changed meanwhile.
     pub(crate) fn writing_command(&self) -> CommandSpec {
-        self.command().stop_with_parent()
+        let spec = self.command().stop_with_parent();
+        match &self.on_progress {
+            // Git LFS says nothing about it to a pipe otherwise.
+            Some(on_progress) => spec
+                .env("GIT_LFS_FORCE_PROGRESS", "1")
+                .on_progress(on_progress.clone()),
+            None => spec,
+        }
     }
 
     /// Starts git's file-watching daemon if the repository uses it. A
@@ -1178,7 +1200,8 @@ impl GitCli {
             let tracked = format!("refs/remotes/origin/{name}");
             let mut spec = self
                 .writing_command()
-                .args(["switch", "--no-overwrite-ignore"]);
+                .args(["switch", "--no-overwrite-ignore"])
+                .args(self.progress_flag());
             let to = if is_local {
                 spec = spec.arg(name);
                 self.commit_of(&local, cancel).await?
@@ -1318,7 +1341,9 @@ impl GitCli {
         self.run_ok(
             self.network_command(QUIET_FETCH, cancel)
                 .await?
-                .args(["fetch", "--prune", "origin"])
+                .arg("fetch")
+                .args(self.progress_flag())
+                .args(["--prune", "origin"])
                 .timeout(self.work_limit),
             "git fetch",
             cancel,
@@ -1375,7 +1400,11 @@ impl GitCli {
         if names.local(branch)? {
             self.send_large_files(branch, cancel).await?;
         }
-        let mut spec = self.network_command(QUIET_PUSH, cancel).await?.arg("push");
+        let mut spec = self
+            .network_command(QUIET_PUSH, cancel)
+            .await?
+            .arg("push")
+            .args(self.progress_flag());
         if set_upstream {
             spec = spec.arg("-u");
         }

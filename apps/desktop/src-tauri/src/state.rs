@@ -12,7 +12,7 @@ use std::{
 };
 
 use barrage_core::RepoPath;
-use barrage_git::{GitCli, OperationError, OperationGuard, OperationSlot};
+use barrage_git::{GitCli, OnProgress, OperationError, OperationGuard, OperationSlot, Progress};
 use barrage_store::Store;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -91,6 +91,8 @@ struct Holder {
     dir: PathBuf,
     operation: &'static str,
     cancel: CancellationToken,
+    /// How far it is, as git said last.
+    progress: Arc<Mutex<Option<Progress>>>,
 }
 
 type Holders = Vec<Holder>;
@@ -340,6 +342,15 @@ impl Inner {
             .hold(slot, slot_dir(slot, &repo.git), operation, cancel.clone())?
             .across_processes(&repo.git)?;
         repo.cancel = cancel;
+        let heard = lock(&self.busy)
+            .iter()
+            .find(|h| h.slot == slot && h.dir == busy.dir)
+            .map(|h| h.progress.clone());
+        if let Some(heard) = heard {
+            repo.git = repo
+                .git
+                .with_progress(OnProgress::new(move |p| *lock(&heard) = Some(p)));
+        }
         Ok((repo, busy))
     }
 
@@ -415,6 +426,18 @@ impl Inner {
         }
     }
 
+    /// How far the running operation is in the repository opened as
+    /// `generation`. `None` when nothing runs or git has not said yet.
+    pub(crate) async fn progress(&self, generation: u64) -> Result<Option<Progress>, ApiError> {
+        let repo = self.repo(generation).await?;
+        let dirs =
+            [OperationSlot::Network, OperationSlot::Worktree].map(|s| (s, slot_dir(s, &repo.git)));
+        Ok(lock(&self.busy)
+            .iter()
+            .filter(|h| dirs.contains(&(h.slot, h.dir.as_path())))
+            .find_map(|h| *lock(&h.progress)))
+    }
+
     /// Stops the running fetch, pull or push of the repository opened as
     /// `generation`, and no other operation.
     pub(crate) async fn cancel_network(&self, generation: u64) -> Result<(), ApiError> {
@@ -479,6 +502,7 @@ impl Inner {
             dir: dir.to_owned(),
             operation,
             cancel,
+            progress: Arc::default(),
         });
         Ok(BusyGuard {
             holders: &self.busy,

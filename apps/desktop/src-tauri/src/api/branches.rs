@@ -10,7 +10,7 @@ use barrage_core::RepoPath;
 use barrage_git::{
     GitError, KeptCommit, OpenWork,
     OperationSlot::{Network, Worktree},
-    Side, Versions,
+    Side, Step, Versions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -667,6 +667,35 @@ pub async fn push_size(state: &AppState, repo: u64, branch: &str) -> Result<Push
 }
 
 /// Cancels the running fetch/pull/push, if any. Harmless when none runs.
+/// How far the running pull, push or switch is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressView {
+    pub step: &'static str,
+    pub percent: Option<u8>,
+    pub done: u64,
+    pub total: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+pub async fn progress(state: &AppState, repo: u64) -> Result<Option<ProgressView>, ApiError> {
+    Ok(state.progress(repo).await?.map(|p| ProgressView {
+        step: match p.step {
+            Step::Preparing => "preparing",
+            Step::Receiving => "receiving",
+            Step::ReceivingAssets => "receivingAssets",
+            Step::Sending => "sending",
+            Step::SendingAssets => "sendingAssets",
+            Step::Unpacking => "unpacking",
+            Step::Files => "files",
+        },
+        percent: p.percent,
+        done: p.done,
+        total: p.total,
+        bytes: p.bytes,
+    }))
+}
+
 pub async fn cancel_network(state: &AppState, repo: u64) -> Result<(), ApiError> {
     state.cancel_network(repo).await
 }

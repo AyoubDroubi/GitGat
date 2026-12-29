@@ -6,6 +6,7 @@
 //! helpers such as `git-remote-https` and `git-lfs`.
 
 pub mod apart;
+mod progress;
 mod redact;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod supervision;
@@ -27,6 +28,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub use progress::{OnProgress, Progress, Step};
 pub use redact::{mask_address, redact};
 use supervision::{End, Supervision};
 
@@ -98,6 +100,8 @@ pub struct CommandSpec {
     pub timeout: Duration,
     /// See [`CommandSpec::stop_with_parent`].
     pub stop_with_parent: bool,
+    /// See [`CommandSpec::on_progress`].
+    pub on_progress: Option<OnProgress>,
 }
 
 impl CommandSpec {
@@ -110,6 +114,7 @@ impl CommandSpec {
             stdin: None,
             timeout: DEFAULT_TIMEOUT,
             stop_with_parent: false,
+            on_progress: None,
         }
     }
 
@@ -158,6 +163,14 @@ impl CommandSpec {
     #[must_use]
     pub fn stop_with_parent(mut self) -> Self {
         self.stop_with_parent = true;
+        self
+    }
+
+    /// Reports how far the command is. The lines that say so are then not part
+    /// of [`Output::stderr`].
+    #[must_use]
+    pub fn on_progress(mut self, on_progress: OnProgress) -> Self {
+        self.on_progress = Some(on_progress);
         self
     }
 
@@ -413,6 +426,7 @@ async fn drain<R: AsyncRead + Unpin>(
     buf: &mut Vec<u8>,
     exited: &CancellationToken,
     mut end: Option<&mut End>,
+    on_progress: Option<&OnProgress>,
 ) -> Cut {
     let Some(pipe) = pipe.as_mut() else {
         return Cut::No;
@@ -423,6 +437,7 @@ async fn drain<R: AsyncRead + Unpin>(
     let idle = tokio::time::sleep(POST_EXIT_IDLE);
     tokio::pin!(idle);
     let mut armed = false;
+    let mut seen = buf.len();
     loop {
         tokio::select! {
             biased;
@@ -430,6 +445,9 @@ async fn drain<R: AsyncRead + Unpin>(
                 Ok(0) => return Cut::No,
                 Err(_) => return Cut::ReadFailed,
                 Ok(read) => {
+                    if let Some(on_progress) = on_progress {
+                        seen = on_progress.look(buf, seen);
+                    }
                     if let Some(end) = end.as_deref_mut() {
                         if end.take_from(buf, read) {
                             return Cut::No;
@@ -468,13 +486,17 @@ async fn write_stdin(
     None
 }
 
-fn finish(code: i32, stdout: Vec<u8>, stderr: &[u8], cut: Cut) -> Output {
+fn finish(code: i32, stdout: Vec<u8>, stderr: &[u8], cut: Cut, has_progress: bool) -> Output {
+    let mut text = String::from_utf8_lossy(stderr).into_owned();
+    if has_progress {
+        text = progress::without(&text);
+    }
     Output {
         truncated: cut != Cut::No,
         read_failed: cut == Cut::ReadFailed,
         code,
         stdout,
-        stderr: redact(&String::from_utf8_lossy(stderr)),
+        stderr: redact(&text),
     }
 }
 
@@ -512,6 +534,8 @@ pub async fn run(
     let mut stdout_pipe = guard.child().stdout().take();
     let mut stderr_pipe = guard.child().stderr().take();
     let stdin_bytes = spec.stdin.take();
+    let on_progress = spec.on_progress.take();
+    let has_progress = on_progress.is_some();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let exited = CancellationToken::new();
@@ -519,8 +543,20 @@ pub async fn run(
     let outcome = {
         let output = async {
             let (cut_out, cut_err) = tokio::join!(
-                drain(&mut stdout_pipe, &mut stdout, &exited, end_out.as_mut()),
-                drain(&mut stderr_pipe, &mut stderr, &exited, end_err.as_mut()),
+                drain(
+                    &mut stdout_pipe,
+                    &mut stdout,
+                    &exited,
+                    end_out.as_mut(),
+                    None
+                ),
+                drain(
+                    &mut stderr_pipe,
+                    &mut stderr,
+                    &exited,
+                    end_err.as_mut(),
+                    on_progress.as_ref()
+                ),
             );
             cut_out.max(cut_err)
         };
@@ -568,7 +604,7 @@ pub async fn run(
             })?;
             if let Some(code) = code.or_else(|| ended(&end_out, &end_err)) {
                 guard.disarm();
-                return Ok(finish(code, stdout, &stderr, cut));
+                return Ok(finish(code, stdout, &stderr, cut, has_progress));
             }
             kill_tree(&mut guard).await;
             return Err(ProcessError::Unwatched);
@@ -591,8 +627,20 @@ pub async fn run(
     }
     // A supervisor may have said so in output that is not read yet.
     let (cut_out, cut_err) = tokio::join!(
-        drain(&mut stdout_pipe, &mut stdout, &exited, end_out.as_mut()),
-        drain(&mut stderr_pipe, &mut stderr, &exited, end_err.as_mut()),
+        drain(
+            &mut stdout_pipe,
+            &mut stdout,
+            &exited,
+            end_out.as_mut(),
+            None
+        ),
+        drain(
+            &mut stderr_pipe,
+            &mut stderr,
+            &exited,
+            end_err.as_mut(),
+            on_progress.as_ref()
+        ),
     );
     let code = if supervised {
         ended(&end_out, &end_err)
@@ -600,7 +648,13 @@ pub async fn run(
         status.map(|s| s.code().unwrap_or(-1))
     };
     match code {
-        Some(code) => Ok(finish(code, stdout, &stderr, cut_out.max(cut_err))),
+        Some(code) => Ok(finish(
+            code,
+            stdout,
+            &stderr,
+            cut_out.max(cut_err),
+            has_progress,
+        )),
         None => Err(failure),
     }
 }
@@ -654,14 +708,15 @@ mod tests {
             &mut out,
             &CancellationToken::new(),
             None,
+            None,
         )
         .await;
         assert_eq!(out, b"some");
         assert_eq!(cut, Cut::ReadFailed);
-        let out = finish(0, out, b"", cut);
+        let out = finish(0, out, b"", cut, false);
         assert!(out.truncated && out.read_failed);
-        let out = finish(0, Vec::new(), b"", Cut::Idle);
+        let out = finish(0, Vec::new(), b"", Cut::Idle, false);
         assert!(out.truncated && !out.read_failed);
-        assert!(!finish(0, Vec::new(), b"", Cut::No).truncated);
+        assert!(!finish(0, Vec::new(), b"", Cut::No, false).truncated);
     }
 }
