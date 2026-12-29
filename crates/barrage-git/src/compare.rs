@@ -373,6 +373,26 @@ impl GitCli {
         Ok(())
     }
 
+    /// Turns a pointer into what it stands for, and downloads that if need be.
+    pub(crate) async fn smudge(
+        &self,
+        pointer: Vec<u8>,
+        path: &str,
+        cancel: &CancellationToken,
+    ) -> Result<CommandSpec, GitError> {
+        // With one of these settings git-lfs answers with the pointer, and says
+        // that all went well.
+        Ok(self
+            .network_command(QUIET_FETCH, cancel)
+            .await?
+            .args(["-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude="])
+            .args(["-c", "lfs.skipdownloaderrors=false"])
+            .args(["lfs", "smudge", "--", path])
+            .env("GIT_LFS_SKIP_SMUDGE", "0")
+            .stdin(pointer)
+            .timeout(self.work_limit))
+    }
+
     async fn write_from_lfs(
         &self,
         pointer: Vec<u8>,
@@ -381,18 +401,10 @@ impl GitCli {
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
         let size = size_in_pointer(&pointer);
-        // With one of these settings git-lfs answers with the pointer, and says
-        // that all went well.
         let mut spec = self
-            .network_command(QUIET_FETCH, cancel)
+            .smudge(pointer.clone(), path, cancel)
             .await?
-            .args(["-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude="])
-            .args(["-c", "lfs.skipdownloaderrors=false"])
-            .args(["lfs", "smudge", "--", path])
-            .env("GIT_LFS_SKIP_SMUDGE", "0")
-            .stdin(pointer.clone())
-            .stdout_file(to)
-            .timeout(self.work_limit);
+            .stdout_file(to);
         // It changes nothing in the repository, and the one who watches over a
         // command needs its output.
         spec.stop_with_parent = false;

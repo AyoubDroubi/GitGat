@@ -1,15 +1,15 @@
 //! One version of a picture, from the folder, git or Git LFS.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use barrage_core::RepoPath;
 use barrage_process::run;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    GitCli, GitError,
-    cli::{QUIET_FETCH, size_in_pointer},
-};
+use crate::{GitCli, GitError, GitErrorKind, cli::size_in_pointer, lfs::is_not_on_the_server};
 
 /// A larger one is not shown.
 const LARGEST: u64 = 20 * 1024 * 1024;
@@ -38,11 +38,13 @@ impl PictureAt {
         }
     }
 
-    fn object(&self, path: &RepoPath) -> Option<String> {
+    /// Its names in git, the first that exists counts. None for the folder.
+    fn objects(&self, path: &RepoPath) -> Vec<String> {
         match self {
-            Self::Folder => None,
-            Self::Index => Some(format!(":{path}")),
-            Self::Commit(id) => Some(format!("{id}:{path}")),
+            Self::Folder => Vec::new(),
+            // In a conflict the index has no version of its own, but ours.
+            Self::Index => vec![format!(":{path}"), format!(":2:{path}")],
+            Self::Commit(id) => vec![format!("{id}:{path}")],
         }
     }
 }
@@ -103,16 +105,27 @@ fn shown(bytes: Vec<u8>) -> Picture {
     }
 }
 
-/// `None` if there is no such file.
-async fn read(file: &Path) -> Option<Picture> {
-    let meta = tokio::fs::symlink_metadata(file).await.ok()?;
+/// `None` if there is no such file. One that is there and cannot be read is an
+/// error: nobody may be told that it was deleted.
+async fn read(file: &Path) -> std::io::Result<Option<Picture>> {
+    let meta = match tokio::fs::symlink_metadata(file).await {
+        Ok(meta) => meta,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
     if !meta.is_file() {
-        return None;
+        return Ok(None);
     }
     if meta.len() > LARGEST {
-        return Some(Picture::TooLarge(meta.len()));
+        return Ok(Some(Picture::TooLarge(meta.len())));
     }
-    tokio::fs::read(file).await.ok().map(shown)
+    Ok(Some(shown(tokio::fs::read(file).await?)))
+}
+
+fn not_read(file: impl std::fmt::Display, e: &std::io::Error) -> GitError {
+    GitError::InvalidInput(format!("`{file}` cannot be read: {e}"))
 }
 
 impl GitCli {
@@ -123,20 +136,26 @@ impl GitCli {
         at: &PictureAt,
         cancel: &CancellationToken,
     ) -> Result<Picture, GitError> {
-        let Some(object) = at.object(path) else {
+        if *at == PictureAt::Folder {
             let file = self.root().join(path.as_str());
-            let picture = read(&file).await.unwrap_or(Picture::None);
-            if let Picture::Other(size) = picture
+            let picture = read(&file).await.map_err(|e| not_read(path, &e))?;
+            if let Some(Picture::Other(size)) = picture
                 && size < 1024
-                && let Ok(text) = tokio::fs::read(&file).await
             {
-                return self.behind(text, cancel).await;
+                let text = tokio::fs::read(&file).await;
+                return self
+                    .behind(text.map_err(|e| not_read(path, &e))?, cancel)
+                    .await;
             }
-            return Ok(picture);
-        };
-        let Some(size) = self.object_size(&object, cancel).await? else {
+            return Ok(picture.unwrap_or(Picture::None));
+        }
+        let Some(object) = self.object_at(path, at, cancel).await? else {
             return Ok(Picture::None);
         };
+        // The name leads to it, so it has to be there.
+        let size = self.object_size(&object, cancel).await?.ok_or_else(|| {
+            GitError::InvalidInput(format!("git cannot read `{path}` ({object})"))
+        })?;
         if size > LARGEST {
             return Ok(Picture::TooLarge(size));
         }
@@ -146,6 +165,29 @@ impl GitCli {
             return Ok(Picture::TooLarge(size));
         }
         self.behind(out.stdout, cancel).await
+    }
+
+    /// The id of a version in git; `None` if it has no such file.
+    async fn object_at(
+        &self,
+        path: &RepoPath,
+        at: &PictureAt,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        for name in at.objects(path) {
+            let spec = self
+                .command()
+                .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+                .arg(name);
+            let out = run(spec, cancel).await?;
+            // It says no with a 1 and without a word.
+            if out.code != 1 {
+                out.ensure_success("git rev-parse")?;
+                let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// The picture that `bytes` are, or that they are a pointer to.
@@ -162,7 +204,9 @@ impl GitCli {
         }
         let file = self.lfs_folder(cancel).await?.join("objects");
         let file = file.join(&id[..2]).join(&id[2..4]).join(id);
-        Ok(read(&file).await.unwrap_or(Picture::NotHere(size)))
+        let picture = read(&file).await;
+        let picture = picture.map_err(|e| not_read(file.display(), &e))?;
+        Ok(picture.unwrap_or(Picture::NotHere(size)))
     }
 
     /// Where Git LFS keeps what it downloaded.
@@ -189,14 +233,16 @@ impl GitCli {
         at: &PictureAt,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        let pointer = match at.object(path) {
-            None => tokio::fs::read(self.root().join(path.as_str()))
-                .await
-                .map_err(|e| GitError::InvalidInput(format!("`{path}` cannot be read: {e}")))?,
-            Some(object) => {
-                let blob = self.command().args(["cat-file", "blob", &object]);
-                self.run_ok(blob, "git cat-file", cancel).await?.stdout
-            }
+        let pointer = if *at == PictureAt::Folder {
+            let text = tokio::fs::read(self.root().join(path.as_str())).await;
+            text.map_err(|e| not_read(path, &e))?
+        } else {
+            let object = self
+                .object_at(path, at, cancel)
+                .await?
+                .ok_or_else(|| GitError::InvalidInput(format!("this version has no `{path}`")))?;
+            let blob = self.command().args(["cat-file", "blob", &object]);
+            self.run_ok(blob, "git cat-file", cancel).await?.stdout
         };
         if size_in_pointer(&pointer).is_none_or(|size| size > LARGEST) {
             return Err(GitError::InvalidInput(format!(
@@ -204,13 +250,21 @@ impl GitCli {
             )));
         }
         // Also for a commit that is on no branch any more, which `fetch` cannot ask for.
-        let spec = self
-            .network_command(QUIET_FETCH, cancel)
-            .await?
-            .args(["lfs", "smudge", "--", path.as_str()])
-            .stdin(pointer)
-            .timeout(self.work_limit);
-        self.run_ok(spec, "git lfs fetch", cancel).await?;
+        let spec = self.smudge(pointer.clone(), path.as_str(), cancel).await?;
+        let out = run(spec, cancel).await?;
+        if is_not_on_the_server(&out.stderr) {
+            return Err(GitError::specific(
+                GitErrorKind::LfsNotOnServer,
+                "this version of the picture is not on the server of Git LFS",
+            ));
+        }
+        out.ensure_success("git lfs fetch")?;
+        if let Picture::NotHere(_) = self.behind(pointer, cancel).await? {
+            return Err(GitError::specific(
+                GitErrorKind::LfsDownload,
+                "Git LFS did not bring this version of the picture, only its pointer",
+            ));
+        }
         Ok(())
     }
 }

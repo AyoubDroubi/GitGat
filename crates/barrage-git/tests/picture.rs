@@ -3,7 +3,7 @@
 mod support;
 
 use barrage_core::RepoPath;
-use barrage_git::{Picture, PictureAt};
+use barrage_git::{GitErrorKind, Picture, PictureAt};
 use support::TestRepo;
 use tokio_util::sync::CancellationToken;
 
@@ -56,6 +56,75 @@ async fn every_place_has_its_own_version() {
 }
 
 #[tokio::test]
+async fn what_cannot_be_read_is_not_said_to_be_deleted() {
+    let repo = TestRepo::new();
+    let path = RepoPath::parse("Stone.png").unwrap();
+    repo.write("Stone.png", &png("first"));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "first"]);
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let file = repo.work.path().join("Stone.png");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(file)
+            .unwrap();
+        cli.picture(&path, &PictureAt::Folder, &cancel)
+            .await
+            .unwrap_err();
+        drop(held);
+    }
+    std::fs::remove_file(repo.work.path().join("Stone.png")).unwrap();
+    assert_eq!(
+        cli.picture(&path, &PictureAt::Folder, &cancel)
+            .await
+            .unwrap(),
+        Picture::None
+    );
+
+    // The commit names a content that git has lost.
+    let id = repo.git(&["rev-parse", "HEAD:Stone.png"]);
+    let (folder, name) = id.trim().split_at(2);
+    let objects = repo.work.path().join(".git/objects").join(folder);
+    std::fs::rename(objects.join(name), repo.work.path().join("lost")).unwrap();
+    let at = PictureAt::parse("HEAD").unwrap();
+    cli.picture(&path, &at, &cancel).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn in_a_conflict_the_version_before_is_ours() {
+    let repo = TestRepo::new();
+    let path = RepoPath::parse("Stone.png").unwrap();
+    let commit = |what: &str| {
+        repo.write("Stone.png", &png(what));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", what]);
+    };
+    commit("first");
+    repo.git(&["switch", "-q", "-c", "theirs"]);
+    commit("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    commit("ours");
+    let merge = std::process::Command::new("git")
+        .args(["merge", "-q", "theirs"])
+        .current_dir(repo.work.path())
+        .envs(support::hermetic_env(repo.home()))
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    assert_eq!(
+        cli.picture(&path, &PictureAt::Index, &cancel)
+            .await
+            .unwrap(),
+        here("ours")
+    );
+}
+
+#[tokio::test]
 async fn a_version_in_lfs_is_shown_when_it_is_here_and_downloaded_when_asked() {
     let repo = TestRepo::new();
     let path = RepoPath::parse("Stone.png").unwrap();
@@ -75,6 +144,9 @@ async fn a_version_in_lfs_is_shown_when_it_is_here_and_downloaded_when_asked() {
         here("first")
     );
 
+    // git-lfs would answer with the pointer, and say that all went well.
+    repo.git(&["config", "lfs.fetchexclude", "*"]);
+    repo.git(&["config", "lfs.skipdownloaderrors", "true"]);
     std::fs::remove_dir_all(repo.work.path().join(".git/lfs/objects")).unwrap();
     repo.write("Stone.png", &png("now"));
     let size = png("first").len() as u64;
@@ -94,4 +166,9 @@ async fn a_version_in_lfs_is_shown_when_it_is_here_and_downloaded_when_asked() {
     cli.fetch_picture(&path, &PictureAt::Folder, &cancel)
         .await
         .unwrap_err();
+
+    std::fs::remove_dir_all(repo.work.path().join(".git/lfs/objects")).unwrap();
+    std::fs::remove_dir_all(repo.remote.path().join("lfs/objects")).unwrap();
+    let error = cli.fetch_picture(&path, &at, &cancel).await.unwrap_err();
+    assert_eq!(error.kind(), GitErrorKind::LfsNotOnServer);
 }
