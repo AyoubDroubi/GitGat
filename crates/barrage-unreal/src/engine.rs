@@ -64,10 +64,15 @@ fn leaves_the_drives(folder: &Path) -> bool {
     is_slash(0) && is_slash(1)
 }
 
-/// As text, so without a look at the folder.
+/// As text, so without a look at the folder. One that the person added is kept
+/// in the long form of Windows, `\\?\UNC\host\share`.
 fn spelled(folder: &Path) -> String {
-    let text = folder.to_string_lossy().replace('/', "\\");
-    text.trim_end_matches('\\').to_lowercase()
+    let text = folder.to_string_lossy().replace('/', "\\").to_lowercase();
+    let text = text.trim_end_matches('\\');
+    match text.strip_prefix(r"\\?\unc\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.trim_start_matches(r"\\?\").to_owned(),
+    }
 }
 
 /// Where engines are written down.

@@ -223,8 +223,8 @@ fn a_name_that_leads_to_another_computer_is_not_looked_at() {
         let is_refused = matches!(&answer, Err(CompareError::EngineNotTrusted { .. }));
         assert!(is_refused, "{name}: {answer:?}");
     }
-    // One that the person added is asked for.
-    computer.sources.added.push(PathBuf::from(away[0]));
+    // One that the person added is asked for. It is kept in the long form.
+    computer.sources.added.push(PathBuf::from(away[3]));
     let answer = computer.ask("Game", "//127.0.0.1/No Share/UE/");
     assert!(
         matches!(answer, Err(CompareError::EngineNotFound { .. })),
