@@ -315,8 +315,8 @@
           <h2>This repository protects nothing yet</h2>
           <p>
             Unreal assets can't be merged: when two people change the same one, someone's work is lost. Files marked
-            <code>lockable</code> can be locked by one person at a time. Add these lines to <code>.gitattributes</code> and
-            merge them into <code>{summary.source}</code>.
+            <code>lockable</code> are meant to be changed by one person at a time. Gate cannot lock them yet. Add these lines
+            to <code>.gitattributes</code> and merge them into <code>{summary.source}</code>.
           </p>
           <pre class="lines" aria-label="Lines for .gitattributes">{UNREAL_ATTRIBUTES}</pre>
           <button type="button" class="btn primary" onclick={() => void copyRules()}>

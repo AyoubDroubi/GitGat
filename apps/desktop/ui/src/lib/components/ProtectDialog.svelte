@@ -86,7 +86,7 @@
         </p>
       {:else}
         <h2 id="protect-title">Protect file types</h2>
-        <p>These files can’t be joined line by line. Protected, they are kept in Git LFS and can be locked.</p>
+        <p>These files can’t be joined line by line. Protected, they are kept in Git LFS and marked for locking. Gate cannot lock files yet.</p>
         <ul>
           {#each shown as t (t.ending)}
             <li>

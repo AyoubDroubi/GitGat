@@ -37,7 +37,7 @@ describe("Compare in Unreal Editor", () => {
     const view = card(HERO);
     expect(button(view).disabled).toBe(true);
     expect(view.container.textContent).toContain(
-      "Opens both versions in Unreal Editor. Some asset types open as text instead.",
+      "Opens both versions in Unreal Editor. Some asset types open as text instead. The editor opens this project and runs its own code. What you save there changes its files.",
     );
     release();
     await waitFor(() => expect(button(view).disabled).toBe(false));

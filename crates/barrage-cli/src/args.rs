@@ -59,6 +59,8 @@ pub enum Command {
         list: Limit<5000>,
     },
     /// Compare two versions of an Unreal asset in Unreal Editor, or write both to files with --json
+    ///
+    /// Unreal Editor opens the project itself and runs its code: use it only for a project that you trust. What is saved there changes the project.
     Compare {
         /// Path of a .uasset from the root of the repository, as `status` prints it
         path: String,
