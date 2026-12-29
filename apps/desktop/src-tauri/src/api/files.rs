@@ -511,33 +511,29 @@ pub async fn ignore_folders(
         .filter(|path| folders.iter().any(|f| path.as_str().starts_with(f)))
         .collect();
     // The rule first: when it cannot be written, the commit stays as it is.
-    let (file, wanted) = (rules_file(&repo, false), rules.clone());
-    let result = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &wanted))
-        .await
-        .map_err(join_error)?
-        .map_err(|e| not_written(rules_name(false), &e));
+    let work = async {
+        let (file, wanted) = (rules_file(&repo, false), rules.clone());
+        let added = tokio::task::spawn_blocking(move || standard::ignore_in(&file, &wanted))
+            .await
+            .map_err(join_error)?
+            .map_err(|e| not_written(rules_name(false), &e))?;
+        if !staged.is_empty()
+            && let Err(e) = repo.git.unstage(&staged, &repo.cancel).await
+        {
+            let file = rules_file(&repo, false);
+            // Its own failure leaves a rule that does nothing to a staged file.
+            let _ =
+                tokio::task::spawn_blocking(move || standard::undo_ignore_in(&file, &added)).await;
+            return Err(ApiError::from(e));
+        }
+        Ok(added)
+    };
+    let result = work.await;
     let outcome = result
         .as_ref()
         .map_or_else(|e| e.kind.clone(), |_| "ok".into());
     journal(state, &repo, "ignore", rules_name(false).into(), outcome).await;
     let added = result?;
-    if !staged.is_empty()
-        && let Err(e) = repo.git.unstage(&staged, &repo.cancel).await
-    {
-        let (file, text) = (rules_file(&repo, false), added.text);
-        // Its own failure leaves a rule that does nothing to a staged file.
-        let _ = tokio::task::spawn_blocking(move || {
-            standard::undo_ignore_in(
-                &file,
-                &AddedRules {
-                    text,
-                    created: added.created,
-                },
-            )
-        })
-        .await;
-        return Err(e.into());
-    }
     Ok(IgnoredView {
         rules,
         added: added.text,
