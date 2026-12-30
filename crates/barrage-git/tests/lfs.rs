@@ -41,6 +41,77 @@ async fn an_asset_is_not_staged_until_lfs_is_set_up() {
     assert!(staged.starts_with("version https://git-lfs"), "{staged}");
 }
 
+/// A filter that fails as Git LFS does when it loses a race with another of
+/// its processes: on the first run after `.git/raced` was removed, or always.
+fn racing_filter(repo: &TestRepo, always: bool) {
+    let again = if always {
+        "false"
+    } else {
+        "test -e .git/raced"
+    };
+    let clean = format!(
+        "if {again}; then cat; else : > .git/raced; cat > /dev/null; \
+         echo 'Unable to move x/.git/lfs/tmp/1 to x/.git/lfs/objects/ab/cd' >&2; exit 1; fi"
+    );
+    repo.git(&["config", "filter.lfs.clean", &clean]);
+    repo.git(&["config", "filter.lfs.smudge", "cat"]);
+    repo.git(&["config", "filter.lfs.required", "true"]);
+}
+
+/// Forgets the run before, and says whether there was one.
+fn raced_again(repo: &TestRepo) -> bool {
+    std::fs::remove_file(repo.work.path().join(".git/raced")).is_ok()
+}
+
+#[tokio::test]
+async fn stage_status_and_diff_run_again_when_lfs_lost_a_race() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", RULE);
+    racing_filter(&repo, false);
+    repo.write("Content/Hero.uasset", b"asset one");
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let hero = rp("Content/Hero.uasset");
+
+    cli.diff_file_with_limit(&hero, false, None, &cancel)
+        .await
+        .unwrap();
+    assert!(raced_again(&repo), "the diff of a new file ran no filter");
+    cli.stage(std::slice::from_ref(&hero), &cancel)
+        .await
+        .unwrap();
+    assert!(raced_again(&repo), "stage ran no filter");
+    assert_eq!(
+        repo.git(&["cat-file", "blob", ":0:Content/Hero.uasset"]),
+        "asset one"
+    );
+
+    // The same size, so that git has to read the content to know.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.write("Content/Hero.uasset", b"asset two");
+    raced_again(&repo);
+    cli.status(&cancel).await.unwrap();
+    assert!(raced_again(&repo), "status ran no filter");
+    cli.diff_file_with_limit(&hero, false, None, &cancel)
+        .await
+        .unwrap();
+    assert!(raced_again(&repo), "the diff ran no filter");
+}
+
+#[tokio::test]
+async fn a_filter_that_keeps_failing_is_still_an_error() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", RULE);
+    racing_filter(&repo, true);
+    repo.write("Content/Hero.uasset", b"asset");
+    let (cli, cancel) = (repo.cli().await, CancellationToken::new());
+    let err = cli
+        .stage(&[rp("Content/Hero.uasset")], &cancel)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Unable to move"), "{err}");
+    assert_eq!(repo.git(&["ls-files", "--", "Content"]), "");
+}
+
 /// Set up for the person, as Git for Windows does it, and not here.
 #[tokio::test]
 async fn a_filter_outside_the_repository_counts() {

@@ -459,7 +459,12 @@ impl GitCli {
             // Every caller writes the index or worktree and may run LFS filters.
             .timeout(self.work_limit);
         let what = format!("git {}", subcommand[0]);
-        self.run_ok(spec, &what, cancel).await?;
+        // Only `add` runs the clean filter, and it is safe to run again.
+        if subcommand[0] == "add" {
+            run_filtering(spec, cancel).await?.ensure_success(&what)?;
+        } else {
+            self.run_ok(spec, &what, cancel).await?;
+        }
         Ok(())
     }
 
@@ -1281,7 +1286,7 @@ impl GitCli {
         let untracked = !staged && !self.is_in_index(rel, cancel).await?;
         let out = if untracked {
             // `--no-index` exits 1 when the files differ, which is success here.
-            let out = run(
+            let out = run_filtering(
                 self.command()
                     .args(DIFF_CONFIG)
                     .args([
@@ -1321,8 +1326,9 @@ impl GitCli {
             if staged {
                 spec = spec.arg("--cached");
             }
-            self.run_ok(spec.args(["--", rel]), "git diff", cancel)
+            run_filtering(spec.args(["--", rel]), cancel)
                 .await?
+                .ensure_success("git diff")?
         };
         let mut diff = parse_unified(path, &out.stdout, max_lines.unwrap_or(usize::MAX))?;
         if let DiffKind::Binary { is_lfs: false, .. } = diff.kind {
@@ -1425,7 +1431,9 @@ impl GitCli {
             "--untracked-files=all",
             "--renames",
         ]);
-        let out = self.run_ok(spec, "git status", cancel).await?;
+        let out = run_filtering(spec, cancel)
+            .await?
+            .ensure_success("git status")?;
         // `out.truncated` may be set merely because a daemon (fsmonitor) holds
         // the pipe open; completeness is verified by the parser instead.
         if out.read_failed {
@@ -1433,6 +1441,27 @@ impl GitCli {
         }
         parse_status(&out.stdout)
     }
+}
+
+/// Runs a git command that may run the clean filter of Git LFS, and runs it
+/// again when that filter lost a race. Two of its processes that keep the same
+/// new content at the same moment, as `git add` beside a `git status` or a
+/// `git diff`, end with one of them refused by Windows. The content is kept by
+/// then, so the next run finds it. Only for commands that are safe to repeat.
+async fn run_filtering(
+    spec: CommandSpec,
+    cancel: &CancellationToken,
+) -> Result<Output, ProcessError> {
+    for _ in 0..2 {
+        let out = run(spec.clone(), cancel).await?;
+        let lost = out.code != 0
+            && out.stderr.contains("Unable to move")
+            && out.stderr.replace('\\', "/").contains("/lfs/objects/");
+        if !lost {
+            return Ok(out);
+        }
+    }
+    run(spec, cancel).await
 }
 
 #[cfg(test)]
