@@ -37,6 +37,8 @@ async fn a_push_and_a_pull_say_how_far_they_are() {
     assert!(whole(&heard, Step::Sending), "{heard:?}");
 
     repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    // git says nothing about a handful of objects that it unpacks one by one.
+    repo.git(&["config", "fetch.unpackLimit", "1"]);
     // Not here any more, so that the server has to send it.
     repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     repo.git(&["update-ref", "-d", "ORIG_HEAD"]);

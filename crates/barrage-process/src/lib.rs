@@ -598,7 +598,8 @@ pub async fn run(
                     &mut stdout,
                     &exited,
                     end_out.as_mut(),
-                    None
+                    // The commands of Git LFS say it here, git on the other.
+                    on_progress.as_ref()
                 ),
                 drain(
                     &mut stderr_pipe,
