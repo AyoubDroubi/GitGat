@@ -30,6 +30,9 @@ use crate::{
 /// Belongs next to this program. See `guard.rs`.
 const GUARD: &str = "barrage-guard";
 
+/// The stack a command runs on.
+const STACK: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
     barrage_process::supervise_with_guard(GUARD);
     std::panic::set_hook(Box::new(|info| {
@@ -37,13 +40,26 @@ fn main() -> ExitCode {
     }));
     let args: Vec<OsString> = std::env::args_os().collect();
     let json = asks_for_json(&args);
-    let finished = catch_unwind(AssertUnwindSafe(|| run(args, json))).unwrap_or_else(|_| {
-        failed(
-            &Failure::new(Code::Internal, "barrage stopped unexpectedly"),
+    // Its own thread: the future of a command does not fit in the 1 MiB that
+    // Windows gives the first one, and the command then dies before it starts.
+    let running = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            catch_unwind(AssertUnwindSafe(|| run(args, json))).unwrap_or_else(|_| stopped(json))
+        });
+    let finished = match running {
+        Ok(thread) => thread.join().unwrap_or_else(|_| stopped(json)),
+        Err(e) => failed(
+            &Failure::new(Code::Internal, format!("cannot start: {e}")),
             json,
-        )
-    });
+        ),
+    };
     ExitCode::from(finished.write())
+}
+
+fn stopped(json: bool) -> Finished {
+    let failure = Failure::new(Code::Internal, "barrage stopped unexpectedly");
+    failed(&failure, json)
 }
 
 /// `--json` as the raw arguments have it, for when they cannot be parsed.
