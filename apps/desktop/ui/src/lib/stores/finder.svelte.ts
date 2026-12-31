@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { isRefused, toApiError } from "../api";
+import { isOver, toApiError } from "../api";
 import type { MenuEntry } from "../menu";
 import { route } from "../route.svelte";
 import type { FoundCommit, HistoryRow } from "../types";
@@ -126,7 +126,7 @@ class FinderStore {
         }
       }
     } catch (e) {
-      if (seq === this.seq && !isRefused(e)) this.error = toApiError(e).message;
+      if (seq === this.seq && !isOver(e)) this.error = toApiError(e).message;
     } finally {
       if (seq === this.seq) this.running = false;
     }
@@ -142,7 +142,7 @@ class FinderStore {
       this.rows = [...this.rows, ...page];
       this.hasMore = page.length === FILE_PAGE;
     } catch (e) {
-      if (seq !== this.seq || isRefused(e)) return;
+      if (seq !== this.seq || isOver(e)) return;
       this.hasMore = false;
       this.error = toApiError(e).message;
     } finally {

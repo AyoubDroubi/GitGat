@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { isRefused, toApiError } from "../api";
+import { isOver, isRefused, toApiError } from "../api";
 import type { ApiErrorData, AssetFacets, AssetKind, AssetQuery, AssetRow, AssetSort, AssetsSummary, LockFilter } from "../types";
 import { repo } from "./repo.svelte";
 
@@ -144,7 +144,7 @@ class AssetsStore {
       this.error = null;
       if (summary.revision !== this.head?.revision) await this.restart();
     } catch (e) {
-      if (epoch !== this.epoch || isRefused(e)) return;
+      if (epoch !== this.epoch || isOver(e)) return;
       // Fail closed: an old list could name files whose protection changed.
       this.dropList();
       const { kind, message } = toApiError(e);

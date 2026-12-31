@@ -212,7 +212,7 @@ class RepoStore {
         this.summary = { ...this.summary, branch, detachedAt };
       }
     } catch (e) {
-      if (opened !== this.opened || api.isRefused(e)) return;
+      if (opened !== this.opened || api.isOver(e)) return;
       // Ahead/behind is decoration; the status call reports real problems.
       this.head = null;
     }

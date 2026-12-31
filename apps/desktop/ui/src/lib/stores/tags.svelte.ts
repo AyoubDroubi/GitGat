@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { isRefused, toApiError } from "../api";
+import { isOver, toApiError } from "../api";
 import { friendlyMessage } from "../messages";
 import type { Tag } from "../types";
 import { history } from "./history.svelte";
@@ -33,7 +33,7 @@ class TagsStore {
       const list = await api.listTags();
       if (seq === this.seq) this.list = list;
     } catch (e) {
-      if (seq === this.seq && !isRefused(e)) toasts.error(e, { background: true });
+      if (seq === this.seq && !isOver(e)) toasts.error(e, { background: true });
     }
   }
 

@@ -1,5 +1,5 @@
 import * as api from "../api";
-import { isRefused, toApiError } from "../api";
+import { isOver, isRefused, toApiError } from "../api";
 import { friendlyMessage } from "../messages";
 import type { BranchView, RemoteBranchView } from "../types";
 import { changes } from "./changes.svelte";
@@ -94,7 +94,7 @@ class BranchesStore {
       this.loaded = true;
       this.error = null;
     } catch (e) {
-      if (seq !== this.seq || isRefused(e)) return;
+      if (seq !== this.seq || isOver(e)) return;
       if (!this.loaded) this.error = toApiError(e).message;
       // A list reload (after a sync, a switch or outside changes), not a user action.
       else toasts.error(e, { background: true });

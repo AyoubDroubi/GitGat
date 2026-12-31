@@ -335,7 +335,7 @@ class ChangesStore {
       this.reloadDiffAfterRefresh();
       void this.checkLast();
     } catch (e) {
-      if (stale() || api.isRefused(e)) return;
+      if (stale() || api.isOver(e)) return;
       // Status refreshes are mostly watcher-driven: repeats are de-duplicated.
       if (this.view) toasts.error(e, { background: true });
       else this.error = (e as { message?: string }).message ?? String(e);
@@ -516,7 +516,7 @@ class ChangesStore {
       this.diffFailed = false;
       this.diffFull = full;
     } catch (e) {
-      if (seq !== this.diffSeq || api.isRefused(e)) return;
+      if (seq !== this.diffSeq || api.isOver(e)) return;
       this.diff = null;
       this.diffFailed = true;
       this.diffWanted = null;

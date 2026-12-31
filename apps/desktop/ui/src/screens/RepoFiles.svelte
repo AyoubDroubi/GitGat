@@ -116,7 +116,7 @@
       view = next;
       void lookForTypes(mine);
     } catch (e) {
-      if (mine !== loads || api.isRefused(e)) return;
+      if (mine !== loads || api.isOver(e)) return;
       if (view) toasts.error(e, { background: true });
       else failed = text(e);
     }

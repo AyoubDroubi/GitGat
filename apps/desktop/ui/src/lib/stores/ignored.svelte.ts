@@ -35,7 +35,7 @@ class IgnoredStore {
       const next = await api.ignoredFiles();
       if (mine === this.#asked) this.view = next;
     } catch (e) {
-      if (mine !== this.#asked || api.isRefused(e)) return;
+      if (mine !== this.#asked || api.isOver(e)) return;
       toasts.error(e, { background: this.view !== null });
       if (!this.view) this.shown = false;
     }

@@ -157,6 +157,9 @@ const callRepo = <T>(command: string, args: Record<string, unknown> = {}): Promi
 /** The backend did nothing: another repository is open, and its answer is on the way. */
 export const isRefused = (e: unknown): boolean => toApiError(e).kind === "repository_changed";
 
+/** Nothing to tell about a read that ended so: its repository was opened again, or another one was. */
+export const isOver = (e: unknown): boolean => isRefused(e) || toApiError(e).kind === "cancelled";
+
 // ---- repositories ----------------------------------------------------------
 
 export const openRepo = (path: string) => call<RepoSummary>("open_repo", { path });

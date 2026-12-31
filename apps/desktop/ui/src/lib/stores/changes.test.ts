@@ -297,6 +297,19 @@ describe("changes store toast origin (R13)", () => {
     expect(toasts.items.filter((t) => t.message === err.message)).toHaveLength(1);
   });
 
+  it("says nothing about reads that ended because the repository was opened again", async () => {
+    const err = { kind: "cancelled", message: "process was cancelled" };
+    const before = changes.view;
+    failMock("get_status", err);
+    await changes.refresh();
+    changes.select({ path: "Config/DefaultEngine.ini", side: "unstaged" });
+    failMock("file_diff", err);
+    await changes.loadDiff(false);
+    expect(toasts.items).toHaveLength(0);
+    expect(changes.view).toBe(before);
+    expect(changes.diffFailed).toBe(false);
+  });
+
   it("a user action that fails again shows its toast again (bumped, not dropped)", async () => {
     const err = { kind: "busy", message: "A commit is in progress" };
     failMock("stage_paths", err);
