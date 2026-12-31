@@ -3,13 +3,14 @@
 //! The new content is put together here, byte for byte, and not with a patch:
 //! `git apply` has its own ideas about line ends.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, io::Write as _, path::Path};
 
 use barrage_core::{ChangeKind, RepoPath};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    DiffKind, DiffLine, Discarded, GitCli, GitError, GitErrorKind, LineKind, parse_unified,
+    DiffKind, DiffLine, Discarded, GitCli, GitError, GitErrorKind, LineKind, discarded::move_back,
+    parse_unified,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,22 @@ fn changed() -> GitError {
         GitErrorKind::DiffChanged,
         "the file changed in the meantime, look at it again".to_owned(),
     )
+}
+
+/// A new file in place of the old one, never written into it: what a discard
+/// keeps can be a second name of the old file, and would change with it.
+fn replace(file: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(".barrage-new");
+    let beside = file.with_file_name(name);
+    let mut new = std::fs::File::create_new(&beside)?;
+    let done = new.write_all(content);
+    drop(new);
+    let done = done.and_then(|()| move_back(&beside, file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    done
 }
 
 fn whole_only(path: &RepoPath) -> GitError {
@@ -178,7 +195,7 @@ impl GitCli {
         if action == LineAction::Discard {
             let file = self.root().join(path.as_str());
             let write = async move {
-                tokio::task::spawn_blocking(move || std::fs::write(&file, content))
+                tokio::task::spawn_blocking(move || replace(&file, &content))
                     .await
                     .map_err(|e| GitError::Parse(format!("writing the file failed: {e}")))?
                     .map_err(|e| {
