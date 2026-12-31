@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use barrage_store::{Store, StoreError};
-use tauri::{Emitter, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub use state::AppState;
@@ -31,16 +31,16 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| match open_store(app) {
-            Ok(state) => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let store = state.store();
-                    place::restore(&window, &store.lock().unwrap_or_else(|p| p.into_inner()));
+        .setup(|app| {
+            // Not on this thread: the data may have to be copied and changed for a new
+            // version, and Windows calls a program that answers nothing meanwhile hung.
+            let app = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Err(e) = start(&app) {
+                    cannot_start(&e.to_string());
                 }
-                app.manage(state);
-                Ok(())
-            }
-            Err(e) => cannot_start(app, &e.to_string()),
+            });
+            Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -198,6 +198,24 @@ pub fn run() {
         .expect("error while running Barrage Gate");
 }
 
+/// Opens the data, and then the window: its page asks for the data at once.
+fn start(app: &AppHandle) -> Result<(), Box<dyn Error>> {
+    let state = open_store(app)?;
+    let store = state.store();
+    app.manage(state);
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .ok_or("no window is set up")?;
+    let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+    place::restore(&window, &store.lock().unwrap_or_else(|p| p.into_inner()));
+    window.show()?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
 /// Git ends together with the window. Escape and the corner keep it open.
 fn ask_to_close(window: &Window, what: &str) {
     let closing = window.clone();
@@ -242,7 +260,7 @@ fn close_soon(window: Window) {
 
 /// Opens `<app local data dir>/barrage-gate.db`: the local (never roaming or
 /// synced) data directory, since the journal and recents are per machine.
-fn open_store(app: &tauri::App) -> Result<AppState, Box<dyn Error>> {
+fn open_store(app: &AppHandle) -> Result<AppState, Box<dyn Error>> {
     let dir = store_dir(app.path().app_local_data_dir()?, cfg!(debug_assertions));
     Ok(AppState::new(store_in(&dir)?))
 }
@@ -277,10 +295,7 @@ fn not_opened(file: &Path, e: &StoreError) -> String {
 
 /// Without a message the program would end without a word: a release build has
 /// no console.
-fn cannot_start(app: &tauri::App, why: &str) -> ! {
-    for window in app.webview_windows().values() {
-        let _ = window.hide();
-    }
+fn cannot_start(why: &str) -> ! {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("Barrage Gate cannot start")

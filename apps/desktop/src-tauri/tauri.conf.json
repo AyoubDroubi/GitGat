@@ -13,6 +13,8 @@
     "windows": [
       {
         "title": "Barrage Gate",
+        "create": false,
+        "visible": false,
         "width": 1440,
         "height": 900,
         "minWidth": 1000,
