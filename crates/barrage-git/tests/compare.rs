@@ -135,7 +135,8 @@ async fn one_version_alone_is_nothing_to_compare() {
     repo.write("Emptied.uasset", b"");
     repo.write("WasEmpty.uasset", ONE);
     repo.write("Untracked.uasset", ONE);
-    repo.write("NewStaged.uasset", ONE);
+    // Not the content of `GoneStaged`: git would call the two a rename.
+    repo.write("NewStaged.uasset", TWO);
     repo.git(&["add", "NewStaged.uasset"]);
     repo.write("Intended.uasset", ONE);
     repo.git(&["add", "-N", "Intended.uasset"]);

@@ -164,6 +164,10 @@ impl GitCli {
         let old = from.unwrap_or_else(|| path.clone());
         let before = self.file_in_commit(&head, &old, cancel).await?;
         let after = self.file_in_index(path, cancel).await?;
+        // Nothing staged: the two would be one version, shown twice.
+        if old.as_str() == path.as_str() && before == after {
+            return Ok(None);
+        }
         Ok(before.zip(after).map(|(before, after)| {
             (
                 Compared {
