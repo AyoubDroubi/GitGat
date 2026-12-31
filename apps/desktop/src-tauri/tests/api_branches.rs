@@ -518,6 +518,53 @@ impl HangingRemote {
     }
 }
 
+/// The window shows a commit as soon as it is there. On a busy disk its line in
+/// the journal comes seconds later, and a click in between was refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_waits_for_the_journal_of_the_operation_before() {
+    let repo = TestRepo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data.db");
+    let state = AppState::new(Store::open(&data).unwrap()).with_git_env(hermetic_env(repo.home()));
+    repo::open(&state, &path_str(&repo)).await.unwrap();
+    let id = state.current_generation();
+    repo.write("one.txt", b"one\n");
+    repo.write("two.txt", b"two\n");
+    repo.git(&["add", "one.txt"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+
+    // Nothing can be written into the data of Gate now.
+    let slow = rusqlite::Connection::open(&data).unwrap();
+    slow.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let commit = tokio::spawn({
+        let state = state.clone();
+        async move { changes::commit(&state, id, "One").await }
+    });
+    for _ in 0..200 {
+        if repo.git(&["rev-parse", "HEAD"]) != head {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), head);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stage = tokio::spawn({
+        let state = state.clone();
+        async move { changes::stage(&state, id, vec!["two.txt".to_owned()]).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!commit.is_finished(), "the journal did not wait");
+    slow.execute_batch("COMMIT").unwrap();
+
+    stage.await.unwrap().unwrap();
+    commit.await.unwrap().unwrap();
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]).trim(),
+        "two.txt"
+    );
+    assert_eq!(state.journal_len().unwrap(), 1);
+}
+
 /// Nobody started the check, so nobody may have to wait for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_that_hangs_ends_for_what_a_person_clicks() {
@@ -1272,9 +1319,10 @@ async fn detect_default_branch_without_origin_is_no_remote() {
 #[tokio::test]
 async fn detect_default_branch_uses_the_network_slot() {
     let (_repo, state) = opened().await;
-    let git = state.repo(state.current_generation()).await.unwrap().git;
+    let open = state.repo(state.current_generation()).await.unwrap();
     let _held = state
-        .begin_as(OperationSlot::Network, "network", &git)
+        .begin_as(OperationSlot::Network, "network", &open)
+        .await
         .unwrap();
     let err = branches::detect_default_branch(&state, state.current_generation())
         .await
@@ -1363,9 +1411,10 @@ async fn operations_of_the_command_line_and_the_app_exclude_each_other() {
     drop(held);
 
     // The other way round, and the slot is free again afterwards.
-    let git = state.repo(state.current_generation()).await.unwrap().git;
+    let open = state.repo(state.current_generation()).await.unwrap();
     let busy = state
-        .begin_as(OperationSlot::Worktree, "switch", &git)
+        .begin_as(OperationSlot::Worktree, "switch", &open)
+        .await
         .unwrap();
     assert!(cli.begin_operation(OperationSlot::Worktree).is_err());
     assert_eq!(

@@ -57,6 +57,8 @@ impl ApiError {
             "repository_file" => "A repository file is being written".to_owned(),
             "branch" => "A branch is being created or deleted".to_owned(),
             "large_repo_settings" => "Repository settings are being changed".to_owned(),
+            "set_up_lfs" => "Git LFS is being set up".to_owned(),
+            "long_paths" => "Long paths are being allowed".to_owned(),
             other => format!("{other} is already in progress"),
         };
         Self::new("busy", message)

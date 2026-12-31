@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::SystemTime,
 };
@@ -45,6 +45,18 @@ pub struct OpenRepo {
     /// The identity of this open, from [`Inner::next_generation`]: every
     /// command names it, and it is never given out twice in a process.
     pub generation: u64,
+    /// Set once the operation it was given to only writes its line in the
+    /// journal (see [`Self::has_ended`]).
+    pub(crate) ended: Arc<AtomicBool>,
+}
+
+impl OpenRepo {
+    /// The operation is done, and what it changed may be on the screen before
+    /// its line is in the journal: on a busy disk that takes seconds. Whoever
+    /// starts the next one meanwhile waits for it, and is not refused.
+    pub(crate) fn has_ended(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 /// What `info/attributes` looked like when lockability was resolved.
@@ -95,6 +107,8 @@ struct Holder {
     cancel: CancellationToken,
     /// How far it is, as git said last.
     progress: Arc<Mutex<Option<Progress>>>,
+    /// Of the [`OpenRepo`] that the operation works with.
+    ended: Arc<AtomicBool>,
 }
 
 type Holders = Vec<Holder>;
@@ -352,11 +366,9 @@ impl Inner {
         if slot == OperationSlot::Network && operation != CHECK {
             self.end_check(slot_dir(slot, &repo.git)).await;
         }
-        let cancel = CancellationToken::new();
-        let busy = self
-            .hold(slot, slot_dir(slot, &repo.git), operation, cancel.clone())?
-            .across_processes(&repo.git)?;
-        repo.cancel = cancel;
+        repo.cancel = CancellationToken::new();
+        repo.ended = Arc::default();
+        let busy = self.begin_as(slot, operation, &repo).await?;
         let heard = lock(&self.busy)
             .iter()
             .find(|h| h.slot == slot && h.dir == busy.dir)
@@ -476,7 +488,13 @@ impl Inner {
         &self,
         cancel: CancellationToken,
     ) -> Result<(BusyGuard<'_>, OnProgress), ApiError> {
-        let busy = self.hold(OperationSlot::Network, Path::new(CLONE), "clone", cancel)?;
+        let busy = self.hold(
+            OperationSlot::Network,
+            Path::new(CLONE),
+            "clone",
+            cancel,
+            Arc::default(),
+        )?;
         let heard = lock(&self.busy)
             .iter()
             .find(|h| h.operation == "clone")
@@ -546,6 +564,20 @@ impl Inner {
         true
     }
 
+    /// Waits for an operation that only writes its line in the journal still.
+    async fn let_end(&self, slot: OperationSlot, dir: &Path) {
+        // Long enough for a busy disk; after that the caller is told `busy`.
+        for _ in 0..1000 {
+            let ending = lock(&self.busy)
+                .iter()
+                .any(|h| h.slot == slot && h.dir == dir && h.ended.load(Ordering::SeqCst));
+            if !ending {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// Takes `slot` of the repository at `dir` within this app only; the
     /// `busy` error names the operation that holds it.
     fn hold(
@@ -554,6 +586,7 @@ impl Inner {
         dir: &Path,
         operation: &'static str,
         cancel: CancellationToken,
+        ended: Arc<AtomicBool>,
     ) -> Result<BusyGuard<'_>, ApiError> {
         let mut holders = lock(&self.busy);
         if let Some(running) = holders.iter().find(|h| h.slot == slot && h.dir == dir) {
@@ -565,6 +598,7 @@ impl Inner {
             operation,
             cancel,
             progress: Arc::default(),
+            ended,
         });
         Ok(BusyGuard {
             holders: &self.busy,
@@ -574,22 +608,25 @@ impl Inner {
         })
     }
 
-    /// Takes `slot` of the repository behind `git` for `operation`, against this
-    /// app (`busy`) and every other Barrage program (`busy_elsewhere`). Never
-    /// waits.
-    pub fn begin_as(
+    /// Takes `slot` of `repo` for `operation`, against this app (`busy`) and
+    /// every other Barrage program (`busy_elsewhere`). Waits for nothing but
+    /// the last line of an operation that is done.
+    pub async fn begin_as(
         &self,
         slot: OperationSlot,
         operation: &'static str,
-        git: &GitCli,
+        repo: &OpenRepo,
     ) -> Result<BusyGuard<'_>, ApiError> {
+        let dir = slot_dir(slot, &repo.git);
+        self.let_end(slot, dir).await;
         self.hold(
             slot,
-            slot_dir(slot, git),
+            dir,
             operation,
-            CancellationToken::new(),
+            repo.cancel.clone(),
+            repo.ended.clone(),
         )?
-        .across_processes(git)
+        .across_processes(&repo.git)
     }
 
     /// Number of lockability queries (`check-attr` + `ls-tree` rounds) run so
@@ -734,7 +771,13 @@ mod tests {
         dir: &str,
         operation: &'static str,
     ) -> Result<BusyGuard<'a>, ApiError> {
-        state.hold(slot, Path::new(dir), operation, CancellationToken::new())
+        state.hold(
+            slot,
+            Path::new(dir),
+            operation,
+            CancellationToken::new(),
+            Arc::default(),
+        )
     }
 
     #[test]

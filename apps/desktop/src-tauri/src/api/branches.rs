@@ -385,7 +385,7 @@ pub async fn missing_assets(state: &AppState, repo: u64) -> Result<Vec<String>, 
 /// Downloads them, and returns those that the server lacks too.
 pub async fn download_missing(state: &AppState, repo: u64) -> Result<Vec<String>, ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "download", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "download", &repo).await?;
     let result = repo.git.download_missing(&repo.cancel).await;
     record(state, &repo, "download_missing", "", &result).await;
     Ok(result?)
@@ -395,7 +395,7 @@ pub async fn download_missing(state: &AppState, repo: u64) -> Result<Vec<String>
 /// cancel is reported as `interrupted` (it may leave `index.lock` behind).
 pub async fn pull(state: &AppState, repo: u64) -> Result<(), ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "pull", &repo).await?;
     let result = repo.git.pull(&repo.cancel).await;
     record(state, &repo, "pull", "", &result).await;
     Ok(result?)
@@ -421,7 +421,7 @@ pub async fn pull_choosing(
 ) -> Result<PullView, ApiError> {
     let paths = parse_paths(paths)?;
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "pull", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "pull", &repo).await?;
     let (result, not_back) = repo.git.pull_choosing(&paths, side, &repo.cancel).await;
     record(state, &repo, "pull", "chosen", &result).await;
     if not_back.is_empty() {
@@ -512,7 +512,7 @@ pub async fn update_from(
     choices: &BTreeMap<String, Side>,
 ) -> Result<(), ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "combine", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "combine", &repo).await?;
     let result = repo
         .git
         .update_from(from, ours, theirs, choices, &repo.cancel)
@@ -576,7 +576,7 @@ pub async fn combine(
     choices: &BTreeMap<String, Side>,
 ) -> Result<(), ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "combine", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "combine", &repo).await?;
     let result = repo
         .git
         .combine_choosing(ours, theirs, choices, &repo.cancel)
@@ -616,7 +616,7 @@ pub async fn revert_preview(state: &AppState, repo: u64, id: &str) -> Result<Rev
 /// network as well: an older version of a file can be with LFS on the server.
 pub async fn revert(state: &AppState, repo: u64, id: &str, head: &str) -> Result<String, ApiError> {
     let (repo, _busy) = state.operate(repo, Network, "network").await?;
-    let _worktree = state.begin_as(Worktree, "revert", &repo.git)?;
+    let _worktree = state.begin_as(Worktree, "revert", &repo).await?;
     let result = repo.git.revert(id, head, &repo.cancel).await;
     record(state, &repo, "revert", id, &result).await;
     Ok(result?)

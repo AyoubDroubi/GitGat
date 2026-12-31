@@ -251,6 +251,7 @@ pub async fn open(state: &AppState, path: &str) -> Result<RepoSummary, ApiError>
         cancel,
         info_attributes,
         generation,
+        ended: Arc::default(),
     };
     let rules = match scan_ignored(state, &repo).await {
         Ok(rules) => Some(rules),

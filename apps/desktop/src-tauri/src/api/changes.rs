@@ -721,6 +721,7 @@ pub(crate) async fn journal(
     detail: String,
     outcome: String,
 ) {
+    repo.has_ended();
     let store = state.store();
     let entry = barrage_store::JournalEntry {
         repo: repo.root.clone(),
