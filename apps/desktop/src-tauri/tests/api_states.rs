@@ -15,6 +15,7 @@ use barrage_git::FileState;
 use barrage_store::Store;
 use serde_json::json;
 use support::TestRepo;
+use tokio_util::sync::CancellationToken;
 
 fn hermetic_env(home: &Path) -> Vec<(OsString, OsString)> {
     vec![
@@ -113,15 +114,25 @@ fn hold(repo: &TestRepo, path: &str) -> std::fs::File {
         .unwrap()
 }
 
+/// A program opened `file` only after Gate had looked: git stops half way.
+#[cfg(windows)]
+async fn stopped_half_way(repo: &TestRepo, file: &str, pull: bool) {
+    let cli = repo.cli().await.without_look_at_open_files();
+    let cancel = CancellationToken::new();
+    let held = hold(repo, file);
+    if pull {
+        cli.pull(&cancel).await.unwrap_err();
+    } else {
+        cli.switch("side", &cancel).await.unwrap_err();
+    }
+    drop(held);
+}
+
 #[cfg(windows)]
 #[tokio::test]
-async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
+async fn a_file_in_use_stops_a_switch_before_anything_moves() {
     let repo = with_side_branch();
     let (state, _) = open(&repo).await;
-    let before = history::page(&state, state.current_generation(), 0, 10)
-        .await
-        .unwrap()
-        .tips_signature;
     let held = hold(&repo, "f.txt");
     let err = branches::switch(&state, state.current_generation(), "side")
         .await
@@ -129,6 +140,23 @@ async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     drop(held);
     assert_eq!(err.kind, "files_in_use");
     assert!(err.message.contains("`f.txt`"), "{}", err.message);
+    let head = repo::head(&state, state.current_generation())
+        .await
+        .unwrap();
+    assert_eq!(head.branch.as_deref(), Some("main"));
+    assert_eq!(letters(&state).await, []);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn after_a_switch_that_stopped_half_way_the_app_reads_the_new_branch() {
+    let repo = with_side_branch();
+    let (state, _) = open(&repo).await;
+    let before = history::page(&state, state.current_generation(), 0, 10)
+        .await
+        .unwrap()
+        .tips_signature;
+    stopped_half_way(&repo, "f.txt", false).await;
 
     let head = repo::head(&state, state.current_generation())
         .await
@@ -147,9 +175,8 @@ async fn a_switch_with_a_file_in_use_fails_but_the_app_reads_the_new_branch() {
     );
     assert_eq!(letters(&state).await, owned(&[("f.txt", "M")]));
 
-    // Error and status say the same: the old content, in a file that is not new.
+    // The status names it: the old content, in a file that is not new.
     let file = json!({"path": "f.txt", "state": "previous", "isNew": false, "staged": false});
-    assert_eq!(serde_json::to_value(&err).unwrap()["files"], json!([file]));
     let view = serde_json::to_value(
         changes::status(&state, state.current_generation())
             .await
@@ -183,12 +210,7 @@ async fn a_pull_that_stopped_half_way_can_be_finished_as_advised() {
     let repo = with_side_branch();
     repo.git(&["push", "origin", "side:main"]);
     let (state, _) = open(&repo).await;
-    let held = hold(&repo, "f.txt");
-    let err = branches::pull(&state, state.current_generation())
-        .await
-        .unwrap_err();
-    drop(held);
-    assert_eq!(err.kind, "files_in_use");
+    stopped_half_way(&repo, "f.txt", true).await;
     // The branch stayed, the files did not: the app must read them again.
     let left = owned(&[("d/gone.txt", "D"), ("new.txt", "?")]);
     assert_eq!(letters(&state).await, left);
@@ -265,11 +287,7 @@ async fn what_a_switch_left_is_restored_once_the_program_is_closed() {
 async fn with_left_over() -> (TestRepo, AppState) {
     let repo = with_side_branch();
     let (state, _) = open(&repo).await;
-    let held = hold(&repo, "f.txt");
-    branches::switch(&state, state.current_generation(), "side")
-        .await
-        .unwrap_err();
-    drop(held);
+    stopped_half_way(&repo, "f.txt", false).await;
     (repo, state)
 }
 
@@ -603,7 +621,7 @@ async fn names_upstreams_and_foreign_repositories_have_their_own_kinds() {
     .unwrap();
     assert_eq!(
         serde_json::to_value(left).unwrap(),
-        json!({"conflicts": [], "nested": ["inner"], "leftOver": []})
+        json!({"conflicts": [], "nested": ["inner"], "leftOver": [], "replaced": []})
     );
     let staged = owned(&[("inner", "?"), ("plain.txt", "A")]);
     assert_eq!(letters(&state).await, staged);

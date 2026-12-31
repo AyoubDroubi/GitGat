@@ -356,7 +356,7 @@ fn each_clone_remembers_the_locks_it_took() {
         grant("0002", TakenWith::Cli),
     );
     s.add_own_grants(game, &[one.clone(), two.clone()]).unwrap();
-    s.add_own_grants(game, &[one.clone()]).unwrap();
+    s.add_own_grants(game, std::slice::from_ref(&one)).unwrap();
     assert_eq!(s.own_grants(game).unwrap(), [one.clone(), two.clone()]);
     assert_eq!(s.own_grants(other).unwrap(), []);
     s.remove_own_grants(other, &["0001"]).unwrap();
@@ -481,7 +481,7 @@ fn newer_schema_is_refused() {
         Store::open(&db),
         Err(StoreError::SchemaTooNew {
             found: 99,
-            supported: 3
+            supported: 4
         })
     ));
 }

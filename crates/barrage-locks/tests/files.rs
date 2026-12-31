@@ -87,7 +87,7 @@ async fn protected_files_are_read_only_unless_locked_here() {
     let applied = apply(
         &git,
         &snapshot(LinkState::Connected, &locks),
-        &here(&[mine.clone()]),
+        &here(std::slice::from_ref(&mine)),
         &cancel,
     )
     .await
@@ -178,7 +178,8 @@ async fn git_replaces_read_only_files_and_they_are_closed_again() {
     let git = repo.cli().await;
     let cancel = CancellationToken::new();
     let none = snapshot(LinkState::Connected, &[]);
-    let close = || apply(&git, &none, &Grants::default(), &cancel);
+    let open = Grants::default();
+    let close = || apply(&git, &none, &open, &cancel);
     let read = |path: &str| std::fs::read(repo.work.path().join(path)).unwrap();
 
     let other = repo.clone_second();

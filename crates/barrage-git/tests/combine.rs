@@ -411,7 +411,7 @@ async fn a_choice_does_not_stop_the_other_files() {
     let files = repo.git(&["ls-files"]);
     assert_eq!(
         files.lines().collect::<Vec<_>>(),
-        ["base.txt", "new.txt", "own.txt"]
+        ["README.md", "base.txt", "new.txt", "own.txt"]
     );
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
     assert!(!repo.work.path().join(".git/barrage-combine-index").exists());

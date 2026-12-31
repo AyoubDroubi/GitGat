@@ -84,7 +84,7 @@ async fn a_push_is_measured_without_changing_anything() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(size).unwrap(),
-        serde_json::json!({ "commits": 1, "files": 1, "bytes": 4 })
+        serde_json::json!({ "commits": 1, "files": 1, "bytes": 4, "unmeasured": 0 })
     );
 }
 

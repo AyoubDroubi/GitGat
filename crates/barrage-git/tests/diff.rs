@@ -538,7 +538,8 @@ async fn lines_that_differ_only_in_spaces_can_be_left_out() {
     let repo = TestRepo::new();
     let (cli, cancel) = (repo.cli().await, CancellationToken::new());
     repo.write("a.ini", b"one\ntwo\nthree\n");
-    repo.commit_all("a");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "a"]);
     repo.write("a.ini", b"  one\ntwo\nTHREE\n");
     let changed = |diff: &barrage_git::FileDiff| match &diff.kind {
         DiffKind::Text { hunks, .. } => hunks

@@ -269,7 +269,7 @@ async fn a_start_without_a_copy_of_the_old_data_is_said() {
     drop(Store::open(&db).unwrap());
     // As a version before this one left it, with a folder in the way.
     let old = rusqlite::Connection::open(&db).unwrap();
-    old.execute_batch("DROP TABLE typed_message; PRAGMA user_version = 2;")
+    old.execute_batch("DROP TABLE typed_message; DROP TABLE own_grant; PRAGMA user_version = 2;")
         .unwrap();
     drop(old);
     std::fs::create_dir(barrage_store::backup_path(&db, 2)).unwrap();

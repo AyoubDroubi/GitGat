@@ -996,7 +996,6 @@ fn wrong_usage_is_one_document_and_exit_two() {
         &["stage", "--all", "a.txt"],
         &["log", "--limit", "-1"],
         &["--json", "status"],
-        &["lock", "a.uasset"],
         &["discard", "a.uasset"],
     ] {
         fails(&repo, args, 2, "usage");
@@ -1951,7 +1950,9 @@ fn a_useless_record_does_no_harm() {
     let s = ok(&repo, &["status"]);
     assert!(s["unfinished"].is_null() && s["unfinishedError"].is_string());
     ok(&repo, &["stage", "a.txt"]);
-    ok(&repo, &["commit", "-m", "x"]);
+    // Whether the commit takes leftovers cannot be told, so it waits for a yes.
+    fails(&repo, &["commit", "-m", "x"], 1, "process");
+    ok(&repo, &["commit", "-m", "x", "--with-left-over"]);
 }
 
 #[test]
